@@ -1,0 +1,13 @@
+
+=================================================================
+=== New trace run: 06-11-2026 17:13:23.723, thread ID: 167618 ===
+=================================================================
+[06-11-2026 17:13:23.727] [  pending ] main  (called from: __libc_start_call_main:???)
+[06-11-2026 17:13:23.727] [  pending ] |_ load_config()  (called from: /call-stack-logger/tests/tools/samples/uncaught_exception.cpp:45)
+[06-11-2026 17:13:23.727] [   2.864us] |  |_ count_lines()  (called from: /call-stack-logger/tests/tools/samples/uncaught_exception.cpp:40)
+[06-11-2026 17:13:23.727] [  pending ] |  |_ parse_section[abi:cxx11](char const* const*, int)  (called from: /call-stack-logger/tests/tools/samples/uncaught_exception.cpp:40)
+[06-11-2026 17:13:23.727] [   3.353us] |  |  |_ parse_entry[abi:cxx11](char const*, int)  (called from: /call-stack-logger/tests/tools/samples/uncaught_exception.cpp:34)
+[06-11-2026 17:13:23.727] [   1.885us] |  |  |_ parse_entry[abi:cxx11](char const*, int)  (called from: /call-stack-logger/tests/tools/samples/uncaught_exception.cpp:34)
+[06-11-2026 17:13:23.727] [  pending ] |  |  |_ parse_entry[abi:cxx11](char const*, int)  (called from: /call-stack-logger/tests/tools/samples/uncaught_exception.cpp:34)
+[06-11-2026 17:13:23.727] [  throw   ] |  |  |  !! throw std::runtime_error "line 3: missing '=' in "verbose""  (thrown at: /call-stack-logger/tests/tools/samples/uncaught_exception.cpp:26)
+[06-11-2026 17:13:23.727] [ terminate] |  |  |  !! terminate std::runtime_error "line 3: missing '=' in "verbose""  (no handler found)

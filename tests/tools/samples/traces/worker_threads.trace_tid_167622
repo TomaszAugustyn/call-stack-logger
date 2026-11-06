@@ -1,0 +1,23 @@
+
+=================================================================
+=== New trace run: 06-11-2026 17:13:23.737, thread ID: 167622 ===
+=================================================================
+[06-11-2026 17:13:23.744] [ 414.504us] main::{lambda()#2}::operator()() const  (called from: execute_native_thread_routine:???)
+[06-11-2026 17:13:23.744] [ 392.923us] |_ worker_main(int)  (called from: /call-stack-logger/tests/tools/samples/worker_threads.cpp:50)
+[06-11-2026 17:13:23.744] [  31.010us] |  |_ process_chunk(int, int)  (called from: /call-stack-logger/tests/tools/samples/worker_threads.cpp:35)
+[06-11-2026 17:13:23.744] [   3.841us] |  |  |_ accumulate_chunk(int)  (called from: /call-stack-logger/tests/tools/samples/worker_threads.cpp:26)
+[06-11-2026 17:13:23.744] [   2.794us] |  |  |_ check_chunk(int, int)  (called from: /call-stack-logger/tests/tools/samples/worker_threads.cpp:27)
+[06-11-2026 17:13:23.744] [  22.908us] |  |_ process_chunk(int, int)  (called from: /call-stack-logger/tests/tools/samples/worker_threads.cpp:35)
+[06-11-2026 17:13:23.744] [   1.955us] |  |  |_ accumulate_chunk(int)  (called from: /call-stack-logger/tests/tools/samples/worker_threads.cpp:26)
+[06-11-2026 17:13:23.744] [   1.397us] |  |  |_ check_chunk(int, int)  (called from: /call-stack-logger/tests/tools/samples/worker_threads.cpp:27)
+[06-11-2026 17:13:23.744] [  22.419us] |  |_ process_chunk(int, int)  (called from: /call-stack-logger/tests/tools/samples/worker_threads.cpp:35)
+[06-11-2026 17:13:23.744] [   2.445us] |  |  |_ accumulate_chunk(int)  (called from: /call-stack-logger/tests/tools/samples/worker_threads.cpp:26)
+[06-11-2026 17:13:23.744] [   1.397us] |  |  |_ check_chunk(int, int)  (called from: /call-stack-logger/tests/tools/samples/worker_threads.cpp:27)
+[06-11-2026 17:13:23.745] [! 63.415us] |  !_ process_chunk(int, int)  (called from: /call-stack-logger/tests/tools/samples/worker_threads.cpp:35)
+[06-11-2026 17:13:23.745] [   2.374us] |  |  |_ accumulate_chunk(int)  (called from: /call-stack-logger/tests/tools/samples/worker_threads.cpp:26)
+[06-11-2026 17:13:23.745] [! 23.327us] |  |  !_ check_chunk(int, int)  (called from: /call-stack-logger/tests/tools/samples/worker_threads.cpp:27)
+[06-11-2026 17:13:23.745] [  throw   ] |  |  |  !! throw std::runtime_error "worker 2: chunk 3 failed its checksum"  (thrown at: /call-stack-logger/tests/tools/samples/worker_threads.cpp:21)
+[06-11-2026 17:13:23.745] [  catch   ] |  !! catch std::runtime_error "worker 2: chunk 3 failed its checksum"  (caught at: /call-stack-logger/tests/tools/samples/worker_threads.cpp:36)
+[06-11-2026 17:13:23.745] [  26.749us] |  |_ process_chunk(int, int)  (called from: /call-stack-logger/tests/tools/samples/worker_threads.cpp:35)
+[06-11-2026 17:13:23.745] [   2.375us] |  |  |_ accumulate_chunk(int)  (called from: /call-stack-logger/tests/tools/samples/worker_threads.cpp:26)
+[06-11-2026 17:13:23.745] [   1.467us] |  |  |_ check_chunk(int, int)  (called from: /call-stack-logger/tests/tools/samples/worker_threads.cpp:27)

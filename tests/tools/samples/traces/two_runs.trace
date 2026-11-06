@@ -1,0 +1,44 @@
+
+=================================================================
+=== New trace run: 06-11-2026 17:13:23.962, thread ID: 167625 ===
+=================================================================
+[06-11-2026 17:13:23.965] [  pending ] main  (called from: __libc_start_call_main:???)
+[06-11-2026 17:13:23.965] [  pending ] |_ run_batch(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:53)
+[06-11-2026 17:13:23.965] [  51.124us] |  |_ process_request(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:44)
+[06-11-2026 17:13:23.965] [  31.498us] |  |  |_ score(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:35)
+[06-11-2026 17:13:23.965] [   2.375us] |  |  |  |_ find_record(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:31)
+[06-11-2026 17:13:23.965] [   2.375us] |  |  |  |_ label_length(Record const*)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:31)
+[06-11-2026 17:13:23.965] [  31.010us] |  |_ process_request(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:44)
+[06-11-2026 17:13:23.965] [  21.162us] |  |  |_ score(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:35)
+[06-11-2026 17:13:23.965] [   1.467us] |  |  |  |_ find_record(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:31)
+[06-11-2026 17:13:23.965] [   1.397us] |  |  |  |_ label_length(Record const*)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:31)
+[06-11-2026 17:13:23.965] [  30.940us] |  |_ process_request(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:44)
+[06-11-2026 17:13:23.965] [  20.952us] |  |  |_ score(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:35)
+[06-11-2026 17:13:23.965] [   1.397us] |  |  |  |_ find_record(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:31)
+[06-11-2026 17:13:23.965] [   1.886us] |  |  |  |_ label_length(Record const*)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:31)
+[06-11-2026 17:13:23.965] [  pending ] |  |_ process_request(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:44)
+[06-11-2026 17:13:23.965] [  pending ] |  |  |_ score(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:35)
+[06-11-2026 17:13:23.965] [   1.466us] |  |  |  |_ find_record(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:31)
+[06-11-2026 17:13:23.965] [  pending ] |  |  |  |_ label_length(Record const*)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:31)
+
+=================================================================
+=== New trace run: 06-11-2026 17:13:23.967, thread ID: 167626 ===
+=================================================================
+[06-11-2026 17:13:23.970] [ 336.353us] main  (called from: __libc_start_call_main:???)
+[06-11-2026 17:13:23.970] [ 306.181us] |_ run_batch(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:53)
+[06-11-2026 17:13:23.970] [  61.529us] |  |_ process_request(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:44)
+[06-11-2026 17:13:23.970] [  38.202us] |  |  |_ score(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:35)
+[06-11-2026 17:13:23.970] [   3.282us] |  |  |  |_ find_record(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:31)
+[06-11-2026 17:13:23.970] [   2.933us] |  |  |  |_ label_length(Record const*)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:31)
+[06-11-2026 17:13:23.970] [  42.254us] |  |_ process_request(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:44)
+[06-11-2026 17:13:23.970] [  25.562us] |  |  |_ score(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:35)
+[06-11-2026 17:13:23.970] [   1.886us] |  |  |  |_ find_record(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:31)
+[06-11-2026 17:13:23.970] [   1.956us] |  |  |  |_ label_length(Record const*)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:31)
+[06-11-2026 17:13:23.970] [  37.155us] |  |_ process_request(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:44)
+[06-11-2026 17:13:23.970] [  24.793us] |  |  |_ score(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:35)
+[06-11-2026 17:13:23.970] [   1.467us] |  |  |  |_ find_record(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:31)
+[06-11-2026 17:13:23.970] [   1.956us] |  |  |  |_ label_length(Record const*)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:31)
+[06-11-2026 17:13:23.970] [  36.666us] |  |_ process_request(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:44)
+[06-11-2026 17:13:23.970] [  25.352us] |  |  |_ score(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:35)
+[06-11-2026 17:13:23.970] [   1.396us] |  |  |  |_ find_record(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:31)
+[06-11-2026 17:13:23.970] [   1.466us] |  |  |  |_ label_length(Record const*)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:31)

@@ -1,0 +1,6 @@
+
+=================================================================
+=== New trace run: 06-11-2026 17:13:23.734, thread ID: 167620 ===
+=================================================================
+[06-11-2026 17:13:23.737] [   7.597ms] main  (called from: __libc_start_call_main:???)
+[06-11-2026 17:13:23.745] [   5.587us] |_ summarize(long, long)  (called from: /call-stack-logger/tests/tools/samples/worker_threads.cpp:53)

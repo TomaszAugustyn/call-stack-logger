@@ -1,0 +1,15 @@
+
+=================================================================
+=== New trace run: 06-11-2026 17:13:23.729, thread ID: 167619 ===
+=================================================================
+[06-11-2026 17:13:23.732] [ 333.978us] main  (called from: __libc_start_call_main:???)
+[06-11-2026 17:13:23.732] [ 291.795us] |_ process_all(std::vector<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, std::allocator<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > > > const&)  (called from: /call-stack-logger/tests/tools/samples/caught_exception.cpp:45)
+[06-11-2026 17:13:23.732] [  25.212us] |  |_ process_item(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)  (called from: /call-stack-logger/tests/tools/samples/caught_exception.cpp:31)
+[06-11-2026 17:13:23.732] [   3.842us] |  |  |_ convert_item(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)  (called from: /call-stack-logger/tests/tools/samples/caught_exception.cpp:23)
+[06-11-2026 17:13:23.732] [! 36.666us] |  !_ process_item(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)  (called from: /call-stack-logger/tests/tools/samples/caught_exception.cpp:31)
+[06-11-2026 17:13:23.732] [! 22.488us] |  |  !_ convert_item(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)  (called from: /call-stack-logger/tests/tools/samples/caught_exception.cpp:23)
+[06-11-2026 17:13:23.732] [  throw   ] |  |  |  !! throw std::invalid_argument ""x7" is not a number"  (thrown at: /call-stack-logger/tests/tools/samples/caught_exception.cpp:16)
+[06-11-2026 17:13:23.732] [  catch   ] |  !! catch std::invalid_argument ""x7" is not a number"  (caught at: /call-stack-logger/tests/tools/samples/caught_exception.cpp:32)
+[06-11-2026 17:13:23.732] [  11.384us] |  |_ process_item(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)  (called from: /call-stack-logger/tests/tools/samples/caught_exception.cpp:31)
+[06-11-2026 17:13:23.732] [   1.467us] |  |  |_ convert_item(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)  (called from: /call-stack-logger/tests/tools/samples/caught_exception.cpp:23)
+[06-11-2026 17:13:23.732] [   2.794us] |_ report(int)  (called from: /call-stack-logger/tests/tools/samples/caught_exception.cpp:45)
