@@ -43,3 +43,10 @@ src/gccdump.s
 
 # Code coverage reports
 coverage-report/
+
+# Python (the trace tools in tools/ and their tests)
+__pycache__/
+*.pyc
+tools/dist/
+*.egg-info/
+*.perfetto.json

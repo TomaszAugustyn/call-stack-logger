@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""Shows what was running when a traced program ended, and what ended it.
+
+Reads the most recent run of a call-stack-logger trace (with the worker files of
+that run) and prints: the frames still `[  pending ]`, innermost first, each with
+its call site; the `!! terminate` line and the throw before it, if any; the last
+30 lines of that thread; one line per other thread. For a directory, one such
+block per trace whose latest run ended with frames still active, then one line
+per trace that returned normally.
+
+    python3 cslg_crash_tail.py trace.out
+    python3 cslg_crash_tail.py /path/to/traces/
+
+`[  pending ]` means the function had not returned when the process ended. That
+happens after a crash, but also after exit(), abort(), a failed assert or a
+signal, so the output says "frames active when the process ended", not "crash".
+Standard library only; the logic is the function crash_tail(path) -> str.
+"""
+
+import argparse
+import os
+import sys
+
+try:
+    from . import cslg_trace as trace
+except ImportError:  # run as a plain script, not as part of the package
+    import cslg_trace as trace
+
+TAIL_LINES = 30
+INNERMOST_SHOWN = 20  # of a long chain of pending frames: the innermost ...
+OUTERMOST_SHOWN = 4  # ... and the outermost frames; the middle is counted
+OTHER_THREADS_SHOWN = 8
+
+NO_DURATION_COLUMN = (
+    "This trace has no duration column (the program was built without "
+    "-DLOG_ELAPSED=ON), so the frames still active at the end cannot be told "
+    "from frames that returned. Rebuild with -DLOG_ELAPSED=ON for that; what "
+    "the trace does show follows."
+)
+RETURNED_NORMALLY = "the program returned normally; no frames were active at the end"
+
+
+def crash_tail(path):
+    """The report for one trace file (main or worker file) or for a directory."""
+    if os.path.isdir(path):
+        return _directory_report(path)
+    selection = trace.select_latest_run(path)
+    return "\n".join(_report(selection))
+
+
+def _thread_label(run, selection):
+    return selection.label(run)
+
+
+def _order_threads(selection):
+    """The thread to report first: the one with a terminate line, else the one
+    whose last line is the latest; then the others, main first."""
+    runs = selection.runs
+
+    def last_key(run):
+        last = run.lines[-1] if run.lines else None
+        return (last.ts_ms if last else -1, last.number if last else -1)
+
+    first = None
+    for run in runs:
+        if run.terminate_line() is not None:
+            first = run
+            break
+    if first is None:
+        first = max(runs, key=last_key)
+    return [first] + [run for run in runs if run is not first]
+
+
+def _pending_lines(frames):
+    """The pending frames innermost first, a long chain shortened in the middle."""
+    out = []
+    if len(frames) <= INNERMOST_SHOWN + OUTERMOST_SHOWN + 1:
+        shown = frames
+        skipped = 0
+    else:
+        shown = frames[:INNERMOST_SHOWN] + frames[-OUTERMOST_SHOWN:]
+        skipped = len(frames) - len(shown)
+    for index, frame in enumerate(shown):
+        if skipped and index == INNERMOST_SHOWN:
+            out.append("  ... (%d more frames between)" % skipped)
+        out.append("  " + frame.describe())
+    return out
+
+
+def _report(selection):
+    out = [selection.describe()]
+    runs = selection.runs
+    if not any(run.has_duration_field for run in runs):
+        return out + _report_without_durations(selection)
+    ordered = _order_threads(selection)
+    first = ordered[0]
+    pending = first.pending_frames()
+    terminate = first.terminate_line()
+    any_pending = any(run.pending_frames() for run in runs)
+    any_terminate = any(run.terminate_line() is not None for run in runs)
+    if not any_pending and not any_terminate:
+        out.append(RETURNED_NORMALLY)
+        return out
+
+    label = _thread_label(first, selection)
+    if pending:
+        out.append("%s: %d frame%s active when the process ended, innermost first:" % (
+            label, len(pending), " was" if len(pending) == 1 else "s were"))
+        out.extend(_pending_lines(pending))
+    else:
+        out.append("%s: no frame was still active at the end." % label)
+
+    out.append("What ended it:")
+    if terminate is not None:
+        thrown = first.last_throw_before(terminate)
+        if thrown is not None:
+            out.append("  " + thrown.describe())
+        out.append("  " + terminate.describe())
+    elif pending:
+        out.append("  no terminate line, so no uncaught exception; frames were still active, which "
+                   "a signal (SIGSEGV, SIGABRT, ...), exit(), abort() or a failed assert leaves behind.")
+    else:
+        out.append("  this thread ended normally; another thread had frames active (see below).")
+
+    tail = first.lines[-TAIL_LINES:]
+    out.append("Last %d line%s of this thread's run:" % (len(tail), "" if len(tail) == 1 else "s"))
+    out.extend("  " + line.text for line in tail)
+
+    others = ordered[1:]
+    if others:
+        out.append("Other threads:")
+        shown = others[:OTHER_THREADS_SHOWN]
+        for run in shown:
+            count = len(run.pending_frames())
+            last = run.lines[-1].text if run.lines else "(no lines)"
+            out.append("  %s: %d frame%s active; last line: %s" % (
+                _thread_label(run, selection), count, "" if count == 1 else "s", last))
+        if len(others) > len(shown):
+            out.append("  ... (%d more threads)" % (len(others) - len(shown)))
+    return out
+
+
+def _report_without_durations(selection):
+    out = [NO_DURATION_COLUMN]
+    ordered = _order_threads(selection)
+    first = ordered[0]
+    terminate = first.terminate_line()
+    if terminate is not None:
+        out.append("%s: what ended it:" % _thread_label(first, selection))
+        thrown = first.last_throw_before(terminate)
+        if thrown is not None:
+            out.append("  " + thrown.describe())
+        out.append("  " + terminate.describe())
+    tail = first.lines[-TAIL_LINES:]
+    out.append("Last %d line%s of %s:" % (len(tail), "" if len(tail) == 1 else "s",
+                                          _thread_label(first, selection)))
+    out.extend("  " + line.text for line in tail)
+    others = ordered[1:]
+    if others:
+        out.append("Other threads:")
+        for run in others[:OTHER_THREADS_SHOWN]:
+            last = run.lines[-1].text if run.lines else "(no lines)"
+            out.append("  %s: last line: %s" % (_thread_label(run, selection), last))
+        if len(others) > OTHER_THREADS_SHOWN:
+            out.append("  ... (%d more threads)" % (len(others) - OTHER_THREADS_SHOWN))
+    return out
+
+
+def _directory_report(directory):
+    files = trace.find_trace_files(directory)
+    if not files:
+        return "No call-stack-logger trace files in %s" % directory
+    ended_abnormally = []
+    normal = []
+    unreadable = []
+    for main_path, _ in files:
+        try:
+            selection = trace.select_latest_run(main_path)
+        except trace.TraceError as error:
+            unreadable.append(str(error))
+            continue
+        runs = selection.runs
+        if any(run.pending_frames() or run.terminate_line() is not None for run in runs):
+            try:
+                mtime = os.path.getmtime(main_path)
+            except OSError:
+                mtime = 0
+            ended_abnormally.append((mtime, selection))
+        else:
+            normal.append(selection)
+    ended_abnormally.sort(key=lambda item: -item[0])
+    out = ["Trace files in %s: %d" % (directory, len(files))]
+    for _, selection in ended_abnormally:
+        out.append("")
+        out.extend(_report(selection))
+    if normal:
+        out.append("")
+        out.append("Traces whose latest run returned normally:")
+        for selection in normal:
+            run = selection.run
+            lines = sum(len(r.lines) for r in selection.runs)
+            out.append("  %s: run of %s, %d line%s, %s" % (
+                os.path.basename(selection.path), run.start_text, lines, "" if lines == 1 else "s",
+                RETURNED_NORMALLY))
+    for text in unreadable:
+        out.append("  not read: %s" % text)
+    return "\n".join(out)
+
+
+def main(argv=None, prog=None):
+    parser = argparse.ArgumentParser(
+        prog=prog or os.path.basename(sys.argv[0]),
+        description="Show what was running when a program traced with call-stack-logger "
+        "ended, and what ended it: the frames still [  pending ] (innermost first, with "
+        "their call sites), the terminate line and the throw before it, the last 30 lines "
+        "of that thread, and one line per other thread. Reads the most recent run of the "
+        "trace together with the worker files of that run.",
+        epilog="[  pending ] appears after a crash, but also after exit(), abort(), a failed "
+        "assert or a signal; the output therefore speaks of frames active when the process "
+        "ended. The trace needs the LOG_ELAPSED build option for that column.")
+    parser.add_argument("path", help="a trace file (trace.out or a worker file trace.out_tid_<id>), "
+                        "or a directory: then one report per trace whose latest run ended with frames "
+                        "active, and one line per trace that returned normally")
+    args = parser.parse_args(argv)
+    try:
+        print(crash_tail(args.path))
+    except trace.TraceError as error:
+        print("cslg_crash_tail: %s" % error, file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
