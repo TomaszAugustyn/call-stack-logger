@@ -184,6 +184,30 @@ jobs:
     - name: Run unit and integration tests
       run: cd build && ctest --output-on-failure
 
+  trace-tools:
+    name: Trace tools (Python tests)
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    # tools/ holds the trace readers, the Claude Code skill and the MCP server
+    # (see README, "Using traces with AI coding agents"). Installing the
+    # package brings the pinned MCP SDK, so the server tests run too; the
+    # readers themselves need only the standard library. Python 3.10 is the
+    # oldest version the package declares.
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.10"
+
+    - name: Install the runtime-eyes package with its MCP dependency
+      run: python3 -m pip install ./tools
+
+    - name: Run the trace tools' tests
+      run: python3 -m unittest discover -s tests/tools -v
+
   sanitize-asan:
     name: Sanitize (GCC, ASan + UBSan + LSan)
     runs-on: ubuntu-latest
