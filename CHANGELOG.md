@@ -1,6 +1,61 @@
 # Changelog
 
-## Unreleased
+## v1.1
+
+Tools that read the trace, a Claude Code skill and an MCP server; a new
+first screen of the README. In the library itself there are fixes and one
+speed change. The fixes are for call trees that were drawn wrong (in
+optimized builds, after a `longjmp` or an exception, in very deep trees, and
+when GCC 15 builds the library for processors with AVX2), for call sites
+with a wrong path or line or without a file and line, for programs built
+with `-flto` that some linkers left untraced, and for C functions printed as
+types. A traced call takes a few instructions less.
+
+### Reading a trace
+
+- `tools/` holds three Python scripts (standard library only, Python 3.10 or
+  newer) that turn a trace into short answers. `cslg_crash_tail.py` shows what
+  was running when the program ended and what ended it: the frames still
+  `[  pending ]`, innermost first, with their call sites, the `!! terminate`
+  line and the throw before it, the last 30 lines of that thread, one line per
+  other thread. `cslg_digest.py` prints a call tree shortened by fixed rules
+  to fit a size limit, with identical adjacent calls folded into `×N` lines;
+  pending frames, exception events and the frames an exception or a `longjmp`
+  left are never hidden. `cslg_to_perfetto.py` converts a run into Chrome
+  Trace Event JSON, which https://ui.perfetto.dev opens as a timeline. All
+  three read the most recent run of a file, with the worker files of that
+  run, and say which files they used.
+- The scripts are published on PyPI as the package `runtime-eyes` (MIT
+  license), with one command, `runtime-eyes`, whose subcommands are
+  `crash-tail`, `digest`, `perfetto` and `mcp`.
+
+### AI coding agents
+
+- `runtime-eyes mcp` starts an MCP server (the official MCP Python SDK,
+  stdio transport) with four tools: the three readers and `tracing_setup`,
+  which returns the setup instructions. The README shows how to add it to
+  Claude Code, VS Code, Cursor and Claude Desktop. The server is listed in the
+  MCP Registry as `io.github.TomaszAugustyn/runtime-eyes`.
+- The repository is a Claude Code plugin marketplace (`call-stack-logger`)
+  with one plugin, `runtime-eyes`: a skill that tells Claude Code when to run
+  the scripts, how to read their output, and how to add call-stack-logger to
+  a CMake project, asking the user before any build file is changed.
+- Sample programs with their traces under `tests/tools/samples/` (a null
+  pointer dereference deep in a call chain, an uncaught exception, a caught
+  one, two worker threads, a loop of 10,000 calls, `exit(1)` from a nested
+  function, a file holding two runs) and a test suite run by
+  `python3 -m unittest`, with a CI job of its own.
+
+### README
+
+- The first screen now says what the library does, what the reader gets,
+  the whole setup in one CMake block, a real trace, and links to the sections
+  and articles; a new section, "Using traces with AI coding agents".
+- The cost section gives the growth of a trace file: measured bytes per line
+  with and without `LOG_ELAPSED` and `LOG_ADDR`, and megabytes per million
+  traced calls.
+- The FetchContent snippet pins `GIT_TAG v1.1`; the CMake project version is
+  1.1.
 
 ### Fixes
 

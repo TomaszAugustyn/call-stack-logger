@@ -3,18 +3,78 @@
 ![GCC](https://github.com/TomaszAugustyn/call-stack-logger/actions/workflows/ci.yml/badge.svg?branch=master&event=push)
 <!-- The badge shows the status of the whole CI workflow (see CI/CD below) -->
 
+Call Stack Logger traces every function call of a C++ program on Linux. The compiler's
+`-finstrument-functions` hooks (GCC and Clang) write the calls to a text file as a call tree,
+with the file and line each call was made from, so the calls that led up to a crash are on disk
+when the program is gone. It is meant for debug and diagnostic builds.
+
+- The actual flow of execution of a run, call by call, with the file and line each call was made from.
+- The calls that led up to a crash or an unexpected exit, with their call sites, and the exception that ended the program, without a debugger: a core dump shows the stack at that moment, the trace shows how the program got there.
+- Per-function timing, and every throw, catch and terminate in the tree.
+
+## :hourglass_flowing_sand: 60-second setup ##
+
+One CMake block is the whole setup; nothing else has to be installed (no binutils, no debug
+packages). Add it to your `CMakeLists.txt`:
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(
+    call-stack-logger
+    GIT_REPOSITORY https://github.com/TomaszAugustyn/call-stack-logger.git
+    GIT_TAG        v1.1  # or pin to a specific tag/commit
+)
+FetchContent_MakeAvailable(call-stack-logger)
+
+target_link_libraries(my_app PRIVATE callstacklogger::instrumented)
+```
+
+Then build, run and read the trace:
+
+```bash
+cmake -B build -DLOG_ELAPSED=ON -DLOG_EXCEPTIONS=ON && cmake --build build && ./build/my_app && less trace.out
+```
+
+Using Claude Code? `claude plugin marketplace add TomaszAugustyn/call-stack-logger`, then
+`claude plugin install runtime-eyes@call-stack-logger`. \
+Other AI tools: `uvx runtime-eyes mcp` – see [Using traces with AI coding agents](#robot-using-traces-with-ai-coding-agents) below.
+
+## :mag: What a trace looks like ##
+
+The trace of `tests/tools/samples/uncaught_exception.cpp`, a program that reads three
+configuration lines and throws on the third one, which has no `=`:
+
+```
+[06-11-2026 17:13:23.727] [  pending ] main  (called from: __libc_start_call_main:???)
+[06-11-2026 17:13:23.727] [  pending ] |_ load_config()  (called from: /call-stack-logger/tests/tools/samples/uncaught_exception.cpp:45)
+[06-11-2026 17:13:23.727] [   2.864us] |  |_ count_lines()  (called from: /call-stack-logger/tests/tools/samples/uncaught_exception.cpp:40)
+[06-11-2026 17:13:23.727] [  pending ] |  |_ parse_section[abi:cxx11](char const* const*, int)  (called from: /call-stack-logger/tests/tools/samples/uncaught_exception.cpp:40)
+[06-11-2026 17:13:23.727] [   3.353us] |  |  |_ parse_entry[abi:cxx11](char const*, int)  (called from: /call-stack-logger/tests/tools/samples/uncaught_exception.cpp:34)
+[06-11-2026 17:13:23.727] [   1.885us] |  |  |_ parse_entry[abi:cxx11](char const*, int)  (called from: /call-stack-logger/tests/tools/samples/uncaught_exception.cpp:34)
+[06-11-2026 17:13:23.727] [  pending ] |  |  |_ parse_entry[abi:cxx11](char const*, int)  (called from: /call-stack-logger/tests/tools/samples/uncaught_exception.cpp:34)
+[06-11-2026 17:13:23.727] [  throw   ] |  |  |  !! throw std::runtime_error "line 3: missing '=' in "verbose""  (thrown at: /call-stack-logger/tests/tools/samples/uncaught_exception.cpp:26)
+[06-11-2026 17:13:23.727] [ terminate] |  |  |  !! terminate std::runtime_error "line 3: missing '=' in "verbose""  (no handler found)
+```
+
+One line per call: when it was made, how long it took, its place in the tree and where it
+was called from. `[  pending ]` marks the functions that had not returned when the program
+ended; the two `!!` lines are the throw and the `terminate` that ended it. The sections below
+cover the [build options](#gear-configuration), [per-function timing](#stopwatch-per-function-timing-log_elapsed),
+[exceptions in the tree](#boom-exceptions-in-the-trace-tree-log_exceptions), [what is not traced](#what-is-not-traced),
+[thread safety](#shield-thread-safety) and [licensing](#balance_scale-copyright-and-license).
+
+Articles:
+
+- [Call Stack Logger - Function instrumentation as a way to trace program’s flow of execution](https://dev.to/taugustyn/call-stack-logger-function-instrumentation-as-a-way-to-trace-programs-flow-of-execution-419a) (dev.to, 2022): why I wrote it and how the first version works
+
+## :seedling: Demo ##
+
 Call Stack Logger uses function instrumentation to facilitate logging of
 every function call. Each nesting adds an ident, whereas returning from a
 function removes it. As the result call stack tree is produced at the runtime
 giving knowledge of the actual program's flow of execution.
-## :seedling: Outcome (61s demo) ##
 
 ![Call Stack logger capture](misc/call-stack-logger-capture-new.gif)
-## :book: Article ##
-
-Here is the article on dev.to describing the details of the project, its aim and motivation
-behind it: \
-[Call Stack Logger - Function instrumentation as a way to trace program’s flow of execution](https://dev.to/taugustyn/call-stack-logger-function-instrumentation-as-a-way-to-trace-programs-flow-of-execution-419a)
 
 ## :scroll: Requirements ##
 
@@ -203,7 +263,7 @@ include(FetchContent)
 FetchContent_Declare(
     call-stack-logger
     GIT_REPOSITORY https://github.com/TomaszAugustyn/call-stack-logger.git
-    GIT_TAG        master  # or pin to a specific tag/commit
+    GIT_TAG        v1.1  # or pin to a specific tag/commit
 )
 FetchContent_MakeAvailable(call-stack-logger)
 
@@ -405,6 +465,47 @@ the program. Replace a plugin on disk with a new file (`install`, `mv`) rather t
 overwriting it in place (`cp` onto it): a loaded object file that is truncated or
 rewritten in place can crash the program, through the loader's mappings of its
 code and through the resolver's mappings of its debug information alike.
+
+## :robot: Using traces with AI coding agents ##
+
+An AI coding agent reads source code well but cannot see what the program did when it ran; a trace
+shows that, but is long. The `tools/` folder holds three Python scripts (standard library only, Python
+3.10 or newer) that turn a trace into short answers: `cslg_crash_tail.py` shows what was running when
+the program ended and what ended it, `cslg_digest.py` prints a call tree shortened by fixed rules to fit
+a size limit, and `cslg_to_perfetto.py` converts a run into a file that https://ui.perfetto.dev opens as
+a zoomable timeline, one track per thread. They come as a Claude Code skill, which also tells the agent
+how to add this library to a CMake project and to ask you before it touches a build file, and as an MCP
+server (the PyPI package `runtime-eyes`) for every AI tool that supports the Model Context Protocol:
+
+```bash
+claude plugin marketplace add TomaszAugustyn/call-stack-logger   # the skill, from the shell, or
+claude plugin install runtime-eyes@call-stack-logger              # /plugin install runtime-eyes --marketplace TomaszAugustyn/call-stack-logger in a session
+claude mcp add --transport stdio runtime-eyes -- uvx runtime-eyes mcp   # the MCP server in Claude Code
+```
+
+- VS Code, in `.vscode/mcp.json`: `{"servers": {"runtime-eyes": {"type": "stdio", "command": "uvx", "args": ["runtime-eyes", "mcp"]}}}`
+- Cursor, in `.cursor/mcp.json`: `{"mcpServers": {"runtime-eyes": {"command": "uvx", "args": ["runtime-eyes", "mcp"]}}}`
+- Claude Desktop: the same `mcpServers` entry in `claude_desktop_config.json` (Settings → Developer → Edit Config), with the full path of `uvx` as the command
+- Without a marketplace, copy the `tools/` folder to `~/.claude/skills/runtime-eyes/`; `pipx install runtime-eyes` gives the scripts as the `runtime-eyes` command
+
+What `cslg_crash_tail.py` prints for the trace of `tests/tools/samples/null_deref.cpp` run with the input that
+makes it dereference a null pointer (the full output goes on with the last lines of the run):
+
+```
+Trace: null_deref.trace, run of 06-11-2026 17:13:23.718 (thread ID 167617)
+Thread 167617 (main thread, null_deref.trace): 5 frames were active when the process ended, innermost first:
+  label_length(Record const*)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:31)
+  score(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:35)
+  process_request(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:44)
+  run_batch(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:53)
+  main  (called from: __libc_start_call_main:???)
+What ended it:
+  no terminate line, so no uncaught exception; frames were still active, which a signal (SIGSEGV, SIGABRT, ...), exit(), abort() or a failed assert leaves behind.
+```
+
+Privacy: a trace holds function names, file paths and exception messages, and what the agent reads from it
+goes to its model provider. The tools, the skill and the server are MIT-licensed (`tools/LICENSE`); the
+library stays under the GNU AGPLv3, with a commercial license as the alternative.
 
 ## :gear: Configuration ##
 
@@ -873,6 +974,18 @@ To reproduce, from a checkout:
 ```bash
 bench/run_bench.sh . mine        # builds the eight configurations, prints the table
 ```
+
+How fast the trace file grows: one line per traced call. In the `hot_loop` sample
+(`tests/tools/samples/hot_loop.cpp`: short function names, call sites like
+`/call-stack-logger/tests/tools/samples/hot_loop.cpp:25`) a line takes 117 bytes without
+options, 130 with `LOG_ELAPSED` (the 13-byte duration field), 144 with `LOG_ADDR` (the 27-byte
+address column) and 157 with both, so a million traced calls take 117 to 157 MB. The
+benchmark's lines are longer, 209 to 249 bytes, because its call sites carry a 100-character
+build path. A line holds the 26-byte timestamp, 3 bytes per nesting level, the function's name
+with its parameter list and the call site's full path and line, so the figure for a program
+depends mostly on the length of its paths and names. Measured on 6 November 2026 on the
+reference host with GCC 16.2 at RelWithDebInfo and `LOG_EXCEPTIONS` on, 20,000 and 44,000
+lines per file.
 
 Keeping the tree exact after non-local exits runs in every build and is part
 of what the "none" rows measure: one level lookup in each hook (a direct-mapped
