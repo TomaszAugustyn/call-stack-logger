@@ -2000,11 +2000,31 @@ call-stack-logger/
 |       |-- config/config.h     # Hand-written configuration (replaces the configure script's output)
 |       |-- config/backtrace-supported.h
 |       |-- config/cslg_backtrace_rename.h # cslg_vendored_ prefix for every libbacktrace function (a static link with another copy)
+|-- tools/                      # The trace tools (MIT, tools/LICENSE): Python package `runtime-eyes` = Claude Code plugin root
+|   |-- README.md               # The package's PyPI page and the plugin's README (holds the registry's `mcp-name:` line)
+|   |-- pyproject.toml          # Package runtime-eyes 0.1.0 (hatchling), one command `runtime-eyes`, dependency mcp==2.3.0
+|   |-- server.json             # The MCP Registry entry, io.github.TomaszAugustyn/runtime-eyes (uvx runtime-eyes mcp)
+|   |-- .claude-plugin/plugin.json  # Plugin manifest (name runtime-eyes, version, author, homepage, license MIT) + icon.png
+|   |-- skills/runtime-eyes/SKILL.md # The skill: when to run the scripts, how to read their output, points to setup.md
+|   |-- runtime_eyes/
+|       |-- cslg_trace.py       # Shared reader: lines, runs, run selection, worker files, call trees
+|       |-- cslg_crash_tail.py  # What was running when the program ended and what ended it (function + CLI)
+|       |-- cslg_digest.py      # A call tree shortened by fixed rules to a character budget (function + CLI)
+|       |-- cslg_to_perfetto.py # Chrome Trace Event JSON for ui.perfetto.dev (function + CLI)
+|       |-- setup.md            # The setup instructions: the skill points here, the MCP tool tracing_setup returns it
+|       |-- cli.py              # `runtime-eyes crash-tail | digest | perfetto | mcp`
+|       |-- mcp_server.py       # The MCP server (official SDK, stdio): four tools wrapping the functions above
+|-- .claude-plugin/marketplace.json # The repository as a Claude Code plugin marketplace named `call-stack-logger`
 |-- bench/
 |   |-- CMakeLists.txt          # Cost benchmark: two generated libraries with 2000 instrumented functions each; `bench` target
 |   |-- bench.cpp               # Measures warm per-call, cold per-address and first-call-per-library costs, RSS
 |   |-- run_bench.sh            # Builds and runs the benchmark in 8 option combinations against any checkout
 |-- tests/                      # Unit and integration tests (BUILD_TESTS=ON, top-level builds only)
+|   |-- tools/                  # The trace tools' tests (python3 -m unittest discover -s tests/tools) and samples
+|   |   |-- support.py          # Paths, hand-written README examples, synthetic long traces
+|   |   |-- test_cslg_trace.py, test_crash_tail.py, test_digest.py, test_perfetto.py, test_mcp_server.py, test_cli.py
+|   |   |-- samples/            # Six instrumented sample programs (CMake project against the checkout) + make_traces.sh
+|   |       |-- traces/         # Their committed traces (*.trace, worker files, hot_loop.trace.gz)
 |   |-- CMakeLists.txt          # FetchContent for Google Test, add subdirs, the DISABLE_INSTRUMENTATION inertness test
 |   |-- disabled/
 |   |   |-- CMakeLists.txt      # Consumer project: one program with callstacklogger::instrumented, one without
@@ -2086,6 +2106,7 @@ call-stack-logger/
 |       |-- dlopen_reload_traced_program.cpp # Instrumented; loads, calls, unloads lib a, then loads lib b (re-execs without ASLR)
 |       |-- test_integration.cpp # All integration tests (single/multi-threaded + API)
 |-- misc/
+|   |-- social-preview.png      # GitHub social preview (1280x640): name, one-line description, real digest lines
 |   |-- call-stack-logger-capture.gif      # Original demo capture (kept for reference)
 |   |-- call-stack-logger-capture-new.gif  # Regenerated demo capture embedded in README
 |   |-- gif_generator/          # Rebuilds the demo GIF from the current codebase
@@ -3753,6 +3774,85 @@ Clang sanitizer runs are intentionally NOT in CI — Clang's LSan drifts across 
    builds its unit address map and sorts the symbol table up front, where BFD parsed
    DWARF lazily), and the resident memory after tracing is about half.
 
+## Trace Tools, Skill and MCP Server (`tools/`)
+
+Three Python readers for the trace files, a Claude Code skill and an MCP server, all
+MIT-licensed (`tools/LICENSE`, copyright Tomasz Augustyn) while the library stays
+AGPLv3. One rule shapes the layout: **each tool's code exists in exactly one place.**
+`tools/` is at once the Python project root (`pyproject.toml`, package `runtime_eyes`),
+the Claude Code plugin root (`.claude-plugin/plugin.json`, `skills/runtime-eyes/SKILL.md`)
+and the folder the MCP Registry entry (`server.json`) describes, so the installed skill runs
+`python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_*.py` with plain Python, the wheel ships
+the same files, and a plain checkout runs them as scripts. Each script's top-level code is
+a function returning the text it prints (`crash_tail(path)`, `digest(path, budget, depth,
+focus, thread, slowest)`, `to_perfetto(path, output)` returning a one-line summary) plus an
+argparse wrapper; `cli.py` dispatches the `runtime-eyes` subcommands to those `main()`s and
+`mcp_server.py` wraps the functions as the four MCP tools (`trace_crash_tail`,
+`trace_digest`, `trace_to_perfetto`, `tracing_setup`). The scripts import the shared reader
+as `from . import cslg_trace` with a fallback to `import cslg_trace`, which is what lets one
+file serve both as a package module and as a plain script.
+
+- **Reader (`cslg_trace.py`).** One regex per line; the first traced function of a run is at
+  depth 0 (no glyph), `|  ` per level plus a glyph (`|_`, `!_`, `~_`, `!!`) below. The
+  12-character field is parsed into status (`done`, `pending`, `unwound`, `saturated`,
+  `event`), flag byte and nanoseconds; a `what()` text may contain unescaped quotes, so the
+  message is what lies between the first ` "` and the last `"`. A header starts a run; a file
+  without any header (the README's examples) is one run. Malformed lines are counted, never
+  fatal. `select_latest_run(path)` resolves a main or worker file to the main file's last run
+  plus the worker files whose last header is at or after it (`<main>_tid_<id>` by name);
+  `find_trace_files(dir)` lists main files with their workers. Trees are built iteratively
+  (a 3000-deep recursion would exceed Python's recursion limit), and the digest's bottom-up
+  passes walk the lines in reversed pre-order for the same reason.
+- **crash tail.** The thread with a `terminate` line first, else the one whose last line is
+  the latest; pending frames innermost first (a chain longer than 25 shows the innermost 20
+  and the outermost 4); the terminate line and the last throw/rethrow before it; the last 30
+  raw lines; one line per other thread. Without a duration column it says so and shows what
+  it can. It says "frames active when the process ended", never "crash".
+- **digest.** Identical adjacent siblings (name, call site, how the frame ended, children,
+  recursively) fold into `×N`; a depth limit turns deeper subtrees into
+  `… (+K calls, D levels deeper)`; `--focus` keeps the paths to matching calls. Protected
+  lines (pending, events, `!_`/`~_`) and their root paths are never hidden. Over the budget
+  the text is shortened in the task's order: depth down one level at a time (not below two
+  levels under the root until the next two rules ran), then runs of siblings keep their
+  first and last 3, then unprotected subtrees farthest from the protected lines are cut
+  (binary search for the fewest cuts); only then the depth may fall to the roots. Call
+  sites are shown relative to the directory all absolute sites share when at least two
+  have one. Output exceeds the budget only when the protected lines alone do.
+- **Perfetto export.** Integer nanoseconds inside; `ts` and `dur` in microseconds with 3
+  decimals (Perfetto rounds to integer ns). A frame starts at its line's millisecond, or
+  later when its parent or the previous sibling ends later; a known duration is kept, or
+  extended to the last child's end plus 1 ns when the rounded start times conflict with the
+  nesting (`args.duration_in_trace`, `args.ts_in_trace` keep the trace's values); a frame
+  without a duration (pending, unwound, saturated, no `LOG_ELAPSED`) is a B/E pair ending at
+  the first later line outside its subtree or at the thread's last timestamp, never shorter
+  than 1 ns. Events are appended sorted by time with a parent before the children that start
+  with it and an end before a sibling starting there, so a viewer that keeps file order for
+  equal timestamps nests them as the trace does. `!!` lines are `ph: "i"` instants with
+  `args.type/message/site`.
+- **MCP server.** `MCPServer` of the pinned SDK (`mcp==2.3.0`, `requires-python >= 3.10`
+  as that version declares), stdio only; tool docstrings are the descriptions; a `TraceError`
+  becomes a `ToolError` (an error result with the message, e.g. "no such file" or "not a
+  call-stack-logger trace"). `tracing_setup` returns `runtime_eyes/setup.md`, the one source
+  the skill points to as well.
+- **Tests** (`tests/tools/`, `python3 -m unittest discover -s tests/tools`, no install
+  needed: `support.py` puts `tools/` on `sys.path`): the README's examples as hand-written
+  inputs, the committed sample traces, budget and protected-line checks for every sample at
+  several budgets, nesting of the exported events compared with the trace, the server's tool
+  list and texts in-process and over a real stdio subprocess (skipped without `mcp`), the
+  plain scripts and the `runtime-eyes` command as subprocesses, and 100,000-line synthetic
+  traces under 2 s. Thread ids and timestamps are read from the sample files, so
+  `tests/tools/samples/make_traces.sh` can regenerate the traces. The samples are compiled
+  with `-ffile-prefix-map=<checkout>=/call-stack-logger`, so their call sites read the same
+  on every machine. CI job `trace-tools` installs the package on Python 3.10 and runs the
+  suite.
+- **Packaging.** `claude plugin validate --strict ./tools` and `claude plugin validate .`
+  pass; `.claude-plugin/icon.png` satisfies the directory profile. The wheel
+  (`python -m build` in `tools/`) holds the package and `setup.md` only; `uvx --from
+  dist/<wheel> runtime-eyes mcp` starts the server. The registry's GitHub authentication
+  grants `io.github.<login>/*` with the login's exact casing, matched as a case-sensitive
+  prefix, hence `io.github.TomaszAugustyn/runtime-eyes`; the `mcp-name:` line in
+  `tools/README.md` must match it.
+
 ## Use Cases (from the article)
 
 The tool is designed for scenarios where traditional debugging is impractical:
@@ -3882,3 +3982,8 @@ The project evolved through these milestones (earliest first):
     the rest out of line. Per traced call 33 to 70 fewer instructions with the library
     at RelWithDebInfo and 9 to 16 fewer at -O0, more than the split of item 19 had
     added at RelWithDebInfo.
+
+21. v1.1: the trace tools (`tools/`, MIT): three Python readers, the Claude Code skill and
+    plugin marketplace, the MCP server and PyPI package `runtime-eyes`, sample programs with
+    traces and a test suite with its CI job; the README's new first screen and trace growth
+    figure
