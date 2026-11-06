@@ -1,0 +1,76 @@
+"""Tests of the command-line entry points: the plain scripts and `runtime-eyes`."""
+
+import os
+import subprocess
+import sys
+import unittest
+
+import support
+from runtime_eyes.cslg_crash_tail import crash_tail
+from runtime_eyes.cslg_digest import digest
+
+SCRIPTS = os.path.join(support.TOOLS, "runtime_eyes")
+
+
+def run(args, **kwargs):
+    kwargs.setdefault("cwd", support.TOOLS)
+    return subprocess.run([sys.executable] + args, capture_output=True, text=True, **kwargs)
+
+
+class PlainScriptsTest(unittest.TestCase):
+    def test_scripts_run_without_the_package(self):
+        sample = support.sample("null_deref.trace")
+        result = run([os.path.join(SCRIPTS, "cslg_crash_tail.py"), sample], cwd=support.make_tempdir(self))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.rstrip("\n"), crash_tail(sample))
+        result = run([os.path.join(SCRIPTS, "cslg_digest.py"), sample, "--budget", "2000"], cwd=support.make_tempdir(self))
+        self.assertEqual(result.stdout.rstrip("\n"), digest(sample, 2000))
+        directory = support.make_tempdir(self)
+        result = run([os.path.join(SCRIPTS, "cslg_to_perfetto.py"), sample, "-o", os.path.join(directory, "x.json")])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(os.path.exists(os.path.join(directory, "x.json")))
+
+    def test_help_explains_every_option(self):
+        for script, options in (("cslg_crash_tail.py", ["path"]),
+                                ("cslg_digest.py", ["--budget", "--depth", "--focus", "--thread", "--slowest"]),
+                                ("cslg_to_perfetto.py", ["-o", "millisecond"])):
+            result = run([os.path.join(SCRIPTS, script), "--help"])
+            self.assertEqual(result.returncode, 0)
+            for option in options:
+                self.assertIn(option, result.stdout, script)
+
+    def test_errors_go_to_stderr_with_exit_code_2(self):
+        result = run([os.path.join(SCRIPTS, "cslg_crash_tail.py"), "/no/such/trace.out"])
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("no such file", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+
+class RuntimeEyesCommandTest(unittest.TestCase):
+    def test_subcommands_run_the_same_code(self):
+        sample = support.sample("uncaught_exception.trace")
+        result = run(["-m", "runtime_eyes.cli", "crash-tail", sample])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.rstrip("\n"), crash_tail(sample))
+        result = run(["-m", "runtime_eyes.cli", "digest", sample, "--depth", "2"])
+        self.assertEqual(result.stdout.rstrip("\n"), digest(sample, depth=2))
+        directory = support.make_tempdir(self)
+        result = run(["-m", "runtime_eyes.cli", "perfetto", sample, "-o", os.path.join(directory, "u.json")])
+        self.assertIn("Wrote", result.stdout)
+
+    def test_usage_and_version(self):
+        result = run(["-m", "runtime_eyes.cli"])
+        self.assertEqual(result.returncode, 0)
+        for command in ("crash-tail", "digest", "perfetto", "mcp"):
+            self.assertIn(command, result.stdout)
+        self.assertIn("runtime-eyes 0.1.0", run(["-m", "runtime_eyes.cli", "--version"]).stdout)
+        result = run(["-m", "runtime_eyes.cli", "digest", "--help"])
+        self.assertIn("runtime-eyes digest", result.stdout)
+        self.assertEqual(run(["-m", "runtime_eyes.cli", "mcp", "--help"]).returncode, 0)
+        result = run(["-m", "runtime_eyes.cli", "frobnicate"])
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("unknown command", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

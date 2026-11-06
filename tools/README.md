@@ -1,0 +1,112 @@
+# runtime-eyes
+
+Tools that read the trace files a C++ program writes when it is built with
+[call-stack-logger](https://github.com/TomaszAugustyn/call-stack-logger). Such
+a trace holds every function call of a run as an indented tree, with the file
+and line each call was made from, the duration of each call and every
+exception. The trace is long; these tools turn it into short answers:
+
+- `runtime-eyes crash-tail <trace or directory>`: what was running when the
+  program ended and what ended it. The frames that were still active (the
+  `[  pending ]` lines), innermost first, with their call sites; the
+  `!! terminate` line and the throw before it; the last 30 lines of that
+  thread; one line per other thread.
+- `runtime-eyes digest <trace> [--budget CHARS] [--depth N] [--focus FUNCTION] [--thread ID]`:
+  a call tree shortened by fixed rules to fit a size limit (8000 characters by
+  default). Identical adjacent calls fold into one line marked `×N`; pending
+  frames, exception events and the frames an exception left are never hidden.
+- `runtime-eyes perfetto <trace> [-o OUTPUT]`: the run as a Chrome Trace Event
+  JSON file, which https://ui.perfetto.dev opens as a zoomable timeline.
+- `runtime-eyes mcp`: an [MCP](https://modelcontextprotocol.io) server that
+  offers the same three readers, plus the setup instructions, to AI coding
+  tools over standard input and output.
+
+The three readers use Python's standard library only and also run as plain
+scripts (`cslg_crash_tail.py`, `cslg_digest.py`, `cslg_to_perfetto.py` in the
+`runtime_eyes` folder). They read files and write nothing, except the
+`.perfetto.json` file of the exporter. Nothing goes over the network.
+
+## Install
+
+```bash
+pipx install runtime-eyes          # or: pip install runtime-eyes
+runtime-eyes crash-tail trace.out
+```
+
+`uvx runtime-eyes crash-tail trace.out` runs it without installing anything
+permanently. Python 3.10 or newer.
+
+## The MCP server
+
+Four tools: `trace_crash_tail(path)`, `trace_digest(path, budget, depth,
+focus, thread)`, `trace_to_perfetto(path, output)` and `tracing_setup()`, which
+returns the instructions for adding call-stack-logger to a CMake project (how to
+ask the user first and why, which options to use, where the traces appear, the
+privacy note, how to remove it again).
+
+Claude Code:
+
+```bash
+claude mcp add --transport stdio runtime-eyes -- uvx runtime-eyes mcp
+```
+
+VS Code (`.vscode/mcp.json` in the workspace, or the user `mcp.json` opened with
+**MCP: Open User Configuration**):
+
+```json
+{
+  "servers": {
+    "runtime-eyes": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["runtime-eyes", "mcp"]
+    }
+  }
+}
+```
+
+Cursor (`.cursor/mcp.json` in the project, or `~/.cursor/mcp.json`) and Claude
+Desktop (`claude_desktop_config.json`, opened from **Settings → Developer → Edit
+Config**):
+
+```json
+{
+  "mcpServers": {
+    "runtime-eyes": {
+      "command": "uvx",
+      "args": ["runtime-eyes", "mcp"]
+    }
+  }
+}
+```
+
+Claude Desktop needs the full path of `uvx` in `"command"` when it is not on
+the PATH the desktop app sees (`which uvx`).
+
+## The Claude Code skill
+
+The same tools are a Claude Code plugin, installed from the library's
+repository:
+
+```bash
+claude plugin marketplace add TomaszAugustyn/call-stack-logger
+claude plugin install runtime-eyes@call-stack-logger
+```
+
+The skill tells Claude Code when to use the scripts, how to read `[  pending ]`,
+`!!`, `!_` and `~_`, and how to add call-stack-logger to a CMake project, asking
+the user before any build file is changed.
+
+## Privacy
+
+A trace holds function names, file paths and the messages of thrown
+exceptions. An AI agent that reads it sends what it reads to its model
+provider.
+
+## License
+
+runtime-eyes (the scripts, the skill and the server) is MIT-licensed,
+copyright Tomasz Augustyn. call-stack-logger itself stays under the GNU AGPLv3,
+with a commercial license as the alternative.
+
+<!-- mcp-name: io.github.TomaszAugustyn/runtime-eyes -->

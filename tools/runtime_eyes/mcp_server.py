@@ -1,0 +1,123 @@
+"""The runtime-eyes MCP server: the three trace readers and the setup text as tools.
+
+    runtime-eyes mcp          # from the installed package
+    uvx runtime-eyes mcp      # straight from PyPI
+
+Talks to the AI tool over standard input and output (the "stdio" transport of the
+Model Context Protocol) with the official MCP Python SDK. Four tools, each a thin
+wrapper around the same functions the command-line scripts run: trace_crash_tail,
+trace_digest, trace_to_perfetto and tracing_setup. Read-only, apart from the
+.perfetto.json file the exporter writes; no command is run, nothing goes over the
+network.
+"""
+
+from importlib import resources
+
+from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+
+from . import __version__, cslg_crash_tail, cslg_digest, cslg_to_perfetto
+from .cslg_trace import TraceError
+
+INSTRUCTIONS = (
+    "Tools for the trace files a C++ program built with call-stack-logger writes "
+    "(trace.out and trace.out_tid_<id> for worker threads; every run appends). Start "
+    "with trace_crash_tail when a program crashed, aborted or exited unexpectedly; use "
+    "trace_digest to see the flow of a run; use these tools instead of reading whole "
+    "trace files. tracing_setup explains how to add the library to a CMake project "
+    "and must be followed before any build file is changed."
+)
+
+server = MCPServer(
+    name="runtime-eyes",
+    title="runtime-eyes: call-stack-logger traces",
+    instructions=INSTRUCTIONS,
+    website_url="https://github.com/TomaszAugustyn/call-stack-logger",
+    version=__version__,
+)
+
+
+def _run(function, *args, **kwargs):
+    try:
+        return function(*args, **kwargs)
+    except TraceError as error:
+        raise ToolError(str(error)) from None
+
+
+@server.tool()
+def trace_crash_tail(path: str) -> str:
+    """What was running when a program traced with call-stack-logger ended, and what ended it.
+
+    Returns, for the most recent run of the trace: the frames still active at the end
+    (`[  pending ]`), innermost first, each with its call site; the `!! terminate` line
+    and the last throw before it, if an exception ended the program; the last 30 lines
+    of that thread; one line per other thread. For a directory: one such block per trace
+    whose latest run ended with frames active, then one line per trace that returned
+    normally. Use it first when a traced program crashed, aborted, hit a failed assert
+    or exited unexpectedly. `path`: a trace file (trace.out, or a worker file
+    trace.out_tid_<id>) or a directory of trace files.
+    """
+    return _run(cslg_crash_tail.crash_tail, path)
+
+
+@server.tool()
+def trace_digest(
+    path: str,
+    budget: int = 8000,
+    depth: int | None = None,
+    focus: str | None = None,
+    thread: int | None = None,
+) -> str:
+    """A shortened call tree of the most recent run of a call-stack-logger trace, within a size limit.
+
+    One tree per thread, main thread first, at most `budget` characters (default 8000).
+    Adjacent identical calls are folded into one line marked xN; below `depth` levels a
+    subtree becomes one summary line; `focus` keeps only the paths to calls whose name
+    contains that text, with their subtrees; `thread` shows one thread (the thread ID
+    from the file's header). Frames still pending, exception events and frames an
+    exception or longjmp left are never hidden. The last line says what was hidden. Use
+    it to see what a run did instead of reading the whole trace file. For a directory
+    it lists the trace files and asks for one.
+    """
+    return _run(cslg_digest.digest, path, budget, depth, focus, thread)
+
+
+@server.tool()
+def trace_to_perfetto(path: str, output: str | None = None) -> str:
+    """Convert the most recent run of a call-stack-logger trace into a timeline file for https://ui.perfetto.dev.
+
+    Writes Chrome Trace Event JSON with one track per thread (`output`, default
+    `<trace>.perfetto.json` next to the trace) and returns the path of the written file
+    with a one-line summary. The user opens the file in the browser at ui.perfetto.dev
+    for a zoomable timeline. Times are approximate below one millisecond: the trace's
+    timestamps have millisecond resolution; durations are exact. This is the only tool
+    that writes a file.
+    """
+    return _run(cslg_to_perfetto.to_perfetto, path, output)
+
+
+@server.tool()
+def tracing_setup() -> str:
+    """How to trace a C++ program with call-stack-logger: the steps an agent follows before changing any build file.
+
+    Returns the setup text of the runtime-eyes skill: how to add call-stack-logger to a
+    CMake project (and why to ask the user first: AGPLv3 license, diagnostic build),
+    which build options to switch on, where the trace files appear and how to choose
+    the output file, the privacy note, and how to remove the instrumentation again.
+    Call it when a C++ program should be traced and has no call-stack-logger yet.
+    """
+    return resources.files(__package__).joinpath("setup.md").read_text(encoding="utf-8")
+
+
+def main(argv=None):
+    """Run the server over standard input and output until the client closes the pipe."""
+    if argv and argv[0] in ("-h", "--help"):
+        print("usage: runtime-eyes mcp\n\nStart the runtime-eyes MCP server (stdio transport). The AI tool that "
+              "starts it talks to it over standard input and output; nothing else to configure.")
+        return 0
+    server.run(transport="stdio")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

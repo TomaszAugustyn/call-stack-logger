@@ -1,0 +1,43 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "runtime-eyes"
+version = "0.1.0"
+description = "Read the function-call traces a C++ program writes with call-stack-logger: the calls before a crash, a shortened call tree, a Perfetto timeline; also an MCP server for AI coding tools."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Tomasz Augustyn", email = "t.augustyn@poczta.fm" }]
+keywords = ["call-stack-logger", "tracing", "crash", "c++", "debugging", "perfetto", "mcp"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: C++",
+    "Topic :: Software Development :: Debuggers",
+    "Topic :: Software Development :: Testing",
+]
+# The three readers use the standard library only; the MCP server needs the
+# official SDK. Pinned exactly: the server is tested against this one version.
+dependencies = ["mcp==2.3.0"]
+
+[project.urls]
+Homepage = "https://github.com/TomaszAugustyn/call-stack-logger"
+Repository = "https://github.com/TomaszAugustyn/call-stack-logger"
+Issues = "https://github.com/TomaszAugustyn/call-stack-logger/issues"
+Changelog = "https://github.com/TomaszAugustyn/call-stack-logger/blob/master/CHANGELOG.md"
+
+[project.scripts]
+runtime-eyes = "runtime_eyes.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["runtime_eyes"]
+
+[tool.hatch.build.targets.sdist]
+include = ["runtime_eyes", "README.md", "LICENSE", "pyproject.toml", "server.json"]

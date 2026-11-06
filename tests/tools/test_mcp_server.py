@@ -1,0 +1,95 @@
+"""Tests of the MCP server: four tools, the same text as the scripts, a stdio round trip."""
+
+import asyncio
+import os
+import sys
+import unittest
+
+import support
+
+try:
+    from mcp import Client
+    from mcp.client.stdio import StdioServerParameters
+    from runtime_eyes import mcp_server
+except ImportError:  # the SDK is not installed: the scripts work without it
+    Client = None
+
+from runtime_eyes.cslg_crash_tail import crash_tail
+from runtime_eyes.cslg_digest import digest
+from runtime_eyes.cslg_to_perfetto import to_perfetto
+
+EXPECTED_TOOLS = ["trace_crash_tail", "trace_digest", "trace_to_perfetto", "tracing_setup"]
+
+
+def run(coroutine):
+    return asyncio.run(coroutine)
+
+
+@unittest.skipIf(Client is None, "the mcp package is not installed")
+class McpServerTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = support.make_tempdir(self)
+
+    def test_exactly_four_tools_with_descriptions(self):
+        async def check():
+            async with Client(mcp_server.server) as client:
+                tools = (await client.list_tools()).tools
+                self.assertEqual(sorted(t.name for t in tools), sorted(EXPECTED_TOOLS))
+                for tool in tools:
+                    self.assertTrue(tool.description and len(tool.description) > 40, tool.name)
+                schemas = dict((t.name, t.input_schema) for t in tools)
+                self.assertEqual(schemas["trace_crash_tail"]["required"], ["path"])
+                self.assertEqual(sorted(schemas["trace_digest"]["properties"]), ["budget", "depth", "focus", "path", "thread"])
+                self.assertEqual(sorted(schemas["trace_to_perfetto"]["properties"]), ["output", "path"])
+                self.assertEqual(schemas["tracing_setup"].get("properties", {}), {})
+        run(check())
+
+    def test_tools_return_the_scripts_text(self):
+        sample = support.sample("worker_threads.trace")
+        out = os.path.join(self.dir, "w.json")
+        expected_perfetto = to_perfetto(sample, out)
+
+        async def check():
+            async with Client(mcp_server.server) as client:
+                result = await client.call_tool("trace_crash_tail", {"path": sample})
+                self.assertFalse(result.is_error)
+                self.assertEqual(result.content[0].text, crash_tail(sample))
+                tid = support.worker_tids("worker_threads.trace")[1]
+                result = await client.call_tool("trace_digest", {"path": sample, "budget": 3000, "thread": tid})
+                self.assertEqual(result.content[0].text, digest(sample, 3000, None, None, tid))
+                result = await client.call_tool("trace_digest", {"path": sample})
+                self.assertEqual(result.content[0].text, digest(sample))
+                result = await client.call_tool("trace_to_perfetto", {"path": sample, "output": out})
+                self.assertEqual(result.content[0].text, expected_perfetto)
+                result = await client.call_tool("tracing_setup", {})
+                with open(os.path.join(support.TOOLS, "runtime_eyes", "setup.md"), encoding="utf-8") as handle:
+                    self.assertEqual(result.content[0].text, handle.read())
+        run(check())
+
+    def test_clear_errors(self):
+        async def check():
+            async with Client(mcp_server.server) as client:
+                result = await client.call_tool("trace_crash_tail", {"path": os.path.join(self.dir, "none.trace")})
+                self.assertTrue(result.is_error)
+                self.assertIn("no such file", result.content[0].text)
+                text = support.write(self.dir, "notes.txt", "not a trace at all\n")
+                result = await client.call_tool("trace_digest", {"path": text})
+                self.assertTrue(result.is_error)
+                self.assertIn("is not a call-stack-logger trace", result.content[0].text)
+        run(check())
+
+    def test_stdio_round_trip_like_an_ai_tool(self):
+        params = StdioServerParameters(command=sys.executable, args=["-m", "runtime_eyes.cli", "mcp"], cwd=support.TOOLS)
+        sample = support.sample("exit_from_nested.trace")
+
+        async def check():
+            async with Client(params) as client:
+                tools = (await client.list_tools()).tools
+                self.assertEqual(sorted(t.name for t in tools), sorted(EXPECTED_TOOLS))
+                result = await client.call_tool("trace_crash_tail", {"path": sample})
+                self.assertEqual(result.content[0].text, crash_tail(sample))
+        run(check())
+
+
+if __name__ == "__main__":
+    unittest.main()

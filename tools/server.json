@@ -1,0 +1,32 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.TomaszAugustyn/runtime-eyes",
+  "title": "runtime-eyes",
+  "description": "Reads call-stack-logger traces of a C++ program: calls before a crash, call tree, Perfetto timeline.",
+  "repository": {
+    "url": "https://github.com/TomaszAugustyn/call-stack-logger",
+    "source": "github",
+    "subfolder": "tools"
+  },
+  "websiteUrl": "https://github.com/TomaszAugustyn/call-stack-logger#using-traces-with-ai-coding-agents",
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "runtime-eyes",
+      "version": "0.1.0",
+      "runtimeHint": "uvx",
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp",
+          "description": "Starts the MCP server; the other subcommands are command-line tools."
+        }
+      ],
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
