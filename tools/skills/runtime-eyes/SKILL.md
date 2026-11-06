@@ -1,0 +1,98 @@
+---
+name: runtime-eyes
+description: Record and read the actual function-call flow of a C++ program on Linux with call-stack-logger. Shows the calls that led up to a crash or an unexpected exit with their call sites, which exception ended the program, and a shortened call tree of a run. Use when a C++ program built with CMake crashes, aborts, fails an assert, exits unexpectedly or behaves differently than its code suggests, and whenever the user mentions call-stack-logger, trace.out or a call-stack trace.
+---
+
+# runtime-eyes: see what the program actually did
+
+call-stack-logger writes every function call of a program to a text file as an
+indented tree, with the file and line each call was made from. These scripts
+turn such a file into short answers. Run them with plain Python 3 (3.10 or
+newer); they need no installation and no network:
+
+```bash
+python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_crash_tail.py <trace file or directory>
+python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_digest.py <trace file> [--budget CHARS] [--depth N] [--focus FUNCTION] [--thread ID]
+python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_to_perfetto.py <trace file or directory> [-o OUTPUT]
+```
+
+Use the scripts, never read a whole trace file: a trace has one line per call
+and often holds millions of lines.
+
+## 1. Is the program traced yet?
+
+Look for `callstacklogger` in the project's CMake files. If it is not there,
+read `${CLAUDE_PLUGIN_ROOT}/runtime_eyes/setup.md` and follow it. It says to
+**ask the user before editing any build file** and why: the library is
+AGPLv3-licensed (a commercial license exists; its permissive dependencies are
+listed in the library's `THIRD_PARTY.md`), which some companies' rules forbid,
+and a traced build is a diagnostic build that must not stay in a product by
+accident. The setup text also covers the build options, the offline build,
+stripped binaries, where the trace files appear and how to remove everything
+again. Tell the user what you changed.
+
+Short version of the options: configure with `-DLOG_ELAPSED=ON
+-DLOG_EXCEPTIONS=ON` and a build type that keeps debug information
+(`RelWithDebInfo` or `Debug`); GCC gives the most complete exception
+information. Then run the program the way that reproduces the problem.
+
+## 2. Find the trace
+
+The program writes `trace.out` in its working directory (or the file named by
+the `CSLG_OUTPUT_FILE` environment variable); every worker thread writes
+`trace.out_tid_<thread id>` next to it. Runs append to the files; the scripts
+read the most recent run and say at the top which files and which run they
+used.
+
+## 3. Read it with the scripts
+
+- **The program crashed, aborted, failed an assert or exited unexpectedly:**
+  run `cslg_crash_tail.py` on the trace file (or on the directory with the
+  traces). It prints the frames that were still active when the process ended,
+  innermost first, with their call sites; the `!! terminate` line and the throw
+  before it, if an exception ended the program; the last 30 lines of that
+  thread; and one line per other thread. Read the active frames bottom-up as
+  the chain of calls that led to the end, then look at the lines above them for
+  what happened just before.
+- **The program ran but did something unexpected:** run `cslg_digest.py`. It
+  prints a call tree shortened by fixed rules to fit `--budget` characters
+  (default 8000). `--focus FUNCTION` keeps the paths to every call whose name
+  contains FUNCTION; `--depth N` limits the levels; `--thread ID` picks one
+  thread. `--slowest N` lists the calls with the largest own time.
+- **The user wants a timeline:** run `cslg_to_perfetto.py`; it writes
+  `<trace>.perfetto.json`, which the user opens in the browser at
+  https://ui.perfetto.dev. Times below one millisecond are approximate.
+
+## 4. How to read the output
+
+- `[  pending ]`: the function had not returned when the process ended. The
+  chain of pending frames is the call stack at the end. It appears after a
+  crash, but also after `exit()`, `abort()`, a failed `assert` or a signal, so
+  say "frames active when the process ended", not "crash", unless the user
+  confirmed a crash.
+- `!! throw`, `!! rethrow`, `!! catch`, `!! terminate`: exception events with
+  the type, the `what()` text and the source line. A `terminate` line as the
+  last line means nothing caught the exception.
+- `!_`: an exception left this frame. `~_`: `longjmp` left it. `|_`: it
+  returned normally.
+- `[ 123.456us]`: the call's duration (with `LOG_ELAPSED`). A parent's time
+  includes the tracer's own work on the calls inside it, so compare own times
+  (`--slowest`) rather than totals.
+- `(called from: file:line)`: where the call was made. `:???` means the caller
+  had no debug information (a library built without `-g`, or a stripped
+  binary).
+- `×N` in the digest: N identical adjacent calls folded into one line.
+
+## Privacy
+
+A trace holds function names, file paths and exception messages, and
+everything you read from it goes to your model provider. Mention this before
+reading a trace from a code base that must not leave the company.
+
+## Removing the instrumentation
+
+When the question is answered: remove the `callstacklogger::instrumented` link
+again (or switch the option off that guards it), or configure the build with
+`-DDISABLE_INSTRUMENTATION=ON`, which makes the target contribute nothing (the
+binary is then the same as one that never linked the library). Delete the
+trace files.

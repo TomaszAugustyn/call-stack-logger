@@ -1,0 +1,14 @@
+{
+  "name": "runtime-eyes",
+  "version": "0.1.0",
+  "description": "Read the function-call traces of a C++ program recorded with call-stack-logger: the calls that led up to a crash or an unexpected exit, the exception that ended it, a shortened call tree, a Perfetto timeline.",
+  "author": {
+    "name": "Tomasz Augustyn",
+    "email": "t.augustyn@poczta.fm",
+    "url": "https://github.com/TomaszAugustyn"
+  },
+  "homepage": "https://github.com/TomaszAugustyn/call-stack-logger#using-traces-with-ai-coding-agents",
+  "repository": "https://github.com/TomaszAugustyn/call-stack-logger",
+  "license": "MIT",
+  "keywords": ["c++", "cpp", "tracing", "crash", "debugging", "call-stack-logger", "perfetto", "finstrument-functions"]
+}
