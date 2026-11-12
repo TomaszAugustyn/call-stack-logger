@@ -35,9 +35,28 @@ Then build, run and read the trace:
 cmake -B build -DLOG_ELAPSED=ON -DLOG_EXCEPTIONS=ON && cmake --build build && ./build/my_app && less trace.out
 ```
 
-Using Claude Code? `claude plugin marketplace add TomaszAugustyn/call-stack-logger`, then
-`claude plugin install runtime-eyes@call-stack-logger`. \
-Other AI tools: `uvx runtime-eyes mcp` – see [Using traces with AI coding agents](#robot-using-traces-with-ai-coding-agents) below.
+### :robot: Using Claude Code? ###
+
+Run:
+
+```bash
+claude plugin marketplace add TomaszAugustyn/call-stack-logger
+claude plugin install runtime-eyes@call-stack-logger
+```
+
+Claude Code then reads a trace with the tools of this repository instead of the whole file, and can
+add the library to your CMake project – it asks before it touches a build file.
+
+### :sparkles: Other AI tools ###
+
+Add the MCP server to your tool. Its start command is:
+
+```bash
+uvx runtime-eyes mcp
+```
+
+See [Using traces with AI coding agents](#robot-using-traces-with-ai-coding-agents) below for the
+entry each tool needs.
 
 ## :mag: What a trace looks like ##
 
@@ -63,11 +82,11 @@ cover the [build options](#gear-configuration), [per-function timing](#stopwatch
 [exceptions in the tree](#boom-exceptions-in-the-trace-tree-log_exceptions), [what is not traced](#what-is-not-traced),
 [thread safety](#shield-thread-safety) and [licensing](#balance_scale-copyright-and-license).
 
-Articles:
+## :book: Articles ##
 
 - [Call Stack Logger - Function instrumentation as a way to trace program’s flow of execution](https://dev.to/taugustyn/call-stack-logger-function-instrumentation-as-a-way-to-trace-programs-flow-of-execution-419a) (dev.to, 2022): why I wrote it and how the first version works
 
-## :seedling: Demo ##
+## :seedling: Demo (61s) ##
 
 Call Stack Logger uses function instrumentation to facilitate logging of
 every function call. Each nesting adds an ident, whereas returning from a
