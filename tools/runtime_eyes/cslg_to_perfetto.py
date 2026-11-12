@@ -187,7 +187,11 @@ def to_perfetto(path, output=None):
         },
     }
     try:
-        with open(out_path, "w", encoding="utf-8") as handle:
+        # A new file is created for its owner only, as the library creates the trace
+        # itself (mode 0600): the export holds the same function names, paths and
+        # exception messages. An existing file keeps the mode it has.
+        descriptor = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             # dumps() runs the C encoder; dump() streams through the Python one, 10x slower
             handle.write(json.dumps(document, separators=(",", ":")))
             handle.write("\n")
@@ -215,7 +219,8 @@ def main(argv=None, prog=None):
         "ends at its thread's last timestamp; the innermost one can be one nanosecond long.")
     parser.add_argument("path", help="a trace file, or a directory holding exactly one trace")
     parser.add_argument("-o", "--output", default=None, metavar="OUTPUT",
-                        help="the file to write (default: <trace>.perfetto.json next to the trace)")
+                        help="the file to write (default: <trace>.perfetto.json next to the trace); "
+                        "a new file is readable by its owner only, like the trace")
     args = parser.parse_args(argv)
     try:
         print(to_perfetto(args.path, args.output))

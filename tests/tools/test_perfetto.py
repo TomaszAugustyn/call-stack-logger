@@ -8,6 +8,7 @@ order for events of equal timestamp.
 import json
 import os
 import random
+import stat
 import time
 import unittest
 
@@ -328,6 +329,24 @@ class PerfettoContentTest(Converted):
         only = support.make_tempdir(self)
         support.write(only, "one.trace", support.README_CRASH)
         self.assertIn("one.trace.perfetto.json", to_perfetto(only))
+
+    def test_a_new_export_is_private_like_the_trace(self):
+        # the library creates trace files with mode 0600; the export holds the same names and paths
+        source = support.write(self.dir, "private.trace", support.README_UNCAUGHT)
+        previous = os.umask(0o022)
+        try:
+            to_perfetto(source)
+        finally:
+            os.umask(previous)
+        self.assertEqual(stat.S_IMODE(os.stat(source + ".perfetto.json").st_mode), 0o600)
+        shared = os.path.join(self.dir, "shared.json")
+        with open(shared, "w") as handle:
+            handle.write("old")
+        os.chmod(shared, 0o644)
+        to_perfetto(source, shared)  # an existing file keeps its mode, as an existing trace file does
+        self.assertEqual(stat.S_IMODE(os.stat(shared).st_mode), 0o644)
+        with open(shared, encoding="utf-8") as handle:
+            self.assertIn("traceEvents", json.load(handle))
 
     def test_speed_on_a_long_trace(self):
         path = support.write(self.dir, "big.trace", support.synthetic_loop(100000))
