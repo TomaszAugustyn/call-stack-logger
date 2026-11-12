@@ -2022,6 +2022,7 @@ call-stack-logger/
 |-- tests/                      # Unit and integration tests (BUILD_TESTS=ON, top-level builds only)
 |   |-- tools/                  # The trace tools' tests (python3 -m unittest discover -s tests/tools) and samples
 |   |   |-- support.py          # Paths, hand-written README examples, synthetic long traces
+|   |   |-- perfetto_model.py   # How Perfetto orders and nests JSON events (from its source); the exporter's tests use it
 |   |   |-- test_cslg_trace.py, test_crash_tail.py, test_digest.py, test_perfetto.py, test_mcp_server.py, test_cli.py
 |   |   |-- samples/            # Six instrumented sample programs (CMake project against the checkout) + make_traces.sh
 |   |       |-- traces/         # Their committed traces (*.trace, worker files, hot_loop.trace.gz)
@@ -2106,7 +2107,8 @@ call-stack-logger/
 |       |-- dlopen_reload_traced_program.cpp # Instrumented; loads, calls, unloads lib a, then loads lib b (re-execs without ASLR)
 |       |-- test_integration.cpp # All integration tests (single/multi-threaded + API)
 |-- misc/
-|   |-- social-preview.png      # GitHub social preview (1280x640): name, one-line description, real digest lines
+|   |-- social-preview.png      # GitHub social preview (1280x640): name, description, real digest lines; uploaded by hand in Settings
+|   |-- make_social_preview.sh  # Renders it with ImageMagick from the digest of the uncaught-exception sample
 |   |-- call-stack-logger-capture.gif      # Original demo capture (kept for reference)
 |   |-- call-stack-logger-capture-new.gif  # Regenerated demo capture embedded in README
 |   |-- gif_generator/          # Rebuilds the demo GIF from the current codebase
@@ -3810,7 +3812,8 @@ file serve both as a package module and as a plain script.
   it can. It says "frames active when the process ended", never "crash".
 - **digest.** Identical adjacent siblings (name, call site, how the frame ended, children,
   recursively) fold into `×N`; a depth limit turns deeper subtrees into
-  `… (+K calls, D levels deeper)`; `--focus` keeps the paths to matching calls. Protected
+  `… (+K calls, D levels deeper)`; `--focus` keeps the paths to matching calls and says how
+  many calls match (calls, with folded repeats counted, not lines). Protected
   lines (pending, events, `!_`/`~_`) and their root paths are never hidden. Over the budget
   the text is shortened in the task's order: depth down one level at a time (not below two
   levels under the root until the next two rules ran), then runs of siblings keep their
@@ -3819,16 +3822,30 @@ file serve both as a package module and as a plain script.
   sites are shown relative to the directory all absolute sites share when at least two
   have one. Output exceeds the budget only when the protected lines alone do.
 - **Perfetto export.** Integer nanoseconds inside; `ts` and `dur` in microseconds with 3
-  decimals (Perfetto rounds to integer ns). A frame starts at its line's millisecond, or
-  later when its parent or the previous sibling ends later; a known duration is kept, or
-  extended to the last child's end plus 1 ns when the rounded start times conflict with the
-  nesting (`args.duration_in_trace`, `args.ts_in_trace` keep the trace's values); a frame
-  without a duration (pending, unwound, saturated, no `LOG_ELAPSED`) is a B/E pair ending at
-  the first later line outside its subtree or at the thread's last timestamp, never shorter
-  than 1 ns. Events are appended sorted by time with a parent before the children that start
-  with it and an end before a sibling starting there, so a viewer that keeps file order for
-  equal timestamps nests them as the trace does. `!!` lines are `ph: "i"` instants with
-  `args.type/message/site`.
+  decimals (Perfetto rounds to integer ns). The lines are walked in the trace's order and
+  **every start, end and event of a thread gets a time strictly later than the one before
+  it** (`STEP_NS`, one nanosecond): a line starts at its millisecond or 1 ns after the
+  previous boundary when that is later; a known duration is kept, or extended to 1 ns past
+  the last child's end when the rounded start times conflict with the nesting
+  (`args.duration_in_trace`, `args.ts_in_trace` keep the trace's values); a frame without a
+  duration (pending, unwound, saturated, no `LOG_ELAPSED`) is a B/E pair ending at the first
+  later line outside its subtree or at the thread's last timestamp, 1 ns after everything
+  inside it at the earliest (so the innermost pending frame can be 1 ns long). The strict
+  order is load-bearing, not cosmetic: viewers do not keep file order for equal timestamps.
+  Perfetto's sorter (`trace_sorter.h`, `SlowOperatorLess`, used as soon as a JSON trace
+  holds an X event) orders equal timestamps as E first, then X by descending duration, then
+  B and instants in file order. The first version of the exporter let a pending parent (B)
+  and its completed first child (X) start in the same nanosecond; ui.perfetto.dev v59.1
+  then opened the child first, drew `main` and `run_batch` as short slices inside
+  `find_record` and reported "Data losses: misplaced_end_event 2" (found by Tomasz in the
+  browser on 12 November 2026). A zero-length B/E pair would be read as E before its own B,
+  and an instant at the same time as the next sibling's X would be drawn inside that
+  sibling; with every boundary at a time of its own none of these ties exists. `!!` lines
+  are `ph: "i"` instants (thread scope) with `args.type/message/site`; Perfetto turns them
+  into zero-duration slices on the thread track, drawn as chevrons. A new output file is
+  created with mode 0600, as the library creates the trace itself (the export holds the
+  same names, paths and exception messages; the first version wrote it world-readable);
+  an existing file keeps its mode.
 - **MCP server.** `MCPServer` of the pinned SDK (`mcp==2.3.0`, `requires-python >= 3.10`
   as that version declares), stdio only; tool docstrings are the descriptions; a `TraceError`
   becomes a `ToolError` (an error result with the message, e.g. "no such file" or "not a
@@ -3837,7 +3854,11 @@ file serve both as a package module and as a plain script.
 - **Tests** (`tests/tools/`, `python3 -m unittest discover -s tests/tools`, no install
   needed: `support.py` puts `tools/` on `sys.path`): the README's examples as hand-written
   inputs, the committed sample traces, budget and protected-line checks for every sample at
-  several budgets, nesting of the exported events compared with the trace, the server's tool
+  several budgets, the exporter's output nested by `perfetto_model.py` and compared with the
+  trace (a model of Perfetto's event order and slice stack written from its source; one test
+  pins it to what the real viewer showed for the first exporter, and the tree must come out
+  the same under Perfetto's order, file order and reversed file order, also for 150 seeded
+  random traces), the server's tool
   list and texts in-process and over a real stdio subprocess (skipped without `mcp`), the
   plain scripts and the `runtime-eyes` command as subprocesses, and 100,000-line synthetic
   traces under 2 s. Thread ids and timestamps are read from the sample files, so
