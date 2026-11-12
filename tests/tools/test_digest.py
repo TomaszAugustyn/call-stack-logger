@@ -106,12 +106,20 @@ class DigestRulesTest(unittest.TestCase):
 
     def test_focus_keeps_the_paths_to_the_matching_calls(self):
         text = digest(support.sample("null_deref.trace"), focus="label_length")
-        self.assertIn("Focus on calls whose name contains 'label_length': 2 matches", text)
+        # three completed calls folded into one line (inside the request marked ×3) and the pending one
+        self.assertIn("Focus on calls whose name contains 'label_length': 4 matching calls", text)
         self.assertEqual(text.count("label_length(Record const*)"), 2)
         self.assertIn("run_batch", text)  # on the path
         self.assertNotIn("find_record", text)  # not on the path, summarised
         self.assertIn("… (+1 other call)", text)
         self.assertIn("calls outside the focus", text.splitlines()[-1])
+
+    def test_focus_counts_calls_not_folded_lines(self):
+        path = support.unpack("hot_loop.trace.gz", self.dir)
+        text = digest(path, focus="tiny_work")
+        self.assertIn("Focus on calls whose name contains 'tiny_work': 10000 matching calls", text)
+        self.assertEqual(text.count("tiny_work(int)"), 10)  # ten lines, each inside a step marked ×1000
+        self.assertIn("'no_such_function': 0 matching calls", digest(path, focus="no_such_function"))
 
     def test_one_thread(self):
         first, second = support.worker_tids("worker_threads.trace")

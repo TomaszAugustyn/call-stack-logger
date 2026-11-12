@@ -43,7 +43,7 @@ class Node:
 
     __slots__ = (
         "line", "children", "count", "total_ns", "all_known", "calls", "depth_below",
-        "protected", "focus_hit", "focus_path", "dist", "parent", "depth",
+        "protected", "focus_hit", "focus_path", "focus_calls", "dist", "parent", "depth",
     )
 
     def __init__(self, line):
@@ -57,6 +57,7 @@ class Node:
         self.protected = line.protected
         self.focus_hit = False
         self.focus_path = False
+        self.focus_calls = 0  # calls matching --focus in this subtree, folded repeats counted
         self.dist = None
         self.parent = None
         self.depth = 0
@@ -125,6 +126,7 @@ def build_tree(run, focus):
         if focus_lower is not None and not line.is_event:
             node.focus_hit = focus_lower in line.name.lower()
         node.focus_path = node.focus_hit or any(c.focus_path for c in node.children)
+        node.focus_calls = node.count * (int(node.focus_hit) + sum(c.focus_calls for c in node.children))
     return roots, order
 
 
@@ -398,8 +400,9 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
     if wanted is not None and len(selection.runs) > 1:
         header.append("Thread %d only (the run has %d threads)" % (wanted, len(selection.runs)))
     if focus:
-        hits = sum(1 for node in order if node.focus_hit)
-        header.append("Focus on calls whose name contains %r: %d match%s" % (focus, hits, "" if hits == 1 else "es"))
+        hits = sum(root.focus_calls for _, roots in forest for root in roots)
+        header.append("Focus on calls whose name contains %r: %d matching call%s" % (
+            focus, hits, "" if hits == 1 else "s"))
     tail = _slowest(runs, selection, slowest, prefix) if slowest else []
 
     def attempt(depth_limit, sibling_limit, cuts):
