@@ -15,8 +15,12 @@ millisecond resolution, so a call's start is known to the millisecond while
 its duration (from the LOG_ELAPSED column) is exact. Where the rounded start
 times conflict with the nesting (a child seeming to start before or end after
 its parent), the nesting wins, times are adjusted by the smallest amount, and
-the trace's own values are kept in `args`. Standard library only; the logic
-is the function to_perfetto(path, output) -> summary line.
+the trace's own values are kept in `args`. No two starts or ends of one thread
+share a timestamp: a call starts at least one nanosecond after its parent and
+after the call before it, so the nesting follows from the times alone and does
+not depend on the order in which a viewer handles equal timestamps. Standard
+library only; the logic is the function to_perfetto(path, output) -> summary
+line.
 """
 
 import argparse
@@ -30,12 +34,14 @@ except ImportError:  # run as a plain script, not as part of the package
     import cslg_trace as trace
 
 PID = 1
-NUDGE_NS = 1  # one nanosecond: keeps an end strictly after the ends inside it
+STEP_NS = 1  # the smallest distance between two starts or ends of one thread
 ABOUT = ("Converted from a call-stack-logger trace by runtime-eyes. Start times come from the "
          "trace's millisecond timestamps, durations from its LOG_ELAPSED column; where the two "
          "conflicted with the nesting, times were adjusted minimally and the trace's values kept in "
-         "args (ts_in_trace, duration_in_trace). Frames still [  pending ] end at the thread's last "
-         "timestamp (args.pending); frames an exception or longjmp left carry args.left_by.")
+         "args (ts_in_trace, duration_in_trace). Starts and ends of one thread are at least one "
+         "nanosecond apart, so the nesting does not depend on how a viewer orders equal timestamps. "
+         "Frames still [  pending ] end at the thread's last timestamp (args.pending); frames an "
+         "exception or longjmp left carry args.left_by.")
 
 
 def _us(ns):
@@ -62,48 +68,49 @@ def _end_hints(run):
 def _thread_events(run, tid, t0_ms, events, counters):
     """Place one thread's lines on the timeline, nesting preserved, and append the events.
 
-    All arithmetic is in integer nanoseconds relative to the run's first timestamp,
-    so that a sibling's start meets the previous sibling's end exactly. A frame
-    starts at its line's timestamp, or later when its parent or the previous
-    sibling ends later (the timestamps are rounded to the millisecond). A frame
-    with a known duration ends after that duration, or at its last child's end
-    plus one nanosecond when the children ran past it; a frame without one ends
-    at the first later line outside its subtree, or at the thread's last
-    timestamp (a pending frame), and never before one nanosecond after its own
-    start and its children's ends. The events are appended sorted by time, a
-    parent before the children that start with it and an end before a sibling
-    that starts where it ended, so that a viewer which keeps the file's order for
-    equal timestamps nests them as the trace does."""
+    All arithmetic is in integer nanoseconds relative to the run's first timestamp.
+    The lines are walked in the trace's order, and every start, end and event gets
+    a time strictly later than the one before it on this thread:
+
+    - a line starts at its millisecond timestamp, or one nanosecond after the
+      previous start or end when that is later (the timestamps are rounded to the
+      millisecond, so most lines of a busy millisecond are placed this way);
+    - a call with a known duration ends after that duration, or one nanosecond
+      after its last child's end when the children ran past it;
+    - a call without one ends at the first later line outside its subtree, a
+      pending frame at the thread's last timestamp, and neither earlier than one
+      nanosecond after everything inside it.
+
+    The strict order is what makes the tree in the viewer equal the tree in the
+    trace. Viewers do not keep the file's order for events with equal timestamps:
+    Perfetto handles an end event first, then complete events (longest first),
+    then begin and instant events. A pending frame (a begin event) that started
+    in the same nanosecond as its completed first child (a complete event) was
+    therefore opened after the child and drawn inside it. With every boundary at
+    a time of its own, no such tie exists."""
     hints = _end_hints(run)
-    start = {}
-    cursor = {}  # the end of the last child placed under a frame (None: the roots)
-    placed = []  # (ts_ns, rank, order, event); rank 0 ends a frame, 1 starts one
+    starts = {}
+    last = -STEP_NS  # the latest start, end or event placed so far on this thread
+    placed = []  # (ts_ns, event): strictly increasing ts for begin, end and instant events
 
     def line_ns(ts_ms):
         return (ts_ms - t0_ms) * 1_000_000
 
-    order = 0
     stack = [(root, 0) for root in reversed(run.roots)]  # (line, 0 = enter, 1 = leave)
     while stack:
         line, phase = stack.pop()
-        parent = line.parent
-        slot = id(parent) if parent is not None else None
         if phase == 0:
-            lower = cursor.get(slot, start.get(slot, 0))
-            begin = max(line_ns(line.ts_ms), lower)
-            start[id(line)] = (begin, order)
-            order += 1
+            begin = max(line_ns(line.ts_ms), last + STEP_NS)
+            last = begin
             if line.is_event:
-                placed.append((begin, 1, order, _instant(line, begin, tid)))
-                cursor[slot] = begin
+                placed.append((begin, _instant(line, begin, tid)))
                 counters["events"] += 1
                 continue
-            cursor[id(line)] = begin
+            starts[id(line)] = begin
             stack.append((line, 1))
             stack.extend((child, 0) for child in reversed(line.children))
             continue
-        begin, rank = start[id(line)]
-        inner_end = cursor[id(line)]
+        begin = starts[id(line)]
         args = {"caller": line.site or "?"}
         if begin != line_ns(line.ts_ms):
             args["ts_in_trace"] = trace.ms_text(line.ts_ms)
@@ -111,28 +118,26 @@ def _thread_events(run, tid, t0_ms, events, counters):
             args["left_by"] = line.left_by
         if line.duration_ns is not None:
             finish = begin + line.duration_ns
-            if finish < inner_end:  # the children ran past the rounded end: extend minimally
-                finish = inner_end + NUDGE_NS
+            if finish <= last:  # the calls inside ran past the rounded end: extend minimally
+                finish = last + STEP_NS
                 args["duration_in_trace"] = line.field.strip() if line.field else "%d ns" % line.duration_ns
-            placed.append((begin, 1, rank, {"name": line.name, "cat": "call", "ph": "X", "ts": _us(begin),
-                                            "dur": _us(finish - begin), "pid": PID, "tid": tid, "args": args}))
+            placed.append((begin, {"name": line.name, "cat": "call", "ph": "X", "ts": _us(begin),
+                                   "dur": _us(finish - begin), "pid": PID, "tid": tid, "args": args}))
         else:
             if line.status == "pending":
                 args["pending"] = True
                 counters["pending"] += 1
             elif line.status == "saturated":
                 args["duration_in_trace"] = line.field.strip()
-            finish = max(line_ns(hints[id(line)]), inner_end)
-            if finish <= max(inner_end, begin):
-                finish = max(inner_end, begin) + NUDGE_NS
-            placed.append((begin, 1, rank, {"name": line.name, "cat": "call", "ph": "B", "ts": _us(begin),
-                                            "pid": PID, "tid": tid, "args": args}))
-            placed.append((finish, 0, rank, {"name": line.name, "cat": "call", "ph": "E", "ts": _us(finish),
-                                             "pid": PID, "tid": tid}))
+            finish = max(line_ns(hints[id(line)]), last + STEP_NS)
+            placed.append((begin, {"name": line.name, "cat": "call", "ph": "B", "ts": _us(begin),
+                                   "pid": PID, "tid": tid, "args": args}))
+            placed.append((finish, {"name": line.name, "cat": "call", "ph": "E", "ts": _us(finish),
+                                    "pid": PID, "tid": tid}))
         counters["calls"] += 1
-        cursor[slot] = finish
-    placed.sort(key=lambda item: item[:3])
-    events.extend(item[3] for item in placed)
+        last = finish
+    placed.sort(key=lambda item: item[0])
+    events.extend(item[1] for item in placed)
 
 
 def _instant(line, ts_ns, tid):
@@ -205,7 +210,9 @@ def main(argv=None, prog=None):
         epilog="Times are approximate below one millisecond: the trace's timestamps have "
         "millisecond resolution, durations (LOG_ELAPSED) are exact. Where rounded times conflict "
         "with the nesting, the nesting wins, times are adjusted minimally and the trace's own "
-        "values are kept in args.")
+        "values are kept in args. Starts and ends of one thread are at least one nanosecond "
+        "apart, so the tree in the viewer is the tree of the trace. A frame still [  pending ] "
+        "ends at its thread's last timestamp; the innermost one can be one nanosecond long.")
     parser.add_argument("path", help="a trace file, or a directory holding exactly one trace")
     parser.add_argument("-o", "--output", default=None, metavar="OUTPUT",
                         help="the file to write (default: <trace>.perfetto.json next to the trace)")
