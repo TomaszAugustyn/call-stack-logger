@@ -16,7 +16,8 @@ exception. The trace is long; these tools turn it into short answers:
   default). Identical adjacent calls fold into one line marked `×N`; pending
   frames, exception events and the frames an exception left are never hidden.
 - `runtime-eyes perfetto <trace> [-o OUTPUT]`: the run as a Chrome Trace Event
-  JSON file, which https://ui.perfetto.dev opens as a zoomable timeline.
+  JSON file, which https://ui.perfetto.dev opens as a zoomable timeline. The
+  frames that had not returned when the process ended fade out to the right.
 - `runtime-eyes mcp`: an [MCP](https://modelcontextprotocol.io) server that
   offers the same three readers, plus the setup instructions, to AI coding
   tools over standard input and output.

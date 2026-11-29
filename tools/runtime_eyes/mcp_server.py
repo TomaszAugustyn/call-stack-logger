@@ -90,8 +90,9 @@ def trace_to_perfetto(path: str, output: str | None = None) -> str:
     `<trace>.perfetto.json` next to the trace) and returns the path of the written file
     with a one-line summary. The user opens the file in the browser at ui.perfetto.dev
     for a zoomable timeline. Times are approximate below one millisecond: the trace's
-    timestamps have millisecond resolution; durations are exact. This is the only tool
-    that writes a file.
+    timestamps have millisecond resolution; durations are exact. The frames that had not
+    returned when the process ended are drawn fading out to the right. This is the only
+    tool that writes a file.
     """
     return _run(cslg_to_perfetto.to_perfetto, path, output)
 

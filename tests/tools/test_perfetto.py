@@ -35,6 +35,33 @@ def trace_tree(run):
     return tree
 
 
+def open_at_end(run):
+    """Positions of the lines the viewer must show as slices that did not end: the calls
+    that are [  pending ], have no later line at their own depth or above it, and whose
+    callers all qualify too. Worked out from the lines' depths, not the way the exporter
+    does it (it walks up from the last line)."""
+    lines = run.lines
+    shallowest_after = [None] * len(lines)
+    lowest = None
+    for index in range(len(lines) - 1, -1, -1):
+        shallowest_after[index] = lowest
+        depth = lines[index].depth
+        lowest = depth if lowest is None else min(lowest, depth)
+    expected = []
+    callers = []  # (depth, qualifies) of the calls around the current line
+    for index, line in enumerate(lines):
+        while callers and callers[-1][0] >= line.depth:
+            callers.pop()
+        if line.is_event:
+            continue
+        runs_to_the_end = shallowest_after[index] is None or shallowest_after[index] > line.depth
+        qualifies = line.status == "pending" and runs_to_the_end and (not callers or callers[-1][1])
+        callers.append((line.depth, qualifies))
+        if qualifies:
+            expected.append(index)
+    return expected
+
+
 def boundaries(events, tid):
     """Every start and end of one thread in nanoseconds: [(time, what)]."""
     points = []
@@ -66,13 +93,16 @@ class Converted(unittest.TestCase):
 
     def assert_viewer_tree_equals_trace(self, events, run, tid, what=""):
         expected = trace_tree(run)
+        expected_open = open_at_end(run)
         for order in ORDERS:
             track = perfetto_model.import_thread(events, tid, order)
             label = "%s (%s)" % (what, order.__name__)
-            # no misplaced end event, no overlapping complete event, no end without a begin,
-            # no slice left open
-            self.assertEqual(track.problems, (0, 0, 0, 0), label)
+            # no misplaced end event, no overlapping complete event, no end without a begin
+            self.assertEqual(track.problems[:3], (0, 0, 0), label)
             self.assertEqual(track.tree(), expected, label)
+            # the slices left open are the frames still pending at the end of the trace
+            still_open = [i for i, row in enumerate(track.rows) if row["dur"] == perfetto_model.PENDING]
+            self.assertEqual(still_open, expected_open, label)
         points = boundaries(events, tid)
         shared = [(a, b) for a, b in zip(points, points[1:]) if a[0] == b[0]]
         self.assertEqual(shared[:2], [], "%s: two starts or ends share a timestamp" % what)
@@ -115,11 +145,11 @@ class ViewerOrderTest(Converted):
         events, run, _ = self.convert_text(text)
         self.assert_viewer_tree_equals_trace(events, run, 125062)
         track = perfetto_model.import_thread(events, 125062)
-        main = track.rows[0]
-        self.assertEqual((main["name"], main["depth"]), ("main", 0))
-        self.assertEqual(main["ts"] + main["dur"], max(r["ts"] + r["dur"] for r in track.rows))
-        innermost = track.rows[-1]
-        self.assertEqual((innermost["name"], innermost["depth"], innermost["dur"]), ("label_length()", 4, 1))
+        still_open = [(row["name"], row["depth"]) for row in track.rows if row["dur"] == perfetto_model.PENDING]
+        self.assertEqual(still_open, [("main", 0), ("run_batch()", 1), ("process_request()", 2),
+                                      ("score()", 3), ("label_length()", 4)])
+        completed = [row for row in track.rows if row["dur"] != perfetto_model.PENDING]
+        self.assertEqual([row["dur"] for row in completed], [55453, 30031, 2934, 2864, 1886])
 
     def test_events_between_calls_of_one_millisecond(self):
         # an event followed by a sibling call, two events in a row, an event as the last line
@@ -158,7 +188,7 @@ class ViewerOrderTest(Converted):
         events, run, _ = self.convert_text("".join(lines), "deep.trace")
         tid = [e["tid"] for e in events if e["ph"] != "M"][0]
         track = perfetto_model.import_thread(events, tid)
-        self.assertEqual(track.problems, (0, 0, 0, 0))
+        self.assertEqual(track.problems, (0, 0, 0, 3000))  # 3000 frames, all still pending, all left open
         self.assertEqual([row["depth"] for row in track.rows], list(range(3000)))
         events, run, _ = self.convert_text(support.synthetic_loop(4000), "loop.trace")
         self.assert_viewer_tree_equals_trace(events, run, 4242)
@@ -246,18 +276,17 @@ class ViewerOrderTest(Converted):
 
 
 class PerfettoContentTest(Converted):
-    def test_pending_frames_are_begin_end_pairs_ending_at_the_last_timestamp(self):
+    def test_frames_pending_at_the_end_are_begin_events_without_an_end(self):
+        # Perfetto keeps a begin event without an end event as a slice that did not end
+        # and draws it fading out to the right: what a pending frame is.
         document, summary, _ = self.convert(support.sample("null_deref.trace"))
         self.assertIn("5 frames still pending", summary)
         events = document["traceEvents"]
         begins = [e for e in events if e["ph"] == "B"]
-        self.assertEqual(len(begins), 5)
+        self.assertEqual([e["name"].split("(")[0] for e in begins],
+                         ["main", "run_batch", "process_request", "score", "label_length"])
         self.assertTrue(all(e["args"]["pending"] is True for e in begins))
-        ends = [e for e in events if e["ph"] == "E"]
-        self.assertEqual([e["name"] for e in ends], [e["name"] for e in reversed(begins)])
-        last_ts = max(e["ts"] for e in events if e["ph"] != "M")
-        self.assertEqual(ends[-1]["ts"], last_ts)
-        self.assertEqual(ends[-1]["name"], "main")
+        self.assertEqual([e for e in events if e["ph"] == "E"], [])
         completes = [e for e in events if e["ph"] == "X"]
         run = trace.select_latest_run(support.sample("null_deref.trace")).run
         self.assertEqual(len(completes), sum(1 for l in run.lines if l.duration_ns is not None))
@@ -265,6 +294,44 @@ class PerfettoContentTest(Converted):
             self.assertIn("caller", e["args"])
             self.assertEqual(e["cat"], "call")
             self.assertEqual(e["pid"], 1)
+        document, summary, _ = self.convert(support.sample("uncaught_exception.trace"))
+        events = document["traceEvents"]
+        self.assertEqual(sum(e["ph"] == "B" for e in events), 4)
+        self.assertEqual(sum(e["ph"] == "E" for e in events), 0)
+        self.assertEqual([e["name"] for e in events if e["ph"] == "i"],
+                         ["throw std::runtime_error", "terminate std::runtime_error"])
+
+    def test_only_the_frames_pending_at_the_end_of_the_trace_stay_open(self):
+        # a pending frame that later lines follow ends where they begin
+        text = ("[01-01-2026 10:00:00.000] [  pending ] main  (called from: s.c:1)\n"
+                "[01-01-2026 10:00:00.000] [  pending ] |_ left_pending()  (called from: a.cpp:2)\n"
+                "[01-01-2026 10:00:00.000] [   5.000us] |  |_ inside()  (called from: a.cpp:3)\n"
+                "[01-01-2026 10:00:00.002] [   9.000us] |_ later()  (called from: a.cpp:4)\n")
+        events, run, _ = self.convert_text(text, "followed.trace")
+        tid = [e["tid"] for e in events if e["ph"] != "M"][0]
+        self.assert_viewer_tree_equals_trace(events, run, tid)
+        by_phase = lambda phase: [e["name"] for e in events if e["ph"] == phase]
+        self.assertEqual(by_phase("B"), ["main", "left_pending()"])
+        self.assertEqual(by_phase("E"), ["left_pending()"])
+        closed = [e for e in events if e["ph"] == "B" and e["name"] == "left_pending()"][0]
+        self.assertIs(closed["args"]["pending"], True)
+        end = [e for e in events if e["ph"] == "E"][0]
+        self.assertEqual(end["ts"], 2000.0)  # where later() begins, two milliseconds in
+        # a pending frame under a caller that returned is closed too: an open slice
+        # inside a slice that ended would be drawn running out of it
+        text = ("[01-01-2026 10:00:00.000] [  pending ] main  (called from: s.c:1)\n"
+                "[01-01-2026 10:00:00.000] [ 250.000us] |_ returned()  (called from: a.cpp:2)\n"
+                "[01-01-2026 10:00:00.000] [  pending ] |  |_ under_a_returned_caller()  (called from: a.cpp:3)\n")
+        events, run, _ = self.convert_text(text, "returned_caller.trace")
+        tid = [e["tid"] for e in events if e["ph"] != "M"][0]
+        self.assert_viewer_tree_equals_trace(events, run, tid)
+        by_phase = lambda phase: [e["name"] for e in events if e["ph"] == phase]
+        self.assertEqual(by_phase("B"), ["main", "under_a_returned_caller()"])
+        self.assertEqual(by_phase("E"), ["under_a_returned_caller()"])
+        self.assertEqual(by_phase("X"), ["returned()"])
+        # without the duration column nothing is known to be pending: every frame ends
+        events, run, _ = self.convert_text(support.README_DEMO, "no_durations.trace")
+        self.assertEqual(sum(e["ph"] == "B" for e in events), sum(e["ph"] == "E" for e in events))
 
     def test_durations_of_the_trace_are_kept(self):
         document, _, _ = self.convert(support.sample("caught_exception.trace"))

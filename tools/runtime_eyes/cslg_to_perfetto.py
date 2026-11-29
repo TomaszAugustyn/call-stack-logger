@@ -7,8 +7,10 @@
 The most recent run of the trace, with the worker files of that run, becomes
 one process (pid 1) with one track per thread. Every call is a complete event
 ("ph": "X") when its duration is known, else a begin/end pair; every `!!` line
-is an instant event. Open the file at https://ui.perfetto.dev (drag it into the
-page) for a zoomable timeline.
+is an instant event. The frames that were still `[  pending ]` when a thread's
+trace ended get a begin event and no end: the viewer draws them fading out to
+the right, as slices that did not end. Open the file at https://ui.perfetto.dev
+(drag it into the page) for a zoomable timeline.
 
 Times are approximate below one millisecond: the trace's timestamps have
 millisecond resolution, so a call's start is known to the millisecond while
@@ -40,8 +42,9 @@ ABOUT = ("Converted from a call-stack-logger trace by runtime-eyes. Start times 
          "conflicted with the nesting, times were adjusted minimally and the trace's values kept in "
          "args (ts_in_trace, duration_in_trace). Starts and ends of one thread are at least one "
          "nanosecond apart, so the nesting does not depend on how a viewer orders equal timestamps. "
-         "Frames still [  pending ] end at the thread's last timestamp (args.pending); frames an "
-         "exception or longjmp left carry args.left_by.")
+         "Frames still [  pending ] when their thread's trace ended have a begin event and no end "
+         "event (args.pending); Perfetto draws them fading out to the right. Frames an exception or "
+         "longjmp left carry args.left_by.")
 
 
 def _us(ns):
@@ -65,6 +68,34 @@ def _end_hints(run):
     return hints
 
 
+def _open_at_end(run):
+    """The frames that were still pending when the thread's trace ended, as a set of ids.
+
+    These are the callers of the run's last line (and the last line itself when it
+    is a call), from the outermost one down, for as long as each is `[  pending ]`.
+    They get a begin event and no end event. Perfetto keeps such a slice as one
+    that did not end and draws it fading out to the right, which is what a pending
+    frame is: the function had not returned when the process ended. The walk stops
+    at the first caller that is not pending, because an open slice inside a slice
+    that ended would be drawn running out of it. A pending frame that later lines
+    follow (they are outside its subtree) is not in this set either; it ends
+    where those lines begin."""
+    if not run.lines:
+        return set()
+    chain = []
+    line = run.lines[-1]
+    while line is not None:
+        if not line.is_event:
+            chain.append(line)
+        line = line.parent
+    still_open = set()
+    for frame in reversed(chain):  # outermost first
+        if frame.status != "pending":
+            break
+        still_open.add(id(frame))
+    return still_open
+
+
 def _thread_events(run, tid, t0_ms, events, counters):
     """Place one thread's lines on the timeline, nesting preserved, and append the events.
 
@@ -77,9 +108,11 @@ def _thread_events(run, tid, t0_ms, events, counters):
       millisecond, so most lines of a busy millisecond are placed this way);
     - a call with a known duration ends after that duration, or one nanosecond
       after its last child's end when the children ran past it;
-    - a call without one ends at the first later line outside its subtree, a
-      pending frame at the thread's last timestamp, and neither earlier than one
-      nanosecond after everything inside it.
+    - a call without one ends at the first later line outside its subtree, or at
+      the thread's last timestamp, and not earlier than one nanosecond after
+      everything inside it;
+    - a frame that was still pending when the thread's trace ended does not end
+      at all: it gets a begin event only (see _open_at_end).
 
     The strict order is what makes the tree in the viewer equal the tree in the
     trace. Viewers do not keep the file's order for events with equal timestamps:
@@ -89,6 +122,7 @@ def _thread_events(run, tid, t0_ms, events, counters):
     therefore opened after the child and drawn inside it. With every boundary at
     a time of its own, no such tie exists."""
     hints = _end_hints(run)
+    still_open = _open_at_end(run)
     starts = {}
     last = -STEP_NS  # the latest start, end or event placed so far on this thread
     placed = []  # (ts_ns, event): strictly increasing ts for begin, end and instant events
@@ -129,9 +163,12 @@ def _thread_events(run, tid, t0_ms, events, counters):
                 counters["pending"] += 1
             elif line.status == "saturated":
                 args["duration_in_trace"] = line.field.strip()
-            finish = max(line_ns(hints[id(line)]), last + STEP_NS)
             placed.append((begin, {"name": line.name, "cat": "call", "ph": "B", "ts": _us(begin),
                                    "pid": PID, "tid": tid, "args": args}))
+            if id(line) in still_open:  # nothing follows on this thread but its callers, open as well
+                counters["calls"] += 1
+                continue
+            finish = max(line_ns(hints[id(line)]), last + STEP_NS)
             placed.append((finish, {"name": line.name, "cat": "call", "ph": "E", "ts": _us(finish),
                                     "pid": PID, "tid": tid}))
         counters["calls"] += 1
@@ -215,8 +252,9 @@ def main(argv=None, prog=None):
         "millisecond resolution, durations (LOG_ELAPSED) are exact. Where rounded times conflict "
         "with the nesting, the nesting wins, times are adjusted minimally and the trace's own "
         "values are kept in args. Starts and ends of one thread are at least one nanosecond "
-        "apart, so the tree in the viewer is the tree of the trace. A frame still [  pending ] "
-        "ends at its thread's last timestamp; the innermost one can be one nanosecond long.")
+        "apart, so the tree in the viewer is the tree of the trace. A frame that was still "
+        "[  pending ] when its thread's trace ended has no end: the viewer draws it fading out "
+        "to the right.")
     parser.add_argument("path", help="a trace file, or a directory holding exactly one trace")
     parser.add_argument("-o", "--output", default=None, metavar="OUTPUT",
                         help="the file to write (default: <trace>.perfetto.json next to the trace); "

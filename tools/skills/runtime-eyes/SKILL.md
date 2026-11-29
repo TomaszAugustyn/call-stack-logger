@@ -67,7 +67,9 @@ used.
   thread. `--slowest N` lists the calls with the largest own time.
 - **The user wants a timeline:** run `cslg_to_perfetto.py`; it writes
   `<trace>.perfetto.json`, which the user opens in the browser at
-  https://ui.perfetto.dev. Times below one millisecond are approximate.
+  https://ui.perfetto.dev. Times below one millisecond are approximate. The
+  frames that had not returned when the process ended are drawn fading out to
+  the right.
 
 ## 4. How to read the output
 
