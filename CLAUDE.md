@@ -3828,10 +3828,22 @@ file serve both as a package module and as a plain script.
   previous boundary when that is later; a known duration is kept, or extended to 1 ns past
   the last child's end when the rounded start times conflict with the nesting
   (`args.duration_in_trace`, `args.ts_in_trace` keep the trace's values); a frame without a
-  duration (pending, unwound, saturated, no `LOG_ELAPSED`) is a B/E pair ending at the first
-  later line outside its subtree or at the thread's last timestamp, 1 ns after everything
-  inside it at the earliest (so the innermost pending frame can be 1 ns long). The strict
-  order is load-bearing, not cosmetic: viewers do not keep file order for equal timestamps.
+  duration (unwound, saturated, no `LOG_ELAPSED`, or pending with later lines after it) is a
+  B/E pair ending at the first later line outside its subtree or at the thread's last
+  timestamp, 1 ns after everything inside it at the earliest. **The frames still pending
+  when a thread's trace ends get a B and no E** (`_open_at_end`: the callers of the run's
+  last line, from the outermost one down, for as long as each is `[  pending ]`; the walk
+  stops at the first caller that is not pending, because an open slice inside a slice that
+  ended would be drawn running out of it). Perfetto keeps a B without E as a slice with
+  duration -1 (`FlushPendingSlices` in `slice_tracker.cc` leaves it open on purpose) and its
+  UI draws it fading out to the right, labelled "[Incomplete]", up to the edge of the
+  canvas: exactly what a pending frame is. Tomasz chose this form on 29 November 2026
+  after opening both in ui.perfetto.dev v59.1: with an E at the thread's last timestamp
+  (the original task's wording) the pending frames looked like calls that returned and
+  the innermost one was a single pixel wide. It leaves the Trace Event Format's sentence
+  "the B event must come before the corresponding E event" for those frames, knowingly.
+  The strict order is load-bearing, not cosmetic: viewers do not keep file order for equal
+  timestamps.
   Perfetto's sorter (`trace_sorter.h`, `SlowOperatorLess`, used as soon as a JSON trace
   holds an X event) orders equal timestamps as E first, then X by descending duration, then
   B and instants in file order. The first version of the exporter let a pending parent (B)
