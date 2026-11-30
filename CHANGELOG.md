@@ -25,6 +25,26 @@ types. A traced call takes a few instructions less.
   Trace Event JSON, which https://ui.perfetto.dev opens as a timeline. All
   three read the most recent run of a file, with the worker files of that
   run, and say which files they used.
+- The crash tail and the digest print names and call sites in a short form:
+  `std::string` for the `basic_string` spelling a trace holds, containers,
+  streams and smart pointers without the template arguments that equal their
+  defaults, and call sites relative to the project's directory, also when
+  some call sites lie in standard headers. A map with its own comparator
+  keeps it. On the `billing` sample, whose functions take
+  `std::map<std::string, double>`, a trace line is 128 characters on average
+  instead of 247, the crash tail prints 5,337 characters instead of 13,892,
+  and the digest's 8000 characters hold the whole run instead of two levels
+  of it. `--full-names` prints the trace's own text.
+- An active frame of the crash tail says which call from its line it was:
+  `call 4 from this line` after three earlier calls of a loop. When frames
+  were active and no exception ended the run, the crash tail says how to read
+  the run's exit status (139 for SIGSEGV, 134 for SIGABRT), which the trace
+  does not record. A run with a header and no call line, which a stripped
+  binary leaves behind, is reported as that.
+- With `--focus`, the digest hides a matching call last when the output has
+  to shrink: first what the matching calls did inside, then the matching
+  calls themselves, the ones in the middle of the run first. A summary line
+  that stands for matching calls says how many, and so does the last line.
 - The scripts are published on PyPI as the package `runtime-eyes` (MIT
   license), with one command, `runtime-eyes`, whose subcommands are
   `crash-tail`, `digest`, `perfetto` and `mcp`.
@@ -39,11 +59,19 @@ types. A traced call takes a few instructions less.
 - The repository is a Claude Code plugin marketplace (`call-stack-logger`)
   with one plugin, `runtime-eyes`: a skill that tells Claude Code when to run
   the scripts, how to read their output, and how to add call-stack-logger to
-  a CMake project, asking the user before any build file is changed.
+  a CMake project, asking the user before any build file is changed. The
+  skill lets Claude Code run the two readers without asking, since they only
+  read a trace and print text; the exporter, which writes a file, asks as
+  every other command does.
+- The setup text lists the whole job as numbered steps, from the question to
+  the user to the clean-up, says what a missing or empty trace means, and
+  names the CMake variable that takes a checkout on disk instead of the
+  download.
 - Sample programs with their traces under `tests/tools/samples/` (a null
   pointer dereference deep in a call chain, an uncaught exception, a caught
   one, two worker threads, a loop of 10,000 calls, `exit(1)` from a nested
-  function, a file holding two runs) and a test suite run by
+  function, a file holding two runs, a billing run with standard-library
+  types in every signature) and a test suite run by
   `python3 -m unittest`, with a CI job of its own.
 
 ### README

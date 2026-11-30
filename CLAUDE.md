@@ -2008,6 +2008,7 @@ call-stack-logger/
 |   |-- skills/runtime-eyes/SKILL.md # The skill: when to run the scripts, how to read their output, points to setup.md
 |   |-- runtime_eyes/
 |       |-- cslg_trace.py       # Shared reader: lines, runs, run selection, worker files, call trees
+|       |-- cslg_names.py       # Short form of standard-library type names and of call sites (crash tail and digest print it)
 |       |-- cslg_crash_tail.py  # What was running when the program ended and what ended it (function + CLI)
 |       |-- cslg_digest.py      # A call tree shortened by fixed rules to a character budget (function + CLI)
 |       |-- cslg_to_perfetto.py # Chrome Trace Event JSON for ui.perfetto.dev (function + CLI)
@@ -2023,8 +2024,9 @@ call-stack-logger/
 |   |-- tools/                  # The trace tools' tests (python3 -m unittest discover -s tests/tools) and samples
 |   |   |-- support.py          # Paths, hand-written README examples, synthetic long traces
 |   |   |-- perfetto_model.py   # How Perfetto orders and nests JSON events (from its source); the exporter's tests use it
-|   |   |-- test_cslg_trace.py, test_crash_tail.py, test_digest.py, test_perfetto.py, test_mcp_server.py, test_cli.py
-|   |   |-- samples/            # Six instrumented sample programs (CMake project against the checkout) + make_traces.sh
+|   |   |-- test_cslg_trace.py, test_names.py, test_crash_tail.py, test_digest.py, test_perfetto.py, test_mcp_server.py, test_cli.py
+|   |   |-- test_skill.py       # The skill's text against the tools: pre-approved commands, options, section names
+|   |   |-- samples/            # Seven instrumented sample programs (CMake project against the checkout) + make_traces.sh
 |   |       |-- traces/         # Their committed traces (*.trace, worker files, hot_loop.trace.gz)
 |   |-- CMakeLists.txt          # FetchContent for Google Test, add subdirs, the DISABLE_INSTRUMENTATION inertness test
 |   |-- disabled/
@@ -3786,13 +3788,14 @@ the Claude Code plugin root (`.claude-plugin/plugin.json`, `skills/runtime-eyes/
 and the folder the MCP Registry entry (`server.json`) describes, so the installed skill runs
 `python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_*.py` with plain Python, the wheel ships
 the same files, and a plain checkout runs them as scripts. Each script's top-level code is
-a function returning the text it prints (`crash_tail(path)`, `digest(path, budget, depth,
-focus, thread, slowest)`, `to_perfetto(path, output)` returning a one-line summary) plus an
+a function returning the text it prints (`crash_tail(path, full_names)`, `digest(path,
+budget, depth, focus, thread, slowest, full_names)`, `to_perfetto(path, output)` returning a
+one-line summary) plus an
 argparse wrapper; `cli.py` dispatches the `runtime-eyes` subcommands to those `main()`s and
 `mcp_server.py` wraps the functions as the four MCP tools (`trace_crash_tail`,
-`trace_digest`, `trace_to_perfetto`, `tracing_setup`). The scripts import the shared reader
-as `from . import cslg_trace` with a fallback to `import cslg_trace`, which is what lets one
-file serve both as a package module and as a plain script.
+`trace_digest`, `trace_to_perfetto`, `tracing_setup`). The scripts import the shared modules
+as `from . import cslg_trace` with a fallback to `import cslg_trace` (`cslg_names` likewise),
+which is what lets one file serve both as a package module and as a plain script.
 
 - **Reader (`cslg_trace.py`).** One regex per line; the first traced function of a run is at
   depth 0 (no glyph), `|  ` per level plus a glyph (`|_`, `!_`, `~_`, `!!`) below. The
@@ -3804,12 +3807,63 @@ file serve both as a package module and as a plain script.
   plus the worker files whose last header is at or after it (`<main>_tid_<id>` by name);
   `find_trace_files(dir)` lists main files with their workers. Trees are built iteratively
   (a 3000-deep recursion would exceed Python's recursion limit), and the digest's bottom-up
-  passes walk the lines in reversed pre-order for the same reason.
+  passes walk the lines in reversed pre-order for the same reason. A run with a header and
+  no call line (what a binary stripped of its symbols leaves behind, with a warning on its
+  standard error) gets the shared message `NO_CALL_LINES` from both readers; the crash tail
+  used to answer it with its advice for a missing duration column.
+- **Short names and call sites (`cslg_names.py`).** A trace spells every parameter type in
+  full: `std::map<std::string, double>` takes about 300 characters, and a real program's
+  lines averaged 308 characters in the end-to-end trial of 12 November 2026, so the digest's
+  8000 characters showed two levels of the tree. The crash tail and the digest therefore
+  print a short form, and `--full-names` (MCP: `full_names`) prints the trace's own text.
+  `shorten_name()` takes a demangled name apart by its angle brackets and rewrites the
+  standard templates it knows: `basic_string` and `basic_string_view` become `std::string`,
+  `std::wstring`, `std::u8string`, ...; the stream classes become `std::ostream` and its
+  relatives; containers, `unique_ptr` and the container adapters lose the trailing
+  arguments that equal their defaults; the inline namespaces `__cxx11`, `__1` and `_V2` and
+  ABI tags (`[abi:cxx11]`) go. **Every rewrite stands for exactly the same type:** an
+  argument is left out only when it is, character for character, the default built from the
+  arguments before it (`std::less<K>`, `std::allocator<std::pair<K const, V> >`), so a map
+  with its own comparator keeps it, and a default in front of a custom argument stays as
+  well, because template arguments are positional. The angle characters of operator names
+  (`operator<`, `operator<<`, `operator->`) are masked first; a name whose brackets do not
+  balance (the tracer cuts a line at 2048 bytes) is returned unchanged. The closing-bracket
+  spelling of the input is kept (`> >` from the GNU demangler, `>>` from LLVM's). The rules
+  are a table (`_RULES`: how each default is built, and the alias for the character types);
+  `std::chrono` durations are deliberately not in it, because the right alias depends on the
+  platform's integer types. `site_root()` gives the directory the call sites are shown
+  relative to: the one every absolute call site shares, or, when they share none because
+  some lie under `/usr/` (a comparator or a copy constructor called from a standard header),
+  the one the others share; the system call sites are then printed whole. The digest's old
+  rule gave up as soon as one call site lay outside. `Shortener` applies both to one
+  selection of runs, rebuilds a trace line from its columns and the short body
+  (`Line.body_at` is where the body starts), never touches an exception's message, and
+  returns the sentence both readers print about what was shortened. Measured on the
+  `billing` sample: 247 to 128 characters per line on average, the crash tail's output
+  13,892 to 5,337 characters, and the digest's 8000 characters hold the whole run instead
+  of two levels of it. The tests' long names are real demangler output (GCC 16 with
+  libstdc++ through `nm -C`, the same symbols through `llvm-cxxfilt`, and mangled names with
+  libc++'s `std::__1` through both); a libc++ build itself was not available.
 - **crash tail.** The thread with a `terminate` line first, else the one whose last line is
   the latest; pending frames innermost first (a chain longer than 25 shows the innermost 20
   and the outermost 4); the terminate line and the last throw/rethrow before it; the last 30
-  raw lines; one line per other thread. Without a duration column it says so and shows what
-  it can. It says "frames active when the process ended", never "crash".
+  lines (in short form; with `--full-names` they are the file's lines byte for byte); one
+  line per other thread. Without a duration column it says so and shows what it can. It
+  says "frames active when the process ended", never "crash". **Call counts**
+  (`call_ordinals`): a frame that was not the first call from its call site ends in
+  `, call N from this line)`: N counts the calls with the same name and the same call site
+  among the children of the frame's parent, up to the frame itself. The count is exact; the
+  step from it to "the Nth item of the input" is not (a loop that skips items, another
+  order, two calls per pass, several threads), which the legend under the frames and the
+  skill say. It replaced the idea of teaching agents to count on the digest's output, where
+  `×N` folding and the budget get in the way. A call site without a line number
+  (`function:???`) and a frame without a parent get no count. **Exit status**
+  (`ENDED_WITHOUT_TERMINATE`): the trace has no line for a signal or an exit code, so when
+  frames were active and no terminate line exists, the output says how to read the run's
+  exit status (above 128 a signal, `kill -l <status>` names it; 139 SIGSEGV, 134 SIGABRT)
+  and that a sanitizer or a signal handler replaces it (the same null read ends with 139 in
+  a plain build and with 1 under AddressSanitizer). The sentence lives in the tool's output
+  so that skill users and MCP users get it from one place.
 - **digest.** Identical adjacent siblings (name, call site, how the frame ended, children,
   recursively) fold into `×N`; a depth limit turns deeper subtrees into
   `… (+K calls, D levels deeper)`; `--focus` keeps the paths to matching calls and says how
@@ -3818,9 +3872,25 @@ file serve both as a package module and as a plain script.
   the text is shortened in the task's order: depth down one level at a time (not below two
   levels under the root until the next two rules ran), then runs of siblings keep their
   first and last 3, then unprotected subtrees farthest from the protected lines are cut
-  (binary search for the fewest cuts); only then the depth may fall to the roots. Call
-  sites are shown relative to the directory all absolute sites share when at least two
-  have one. Output exceeds the budget only when the protected lines alone do.
+  (binary search for the fewest cuts); only then the depth may fall to the roots. Output
+  exceeds the budget only when the protected lines alone do. **With `--focus` and matches,
+  another order applies** (`_fit_around_the_focus`), because the general one hid the very
+  calls the focus asked for (its depth rule cuts by level, its cuts by distance from the
+  protected lines): first fewer levels are shown below the matching calls (binary search
+  for the most that fit, down to one), then long sibling runs below them keep their first
+  and last 3, then nothing is shown below them; only then matching lines go, one at a time,
+  each with the path that led to nothing else. The order is `drop_rank`: farthest from the
+  protected lines first and, of those equally far, from the middle of the run outwards, so
+  the matches next to a crash and the first and last ones stay longest. Every node stores
+  the rank after which nothing matching is left below it, so the renderer needs one
+  comparison per node for any number of dropped lines. A summary line that stands for
+  matching calls ends in `, N of them matching`, and the last line says how many of all
+  matching calls are hidden (counted exactly: the renderer multiplies the folded repeats of
+  a line's ancestors). `--focus` matches a call by the trace's spelling and by the short
+  form. A rendering that is only tested against the budget stops as soon as it is too long
+  (`render(room)`); the result itself is always rendered whole (`complete=True`). That
+  keeps the hard case, 25,000 matches that do not fold in a 100,000-line trace, at 1.4 s
+  (3.1 s before) and made the shortening without focus faster as well.
 - **Perfetto export.** Integer nanoseconds inside; `ts` and `dur` in microseconds with 3
   decimals (Perfetto rounds to integer ns). The lines are walked in the trace's order and
   **every start, end and event of a thread gets a time strictly later than the one before
@@ -3862,7 +3932,25 @@ file serve both as a package module and as a plain script.
   as that version declares), stdio only; tool docstrings are the descriptions; a `TraceError`
   becomes a `ToolError` (an error result with the message, e.g. "no such file" or "not a
   call-stack-logger trace"). `tracing_setup` returns `runtime_eyes/setup.md`, the one source
-  the skill points to as well.
+  the skill points to as well. `trace_crash_tail` and `trace_digest` take `full_names`.
+- **Skill and setup text.** `setup.md` opens with the whole job as numbered steps (ask,
+  add the block, configure, run and note the exit status, read, change code only if a fix
+  was asked for, remove), has a section on a missing or empty trace (each cause checked on a
+  real build: a missing output directory, a program that is not the traced one, a stripped
+  binary, an older run, untraced targets), and names both FetchContent variables for copies
+  on disk. A check with `nm -D` for the hook symbol was considered and dropped: a program
+  that links only `callstacklogger::callstacklogger` exports the hooks and traces nothing,
+  and an executable whose traced code lies in the project's own shared library traces
+  without exporting them. The skill's header pre-approves the two readers
+  (`allowed-tools`), and only those: they open one file for reading and print text, the
+  exporter writes a file wherever `-o` points. Tried in Claude Code 2.1.332 without any
+  permission flag on 30 November 2026: a reader ran; the exporter, a reader chained with
+  `&&` to another command, a reader with `$(...)` in its arguments and a reader with its
+  output redirected into a file were each refused. `test_skill.py` keeps the text and the
+  tools together: the pre-approved commands appear verbatim in the body, the readers and
+  what they import contain no call that writes or starts anything, the options in the
+  skill's synopsis are the options of each script's `--help`, and the sections the texts
+  name exist.
 - **Tests** (`tests/tools/`, `python3 -m unittest discover -s tests/tools`, no install
   needed: `support.py` puts `tools/` on `sys.path`): the README's examples as hand-written
   inputs, the committed sample traces, budget and protected-line checks for every sample at
@@ -3873,11 +3961,16 @@ file serve both as a package module and as a plain script.
   random traces), the server's tool
   list and texts in-process and over a real stdio subprocess (skipped without `mcp`), the
   plain scripts and the `runtime-eyes` command as subprocesses, and 100,000-line synthetic
-  traces under 2 s. Thread ids and timestamps are read from the sample files, so
+  traces under 2 s; the short names against real demangler output, the call counts against
+  a count made from the samples' lines, and the focus order by walking the budget down in
+  small steps (the stages must come in order, a path never stays without its match, shown
+  and hidden matches add up). Thread ids and timestamps are read from the sample files, so
   `tests/tools/samples/make_traces.sh` can regenerate the traces. The samples are compiled
   with `-ffile-prefix-map=<checkout>=/call-stack-logger`, so their call sites read the same
-  on every machine. CI job `trace-tools` installs the package on Python 3.10 and runs the
-  suite.
+  on every machine. The `billing` sample (signatures full of standard-library types, an
+  uncaught `std::out_of_range` thrown inside libstdc++, call sites in standard headers) was
+  added later and its trace generated alone, so the other traces kept their bytes. CI job
+  `trace-tools` installs the package on Python 3.10 and runs the suite.
 - **Packaging.** `claude plugin validate --strict ./tools` and `claude plugin validate .`
   pass; `.claude-plugin/icon.png` satisfies the directory profile. The wheel
   (`python -m build` in `tools/`) holds the package and `setup.md` only; `uvx --from
@@ -4019,4 +4112,5 @@ The project evolved through these milestones (earliest first):
 21. v1.1: the trace tools (`tools/`, MIT): three Python readers, the Claude Code skill and
     plugin marketplace, the MCP server and PyPI package `runtime-eyes`, sample programs with
     traces and a test suite with its CI job; the README's new first screen and trace growth
-    figure
+    figure; before the first publication the readers got the short form of names and call
+    sites, the call count in the crash tail and a focus that hides its matches last

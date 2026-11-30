@@ -8,13 +8,17 @@ exception. The trace is long; these tools turn it into short answers:
 
 - `runtime-eyes crash-tail <trace or directory>`: what was running when the
   program ended and what ended it. The frames that were still active (the
-  `[  pending ]` lines), innermost first, with their call sites; the
-  `!! terminate` line and the throw before it; the last 30 lines of that
-  thread; one line per other thread.
+  `[  pending ]` lines), innermost first, with their call sites and, for a
+  frame that was not the first call from its line, which call it was
+  (`call 4 from this line`); the `!! terminate` line and the throw before it,
+  or how to read the run's exit status when no exception ended it; the last
+  30 lines of that thread; one line per other thread.
 - `runtime-eyes digest <trace> [--budget CHARS] [--depth N] [--focus FUNCTION] [--thread ID]`:
   a call tree shortened by fixed rules to fit a size limit (8000 characters by
   default). Identical adjacent calls fold into one line marked `×N`; pending
   frames, exception events and the frames an exception left are never hidden.
+  `--focus FUNCTION` keeps the paths to the calls of one function and hides
+  those calls last.
 - Both print names and call sites in a short form: `std::string` for the
   `basic_string` spelling a trace holds, containers without their default
   template arguments, call sites relative to the project's directory. A line

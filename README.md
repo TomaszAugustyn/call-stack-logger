@@ -508,18 +508,18 @@ claude mcp add --transport stdio runtime-eyes -- uvx runtime-eyes mcp   # the MC
 - Without a marketplace, copy the `tools/` folder to `~/.claude/skills/runtime-eyes/`; `pipx install runtime-eyes` gives the scripts as the `runtime-eyes` command
 
 What `cslg_crash_tail.py` prints for the trace of `tests/tools/samples/null_deref.cpp` run with the input that
-makes it dereference a null pointer (the full output goes on with the last lines of the run):
+makes it dereference a null pointer (it goes on with what ended the run and the run's last lines):
 
 ```
 Trace: null_deref.trace, run of 06-11-2026 17:13:23.718 (thread ID 167617)
+Shortened for reading: call sites relative to /call-stack-logger/tests/tools/samples/ (--full-names, or full_names in the MCP tool, prints the trace's own text).
 Thread 167617 (main thread, null_deref.trace): 5 frames were active when the process ended, innermost first:
-  label_length(Record const*)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:31)
-  score(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:35)
-  process_request(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:44)
-  run_batch(Record const*, int, int)  (called from: /call-stack-logger/tests/tools/samples/null_deref.cpp:53)
+  label_length(Record const*)  (called from: null_deref.cpp:31)
+  score(Record const*, int, int)  (called from: null_deref.cpp:35)
+  process_request(Record const*, int, int)  (called from: null_deref.cpp:44, call 4 from this line)
+  run_batch(Record const*, int, int)  (called from: null_deref.cpp:53)
   main  (called from: __libc_start_call_main:???)
-What ended it:
-  no terminate line, so no uncaught exception; frames were still active, which a signal (SIGSEGV, SIGABRT, ...), exit(), abort() or a failed assert leaves behind.
+  (call N from this line: the Nth time the caller called this function from that line, within this one call of the caller. A count of calls, not of loop passes or input items.)
 ```
 
 Privacy: a trace holds function names, file paths and exception messages, and what the agent reads from it
