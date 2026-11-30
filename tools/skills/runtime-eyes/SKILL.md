@@ -1,6 +1,9 @@
 ---
 name: runtime-eyes
 description: Record and read the actual function-call flow of a C++ program on Linux with call-stack-logger. Shows the calls that led up to a crash or an unexpected exit with their call sites, which exception ended the program, and a shortened call tree of a run. Use when a C++ program built with CMake crashes, aborts, fails an assert, exits unexpectedly or behaves differently than its code suggests, and whenever the user mentions call-stack-logger, trace.out or a call-stack trace.
+allowed-tools:
+  - Bash(python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_crash_tail.py *)
+  - Bash(python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_digest.py *)
 ---
 
 # runtime-eyes: see what the program actually did
@@ -18,6 +21,11 @@ python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_to_perfetto.py <trace file or di
 
 If `${CLAUDE_PLUGIN_ROOT}` is not replaced by a path in these lines, the
 scripts are in the folder `runtime_eyes`, two levels above this file.
+
+The first two scripts only read a trace and print text, so this skill lets
+Claude Code run them without asking the user, while the skill is in use. Write
+each as one command of its own, exactly as above, or the question comes back.
+The third script writes a file and asks as every other command does.
 
 Use the scripts, never read a whole trace file: a trace has one line per call
 and often holds millions of lines.

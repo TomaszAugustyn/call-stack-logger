@@ -104,6 +104,13 @@ The skill tells Claude Code when to use the scripts, how to read `[  pending ]`,
 `!!`, `!_` and `~_`, and how to add call-stack-logger to a CMake project, asking
 the user before any build file is changed.
 
+One permission comes with the skill, and it is in its header for everyone to
+see (`allowed-tools` in `skills/runtime-eyes/SKILL.md`): while the skill is in
+use, Claude Code runs the two readers, `cslg_crash_tail.py` and
+`cslg_digest.py`, without asking first. They open the trace for reading and
+print text. The exporter, which writes a file, and every other command are
+asked for as usual.
+
 ## Privacy
 
 A trace holds function names, file paths and the messages of thrown
