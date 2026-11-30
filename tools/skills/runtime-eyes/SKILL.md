@@ -67,8 +67,11 @@ an empty one" of `setup.md` lists the causes.
 - **The program ran but did something unexpected:** run `cslg_digest.py`. It
   prints a call tree shortened by fixed rules to fit `--budget` characters
   (default 8000). `--focus FUNCTION` keeps the paths to every call whose name
-  contains FUNCTION; `--depth N` limits the levels; `--thread ID` picks one
-  thread. `--slowest N` lists the calls with the largest own time.
+  contains FUNCTION and hides those calls last; when some of them do not fit,
+  the line that stands for them says `N of them matching` and the last line
+  gives the total, so raise `--budget` to see them. `--depth N` limits the
+  levels; `--thread ID` picks one thread. `--slowest N` lists the calls with
+  the largest own time.
 - **The user wants a timeline:** run `cslg_to_perfetto.py`; it writes
   `<trace>.perfetto.json`, which the user opens in the browser at
   https://ui.perfetto.dev. Times below one millisecond are approximate. The

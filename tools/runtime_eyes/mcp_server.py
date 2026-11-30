@@ -80,8 +80,9 @@ def trace_digest(
     One tree per thread, main thread first, at most `budget` characters (default 8000).
     Adjacent identical calls are folded into one line marked xN; below `depth` levels a
     subtree becomes one summary line; `focus` keeps only the paths to calls whose name
-    contains that text, with their subtrees; `thread` shows one thread (the thread ID
-    from the file's header). Frames still pending, exception events and frames an
+    contains that text, with their subtrees, and hides those calls last when the budget
+    is tight (a summary line that stands for some of them says how many); `thread`
+    shows one thread (the thread ID from the file's header). Frames still pending, exception events and frames an
     exception or longjmp left are never hidden. The last line says what was hidden. Use
     it to see what a run did instead of reading the whole trace file. For a directory
     it lists the trace files and asks for one. Standard-library type names are printed

@@ -1,6 +1,7 @@
 """Tests of cslg_digest: budget, protected lines, folding, depth, focus, threads, speed."""
 
 import os
+import re
 import time
 import unittest
 
@@ -226,6 +227,185 @@ class DigestRulesTest(unittest.TestCase):
         text = digest(path)
         self.assertLess(time.monotonic() - started, 2.0)
         self.assertLessEqual(len(text), 8000)
+
+
+def tree_line(depth, name, site, field="   1.000us"):
+    return "[01-01-2026 10:00:00.000] [%s] %s%s%s  (called from: %s)\n" % (
+        field, "|  " * max(depth - 1, 0), "|_ " if depth else "", name, site)
+
+
+TREE_LINE = re.compile(r"^.{13}((?:\|  )*)(\|_ |!_ |~_ )?(.*  \(called from: .*?\))(?:  \u00d7(\d+))?")
+
+
+def shown_matching(text, needle):
+    """The calls of `needle` that have a line of their own in a digest of a trace
+    with a duration column, worked out from the text alone: a line under a
+    parent marked \u00d7N stands for N calls."""
+    times = {}  # depth -> how many calls a line at that depth stands for
+    total = 0
+    for line in text.splitlines():
+        match = TREE_LINE.match(line)
+        if match is None:
+            continue
+        depth = len(match.group(1)) // 3 + (1 if match.group(2) else 0)
+        times[depth] = times.get(depth - 1, 1) * int(match.group(4) or 1)
+        if needle in match.group(3):
+            total += times[depth]
+    return total
+
+
+class DigestFocusBudgetTest(unittest.TestCase):
+    """`--focus` under a tight budget: a matching call is hidden last, and said to be hidden."""
+
+    def setUp(self):
+        self.dir = support.make_tempdir(self)
+
+    def test_the_example_of_the_null_pointer_sample(self):
+        text = digest(support.sample("null_deref.trace"), focus="label_length", budget=900)
+        lines = text.splitlines()
+        # the pending call is protected; the three completed ones are behind one summary line, which says so
+        self.assertEqual(sum(1 for l in lines if "label_length(Record const*)" in l), 1)
+        self.assertIn("             |  \u2026 (+12 calls, 3 of them matching)", lines)
+        self.assertTrue(lines[-1].endswith("Of the 4 matching calls, 3 are hidden; a larger budget or depth shows more."))
+        self.assertNotIn("matching calls,", digest(support.sample("null_deref.trace"), focus="label_length").splitlines()[-1])
+
+    def test_shown_and_hidden_matches_add_up_at_every_budget(self):
+        path = support.sample("billing.trace")
+        total = sum(1 for line in trace.select_latest_run(path).run.lines if not line.is_event and line.name.startswith("price_of("))
+        whole = digest(path, focus="price_of", budget=100000)
+        self.assertEqual(shown_matching(whole, "price_of("), total)
+        floor = len(digest(path, focus="price_of", budget=1))
+        previous = total
+        seen = set()
+        for budget in range(len(whole), floor - 1, -40):
+            text = digest(path, focus="price_of", budget=budget)
+            self.assertLessEqual(len(text), budget)
+            shown = shown_matching(text, "price_of(")
+            seen.add(shown)
+            self.assertLessEqual(shown, previous, "a smaller budget shows more matches (budget %d)" % budget)
+            previous = shown
+            last = text.splitlines()[-1]
+            if shown == total:
+                self.assertNotIn("matching call", last)
+            else:
+                self.assertIn("Of the %d matching calls, %d %s hidden" % (total, total - shown, "is" if total - shown == 1 else "are"), last)
+            # the summary lines account for every hidden match that lies under a line shown once
+            self.assertIn("pending ] |  |  |  |_ price_of(", text)  # the match the run ended in is never hidden
+        self.assertGreater(len(seen), 2)  # the matches went in several steps, not all at once
+
+    def make(self, with_pending):
+        """Nine requests, each handled by handle(), which calls two helpers two levels deep."""
+        lines = [support.header("01-01-2026 10:00:00.000", 7),
+                 tree_line(0, "main", "start.c:1", "  pending " if with_pending else "   9.000ms"),
+                 tree_line(1, "setup()", "/src/app/main.cpp:5"),
+                 tree_line(2, "read_config()", "/src/app/main.cpp:50")]
+        for i in range(9):
+            pending = with_pending and i == 8
+            lines.append(tree_line(1, "request_%d()" % i, "/src/app/main.cpp:%d" % (10 + i), "  pending " if pending else "   1.000us"))
+            lines.append(tree_line(2, "handle(int)", "/src/app/req.cpp:%d" % (100 + i), "  pending " if pending else "   1.000us"))
+            lines.append(tree_line(3, "parse_%d()" % i, "/src/app/req.cpp:200"))
+            lines.append(tree_line(4, "token_%d()" % i, "/src/app/req.cpp:300"))
+            lines.append(tree_line(3, "store_%d()" % i, "/src/app/req.cpp:201"))
+        lines.append(tree_line(1, "teardown()", "/src/app/main.cpp:90"))
+        return support.write(self.dir, "requests.trace", "".join(lines))
+
+    def test_what_the_matching_calls_did_inside_goes_first(self):
+        path = self.make(with_pending=False)
+        whole = digest(path, focus="handle", budget=100000)
+        self.assertEqual((whole.count("|_ handle(int)"), whole.count("|_ parse_"), whole.count("|_ token_")), (9, 9, 9))
+        self.assertIn("3 calls outside the focus", whole.splitlines()[-1])  # setup, read_config, teardown
+        floor = len(digest(path, focus="handle", budget=1))
+        stages = []
+        for budget in range(len(whole), floor - 1, -10):
+            text = digest(path, focus="handle", budget=budget)
+            self.assertLessEqual(len(text), budget)
+            stage = (text.count("|_ handle(int)"), text.count("|_ parse_"), text.count("|_ token_"))
+            last = text.splitlines()[-1]
+            if stage[0] < 9:  # a match is hidden only when nothing below any match is shown any more
+                self.assertEqual(stage[1:], (0, 0))
+                self.assertIn("Of the 9 matching calls, %d " % (9 - stage[0]), last)
+            else:
+                self.assertNotIn("matching calls,", last)
+            if stage[1] < 9:  # the first level below the matches goes after the second
+                self.assertEqual(stage[2], 0)
+            self.assertEqual(text.count("|_ request_"), stage[0])  # each match with its path, no path without its match
+            if not stages or stages[-1] != stage:
+                stages.append(stage)
+        # in this order: the second level below the matches, the first, then the matches themselves
+        self.assertEqual(stages[:3], [(9, 9, 9), (9, 9, 0), (9, 0, 0)])
+        self.assertGreater(len(stages), 4)
+        self.assertEqual([s[0] for s in stages], sorted((s[0] for s in stages), reverse=True))
+        self.assertEqual(stages[-1], (0, 0, 0))
+        text = digest(path, focus="handle", budget=len(whole) - 10)
+        self.assertIn("\u2026 (+1 call, 1 level deeper)", text)
+        self.assertIn("9 calls made inside the matching calls", text.splitlines()[-1])
+
+    def test_matches_go_last_and_from_the_middle(self):
+        path = self.make(with_pending=False)
+        all_matches = len(digest(path, focus="handle", budget=1900))
+        floor = len(digest(path, focus="handle", budget=1))
+        text = digest(path, focus="handle", budget=(all_matches + floor) // 2)
+        shown = [int(l.split("request_")[1][0]) for l in text.splitlines() if "|_ request_" in l]
+        self.assertTrue(0 < len(shown) < 9, shown)
+        self.assertIn(0, shown)  # the first and the last request stay longest
+        self.assertIn(8, shown)
+        self.assertEqual(text.count("|_ handle(int)"), len(shown))  # a path is never left without its match
+        hidden = 9 - len(shown)
+        self.assertIn("Of the 9 matching calls, %d %s hidden" % (hidden, "is" if hidden == 1 else "are"), text.splitlines()[-1])
+        said = sum(int(l.split(", ")[1].split()[0]) for l in text.splitlines() if "of them matching" in l)
+        self.assertEqual(said, hidden)  # every hidden match is behind a line that says so
+        self.assertEqual(shown, sorted(shown))
+
+    def test_matches_near_the_end_of_a_crashed_run_stay_longest(self):
+        path = self.make(with_pending=True)
+        floor = len(digest(path, focus="handle", budget=1))
+        text = digest(path, focus="handle", budget=floor + 330)
+        shown = [int(l.split("request_")[1][0]) for l in text.splitlines() if "|_ request_" in l]
+        self.assertIn(8, shown)  # the request the run ended in: protected
+        self.assertIn("[  pending ] |  |_ handle(int)", text)
+        self.assertLess(len(shown), 9)
+        text = digest(path, focus="handle", budget=1)  # impossible: the protected lines alone
+        self.assertEqual([l for l in text.splitlines() if "|_ handle(int)" in l], ["[  pending ] |  |_ handle(int)  (called from: req.cpp:108)"])
+        self.assertIn("Of the 9 matching calls, 8 are hidden", text.splitlines()[-1])
+
+    def test_a_depth_limit_says_which_matches_it_hides(self):
+        path = self.make(with_pending=False)
+        text = digest(path, focus="handle", depth=1, budget=100000)
+        self.assertEqual(text.count("|_ handle(int)"), 0)
+        self.assertEqual(text.count("\u2026 (+4 calls, 3 levels deeper, 1 of them matching)"), 9)
+        self.assertIn("Of the 9 matching calls, 9 are hidden", text.splitlines()[-1])
+
+    def test_speed_with_focus(self):
+        # the usual shape: a hot loop, the matches folded into a few lines
+        path = support.write(self.dir, "big.trace", support.synthetic_loop(100000))
+        started = time.monotonic()
+        text = digest(path, focus="tiny_work")
+        self.assertLess(time.monotonic() - started, 2.0)
+        self.assertLessEqual(len(text), 8000)
+        # the hard shape: thousands of matches that do not fold, nearly all of them to be dropped
+        lines = [support.header("01-01-2026 12:00:00.000", 1), tree_line(0, "main", "start.c:1")]
+        for i in range(10000):
+            lines.append(tree_line(1, "request_%d()" % i, "/src/app/main.cpp:%d" % i))
+            lines.append(tree_line(2, "handle(int)", "/src/app/req.cpp:%d" % i))
+            lines.append(tree_line(3, "parse_%d()" % i, "/src/app/req.cpp:200"))
+            lines.append(tree_line(4, "token()", "/src/app/req.cpp:300"))
+        path = support.write(self.dir, "many.trace", "".join(lines))
+        started = time.monotonic()
+        text = digest(path, focus="handle")
+        self.assertLess(time.monotonic() - started, 2.0)
+        self.assertLessEqual(len(text), 8000)
+        shown = text.count("|_ handle(int)")
+        self.assertGreater(shown, 20)
+        self.assertIn("Of the 10000 matching calls, %d are hidden" % (10000 - shown), text.splitlines()[-1])
+        self.assertIn("|_ request_0()", text)  # the first and the last stay
+        self.assertIn("|_ request_9999()", text)
+
+    def test_without_focus_the_rules_are_the_old_ones(self):
+        path = self.make(with_pending=False)
+        text = digest(path, budget=1500)
+        self.assertLessEqual(len(text), 1500)
+        self.assertNotIn("matching", text)
+        self.assertIn("below depth", text.splitlines()[-1])
 
 
 if __name__ == "__main__":

@@ -24,7 +24,18 @@ order, until it fits: the depth goes down one level at a time (not below two
 levels under the root until the next two rules have had their turn); then
 long runs of siblings keep their first 3 and last 3 (`... (+K sibling
 calls)`); then whole subtrees farthest from the protected lines are cut. The
-last line says what was hidden. Standard library only; the logic is the function
+last line says what was hidden.
+
+With `--focus` the order is another one, so that a call the focus asked for is
+hidden last. First fewer levels are shown below the matching calls, then
+nothing below them. Only then matching calls go, one line at a time, each with
+the path that led to nothing else: the ones farthest from the protected lines
+first and, of those equally far, the ones in the middle of the run, so that the
+first and the last matches stay longest. A summary line that stands for
+matching calls says how many (`... (+12 calls, 3 of them matching)`), and the
+last line says how many of all matching calls are hidden.
+
+Standard library only; the logic is the function
 digest(path, budget, depth, focus, thread, slowest, full_names) -> str.
 """
 
@@ -51,7 +62,7 @@ class Node:
 
     __slots__ = (
         "line", "children", "count", "total_ns", "all_known", "calls", "depth_below",
-        "protected", "focus_hit", "focus_path", "focus_calls", "dist", "parent", "depth",
+        "protected", "focus_hit", "focus_path", "focus_calls", "drop_rank", "dist", "parent", "depth",
     )
 
     def __init__(self, line):
@@ -66,6 +77,7 @@ class Node:
         self.focus_hit = False
         self.focus_path = False
         self.focus_calls = 0  # calls matching --focus in this subtree, folded repeats counted
+        self.drop_rank = 0  # set by _fit_around_the_focus when matching lines have to go
         self.dist = None
         self.parent = None
         self.depth = 0
@@ -167,7 +179,8 @@ def _distances(order):
 class _Render:
     """Renders the merged trees under the current limits and counts what was hidden."""
 
-    def __init__(self, selection, forest, short, depth_limit, focus, sibling_limit, cuts):
+    def __init__(self, selection, forest, short, depth_limit, focus, sibling_limit, cuts, inside_limit=None,
+                 dropped=0):
         self.selection = selection
         self.forest = forest
         self.short = short
@@ -175,13 +188,18 @@ class _Render:
         self.focus = focus
         self.sibling_limit = sibling_limit
         self.cuts = cuts
+        self.inside_limit = inside_limit  # with --focus: levels shown below a matching call (None: all)
+        self.dropped = dropped  # with --focus: how many matching lines have gone, in the order of drop_rank
+        self.too_long = False  # render() stopped early: the text cannot fit
         self.out = []
         self.hidden_depth_calls = 0
         self.hidden_levels = 0
         self.hidden_sibling_calls = 0
         self.hidden_siblings = 0
         self.hidden_focus_calls = 0
+        self.hidden_inside_calls = 0
         self.hidden_cut_calls = 0
+        self.shown_matching = 0  # calls matching --focus that have a line of their own
         self.folded = 0
 
     def field_text(self, node, run):
@@ -206,23 +224,28 @@ class _Render:
             self.folded += (node.count - 1) * (node.calls // node.count)
         return text
 
-    def summary_text(self, depth, run, kind, calls, extra):
+    def summary_text(self, depth, run, kind, calls, extra, matching=0):
         indent = "|  " * (depth - 1) if depth > 0 else ""
         field = FIELD_BLANK if run.has_duration_field else ""
         plural = "" if calls == 1 else "s"
-        if kind == "depth":
+        if kind in ("depth", "inside"):
             levels = extra
-            text = "(+%d call%s, %d level%s deeper)" % (calls, plural, levels, "" if levels == 1 else "s")
+            text = "+%d call%s, %d level%s deeper" % (calls, plural, levels, "" if levels == 1 else "s")
         elif kind == "siblings":
-            text = "(+%d sibling call%s)" % (calls, plural)
+            text = "+%d sibling call%s" % (calls, plural)
         elif kind == "focus":
-            text = "(+%d other call%s)" % (calls, plural)
+            text = "+%d other call%s" % (calls, plural)
         else:
-            text = "(+%d call%s)" % (calls, plural)
-        return field + indent + ELLIPSIS + " " + text
+            text = "+%d call%s" % (calls, plural)
+        if matching:  # the line stands for calls the focus asked for: it says so
+            text += ", %d of them matching" % matching
+        return field + indent + ELLIPSIS + " (" + text + ")"
 
-    def visible_items(self, node, in_focus):
-        """The children of `node` as ("node", child) or ("summary", kind, calls, extra, depth)."""
+    def visible_items(self, node, inside):
+        """The children of `node` as ("node", child) or ("summary", kind, calls,
+        extra, depth, matching). `inside` is 0 outside the matching calls of
+        `--focus`, and otherwise the number of levels the children lie below the
+        nearest matching call."""
         items = []
         plain_run = []  # consecutive unprotected children shown as nodes (for the sibling rule)
 
@@ -234,7 +257,8 @@ class _Render:
                 self.hidden_sibling_calls += calls
                 self.hidden_siblings += sum(c.count for c in middle)
                 items.extend(("node", c) for c in plain_run[:limit])
-                items.append(("summary", "siblings", calls, len(middle), line_depth))
+                items.append(("summary", "siblings", calls, len(middle), line_depth,
+                              sum(c.focus_calls for c in middle)))
                 items.extend(("node", c) for c in plain_run[-limit:])
             else:
                 items.extend(("node", c) for c in plain_run)
@@ -250,48 +274,73 @@ class _Render:
                 items.append(("node", child))
                 continue
             kind = None
-            if id(child) in self.cuts:
+            if id(child) in self.cuts or (self.dropped and child.focus_path and child.drop_rank <= self.dropped):
                 kind, extra = "cut", 0
                 self.hidden_cut_calls += child.calls
             elif self.depth_limit is not None and child_depth > self.depth_limit:
                 kind, extra = "depth", child.depth_below + 1
                 self.hidden_depth_calls += child.calls
                 self.hidden_levels = max(self.hidden_levels, extra)
-            elif self.focus and not in_focus and not child.focus_path:
+            elif self.focus and not inside and not child.focus_path:
                 kind, extra = "focus", 0
                 self.hidden_focus_calls += child.calls
+            elif (self.focus and inside and not child.focus_path
+                  and self.inside_limit is not None and inside > self.inside_limit):
+                kind, extra = "inside", child.depth_below + 1
+                self.hidden_inside_calls += child.calls
             if kind is None:
-                plain_run.append(child)
+                if self.focus and child.focus_path and self.inside_limit is not None:
+                    # a matching call or the way to one, while the output is being
+                    # shortened around the focus: the sibling rule passes it by
+                    flush_plain()
+                    items.append(("node", child))
+                else:
+                    plain_run.append(child)
                 continue
             flush_plain()
+            matching = child.focus_calls
             if items and items[-1][0] == "summary" and items[-1][1] == kind:
-                _, _, calls, old_extra, _ = items[-1]
-                items[-1] = ("summary", kind, calls + child.calls, max(old_extra, extra), line_depth)
+                _, _, calls, old_extra, _, old_matching = items[-1]
+                items[-1] = ("summary", kind, calls + child.calls, max(old_extra, extra), line_depth,
+                             old_matching + matching)
             else:
-                items.append(("summary", kind, child.calls, extra, line_depth))
+                items.append(("summary", kind, child.calls, extra, line_depth, matching))
         flush_plain()
         return items
 
-    def render(self):
+    def render(self, room=None):
+        """The lines of the trees. With `room`, the rendering stops as soon as
+        the lines are longer than that many characters (`too_long`): a caller
+        that only asks whether the text fits a budget needs no more."""
         self.out = []
+        length = 0
         for run, roots in self.forest:
             if len(self.forest) > 1 or run.thread_id is not None:
                 self.out.append(self.selection.label(run) + ":")
             self.roots = roots
-            stack = [(item, False) for item in reversed(self.visible_items(None, False))]
+            # (item, how many folded repeats of its ancestors it stands for)
+            stack = [(item, 0, 1) for item in reversed(self.visible_items(None, 0))]
             while stack:
-                item, in_focus = stack.pop()
+                item, inside, times = stack.pop()
+                if room is not None and length > room:
+                    self.too_long = True
+                    return self.out
                 if item[0] == "summary":
-                    _, kind, calls, extra, depth = item
-                    self.out.append(self.summary_text(depth, run, kind, calls, extra))
+                    _, kind, calls, extra, depth, matching = item
+                    self.out.append(self.summary_text(depth, run, kind, calls, extra, matching))
+                    length += len(self.out[-1]) + 1
                     continue
                 node = item[1]
                 self.out.append(self.node_text(node, run))
+                length += len(self.out[-1]) + 1
                 if node.is_event:
                     continue
-                inside = in_focus or node.focus_hit
-                for child in reversed(self.visible_items(node, inside)):
-                    stack.append((child, inside))
+                times *= node.count
+                if node.focus_hit:
+                    self.shown_matching += times
+                below = 1 if node.focus_hit else (inside + 1 if inside else 0)
+                for child in reversed(self.visible_items(node, below)):
+                    stack.append((child, below, times))
         return self.out
 
 
@@ -384,16 +433,22 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
     header.append(notes)
     if wanted is not None and len(selection.runs) > 1:
         header.append("Thread %d only (the run has %d threads)" % (wanted, len(selection.runs)))
+    hits = 0
     if focus:
         hits = sum(root.focus_calls for _, roots in forest for root in roots)
         header.append("Focus on calls whose name contains %r: %d matching call%s" % (
             focus, hits, "" if hits == 1 else "s"))
     tail = _slowest(runs, selection, slowest, short) if slowest else []
 
-    def attempt(depth_limit, sibling_limit, cuts):
-        render = _Render(selection, forest, short, depth_limit, focus, sibling_limit, cuts)
-        body = render.render()
-        last = _hidden_line(render, depth_limit, max_depth)
+    fixed = sum(len(line) + 1 for line in header + tail)
+
+    def attempt(depth_limit, sibling_limit, cuts, inside_limit=None, dropped=0, complete=False):
+        """One rendering under the given limits. A text that is longer than the
+        budget may be cut off after the point where that is certain, unless the
+        caller wants it `complete` because it will be the result."""
+        render = _Render(selection, forest, short, depth_limit, focus, sibling_limit, cuts, inside_limit, dropped)
+        body = render.render(None if complete else budget - fixed)
+        last = _hidden_line(render, depth_limit, max_depth, hits)
         text = "\n".join(header + body + tail + [last])
         return text, render
 
@@ -401,6 +456,8 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
     depth_limit = depth
     if len(text) <= budget:
         return text
+    if hits:
+        return _fit_around_the_focus(order, attempt, depth, budget)
     # Shortening, in the task's order: the depth goes down one level at a time,
     # then long runs of siblings keep their first and last 3, then whole
     # subtrees farthest from the protected lines are cut. The depth stops at
@@ -439,11 +496,74 @@ def _cut_until_it_fits(order, attempt, depth_limit, budget, text):
             low = mid + 1
     if len(best) <= budget:
         return best
-    everything, _ = attempt(depth_limit, SIBLINGS_KEPT, set(id(n) for n in candidates))
+    everything, _ = attempt(depth_limit, SIBLINGS_KEPT, set(id(n) for n in candidates), complete=True)
     return everything
 
 
-def _hidden_line(render, depth_limit, max_depth):
+def _fit_around_the_focus(order, attempt, depth, budget):
+    """The shortening when `--focus` found calls: a matching call is hidden last.
+
+    In this order, until the text fits. Fewer and fewer levels are shown below
+    the matching calls, down to one. Long runs of siblings below them keep
+    their first 3 and last 3. Nothing is shown below them. Then the matching
+    calls go, one line at a time, together with the path that led to nothing
+    else: the ones farthest from the protected lines first and, of those
+    equally far, the ones in the middle of the run first, so that the first
+    and the last matches stay longest. A summary line that stands for matching
+    calls says how many, and the last line says how many are hidden in all.
+    """
+    matches = [node for node in order if node.focus_hit]
+    deepest = max(node.depth_below for node in matches)
+    low, high = 1, deepest - 1
+    best = None
+    while low <= high:  # the most levels below the matching calls that fit
+        middle = (low + high) // 2
+        text, _ = attempt(depth, None, set(), middle)
+        if len(text) <= budget:
+            best, low = text, middle + 1
+        else:
+            high = middle - 1
+    if best is not None:
+        return best
+    if deepest >= 1:
+        text, _ = attempt(depth, SIBLINGS_KEPT, set(), 1)
+        if len(text) <= budget:
+            return text
+    text, _ = attempt(depth, None, set(), 0)
+    if len(text) <= budget:
+        return text
+    candidates = [node for node in matches if not node.protected]
+    last = len(candidates) - 1
+    place = dict((id(node), index) for index, node in enumerate(candidates))
+    candidates.sort(key=lambda node: (-(node.dist or 0), -min(place[id(node)], last - place[id(node)]), place[id(node)]))
+    # drop_rank: after how many dropped lines nothing that matches is left in a
+    # node's subtree, so that the node goes too (1 for the line that goes
+    # first). The renderer then needs one comparison per node, whatever number
+    # of lines is tried.
+    never = len(candidates) + 1
+    for node in order:
+        node.drop_rank = never if node.protected else 0
+    for rank, node in enumerate(candidates, 1):
+        node.drop_rank = rank
+    for node in reversed(order):  # children before their parent
+        if node.parent is not None and node.drop_rank > node.parent.drop_rank:
+            node.parent.drop_rank = node.drop_rank
+
+    low, high = 1, len(candidates)
+    best = None
+    while low <= high:  # the fewest matching lines dropped that fit
+        middle = (low + high) // 2
+        text, _ = attempt(depth, None, set(), 0, middle)
+        if len(text) <= budget:
+            best, high = text, middle - 1
+        else:
+            low = middle + 1
+    if best is not None:
+        return best
+    return attempt(depth, None, set(), 0, len(candidates), complete=True)[0]
+
+
+def _hidden_line(render, depth_limit, max_depth, matching=0):
     parts = []
     if render.hidden_depth_calls:
         parts.append("%d call%s below depth %d (%d level%s)" % (
@@ -456,6 +576,9 @@ def _hidden_line(render, depth_limit, max_depth):
     if render.hidden_focus_calls:
         parts.append("%d call%s outside the focus" % (
             render.hidden_focus_calls, "" if render.hidden_focus_calls == 1 else "s"))
+    if render.hidden_inside_calls:
+        parts.append("%d call%s made inside the matching calls" % (
+            render.hidden_inside_calls, "" if render.hidden_inside_calls == 1 else "s"))
     if render.hidden_cut_calls:
         parts.append("%d call%s in cut subtrees" % (
             render.hidden_cut_calls, "" if render.hidden_cut_calls == 1 else "s"))
@@ -463,7 +586,12 @@ def _hidden_line(render, depth_limit, max_depth):
         parts.append("%d repeated call%s folded into \u00d7N lines" % (render.folded, "" if render.folded == 1 else "s"))
     if not parts:
         return "Nothing hidden: the whole run is shown (deepest level %d)." % max_depth
-    return "Hidden: " + "; ".join(parts) + "."
+    text = "Hidden: " + "; ".join(parts) + "."
+    missing = matching - render.shown_matching
+    if missing > 0:  # with --focus: say when calls it asked for are among the hidden ones
+        text += " Of the %d matching call%s, %d %s hidden; a larger budget or depth shows more." % (
+            matching, "" if matching == 1 else "s", missing, "is" if missing == 1 else "are")
+    return text
 
 
 def main(argv=None, prog=None):
@@ -477,8 +605,11 @@ def main(argv=None, prog=None):
         epilog="When the output is longer than the budget it is shortened in this order until it "
         "fits: the depth limit goes down one level at a time (not below two levels under the root "
         "until the next two rules have had their turn); long runs of siblings keep their first 3 "
-        "and last 3; whole subtrees farthest from the protected lines are cut. The last line says "
-        "what was hidden.")
+        "and last 3; whole subtrees farthest from the protected lines are cut. With --focus a "
+        "matching call is hidden last: first what the matching calls did inside goes, level by "
+        "level, then matching calls themselves, the ones farthest from the protected lines and in "
+        "the middle of the run first; a summary line that stands for matching calls says how many. "
+        "The last line says what was hidden.")
     parser.add_argument("path", help="a trace file (trace.out or a worker file trace.out_tid_<id>); "
                         "for a directory the trace files in it are listed instead")
     parser.add_argument("--budget", type=int, default=DEFAULT_BUDGET, metavar="CHARS",
@@ -488,7 +619,7 @@ def main(argv=None, prog=None):
                         "(default: no limit)")
     parser.add_argument("--focus", default=None, metavar="FUNCTION",
                         help="show only the paths to calls whose name contains FUNCTION, with "
-                        "those calls' subtrees")
+                        "those calls' subtrees; under a tight budget these calls are hidden last")
     parser.add_argument("--thread", type=int, default=None, metavar="ID",
                         help="show one thread of the run (the thread ID from the file's header)")
     parser.add_argument("--slowest", type=int, default=None, metavar="N",
