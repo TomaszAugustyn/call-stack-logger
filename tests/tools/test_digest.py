@@ -6,11 +6,12 @@ import unittest
 
 import support
 from runtime_eyes import cslg_digest
+from runtime_eyes import cslg_names
 from runtime_eyes import cslg_trace as trace
 from runtime_eyes.cslg_digest import digest
 
 SAMPLES = ["null_deref.trace", "caught_exception.trace", "uncaught_exception.trace",
-           "worker_threads.trace", "exit_from_nested.trace", "two_runs.trace"]
+           "worker_threads.trace", "exit_from_nested.trace", "two_runs.trace", "billing.trace"]
 
 
 def protected_fragments(path):
@@ -22,9 +23,9 @@ def protected_fragments(path):
             if not line.protected:
                 continue
             if line.is_event:
-                fragments.append("!! %s %s" % (line.event, line.type_name))
+                fragments.append("!! %s %s" % (line.event, cslg_names.shorten_name(line.type_name)))
             else:
-                fragments.append(line.name)
+                fragments.append(cslg_names.shorten_name(line.name))  # the digest prints the short form
     return fragments
 
 
@@ -160,9 +161,35 @@ class DigestRulesTest(unittest.TestCase):
         self.assertIn("(called from: caught_exception.cpp:45)", text)
         self.assertIn("(called from: __libc_start_call_main:???)", text)
 
+    def test_names_and_call_sites_in_short_form(self):
+        path = support.sample("billing.trace")
+        text = digest(path)
+        lines = text.splitlines()
+        self.assertIn("call sites relative to /call-stack-logger/tests/tools/samples/; standard-library type names in short form", lines[1])
+        self.assertRegex(text, r"\|_ price_of\(std::map<std::string, double> const&, std::string const&\)  \(called from: billing\.cpp:\d+\)")
+        self.assertIn("(called from: /usr/include/", text)  # a call site in a standard header stays whole
+        self.assertNotIn("std::__cxx11", text)
+        self.assertNotIn("below depth", lines[-1])  # 8000 characters hold the whole run ...
+        full = digest(path, full_names=True)
+        self.assertIn("std::__cxx11::basic_string", full)
+        self.assertNotIn("short form", full)
+        self.assertIn("(called from: /call-stack-logger/tests/tools/samples/billing.cpp:", full)
+        self.assertIn("below depth", full.splitlines()[-1])  # ... and two levels of it with the trace's own names
+        self.assertLessEqual(len(full), 8000)
+
+    def test_focus_matches_the_short_name_and_the_name_in_the_trace(self):
+        path = support.sample("billing.trace")
+        calls = sum(1 for line in trace.select_latest_run(path).run.lines if not line.is_event and line.name.startswith("price_of("))
+        self.assertGreater(calls, 1)
+        expected = "%d matching calls" % calls
+        self.assertIn(expected, digest(path, focus="price_of(std::map<std::string, double>").splitlines()[2])
+        self.assertIn(expected, digest(path, focus="price_of(std::map<std::__cxx11::basic_string<char").splitlines()[2])
+        self.assertIn(expected, digest(path, focus="PRICE_OF").splitlines()[2])
+        self.assertIn(expected, digest(path, focus="price_of(std::map<std::__cxx11::basic_string<char", full_names=True).splitlines()[2])
+
     def test_directory_lists_the_files(self):
         text = digest(support.SAMPLES)
-        self.assertIn("holds 6 trace files; give one of them:", text)
+        self.assertIn("holds 7 trace files; give one of them:", text)
         self.assertIn("two_runs.trace (2 runs, last of %s)" % support.last_run("two_runs.trace").start_text, text)
         a, b = support.worker_tids("worker_threads.trace")
         self.assertIn("worker files: worker_threads.trace_tid_%d, worker_threads.trace_tid_%d" % (a, b), text)

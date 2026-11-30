@@ -27,7 +27,7 @@ add_subdirectory(${CSLG_SOURCE_DIR} call-stack-logger)
 
 find_package(Threads REQUIRED)
 
-foreach(sample null_deref uncaught_exception caught_exception worker_threads hot_loop exit_from_nested)
+foreach(sample null_deref uncaught_exception caught_exception worker_threads hot_loop exit_from_nested billing)
     add_executable(${sample} ${sample}.cpp)
     target_link_libraries(${sample} PRIVATE callstacklogger::instrumented)
     target_compile_options(${sample} PRIVATE "-ffile-prefix-map=${CSLG_SOURCE_DIR}=/call-stack-logger")

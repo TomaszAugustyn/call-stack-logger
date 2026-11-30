@@ -31,8 +31,8 @@ class PlainScriptsTest(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(directory, "x.json")))
 
     def test_help_explains_every_option(self):
-        for script, options in (("cslg_crash_tail.py", ["path"]),
-                                ("cslg_digest.py", ["--budget", "--depth", "--focus", "--thread", "--slowest"]),
+        for script, options in (("cslg_crash_tail.py", ["path", "--full-names"]),
+                                ("cslg_digest.py", ["--budget", "--depth", "--focus", "--thread", "--slowest", "--full-names"]),
                                 ("cslg_to_perfetto.py", ["-o", "millisecond"])):
             result = run([os.path.join(SCRIPTS, script), "--help"])
             self.assertEqual(result.returncode, 0)
@@ -54,6 +54,11 @@ class RuntimeEyesCommandTest(unittest.TestCase):
         self.assertEqual(result.stdout.rstrip("\n"), crash_tail(sample))
         result = run(["-m", "runtime_eyes.cli", "digest", sample, "--depth", "2"])
         self.assertEqual(result.stdout.rstrip("\n"), digest(sample, depth=2))
+        billing = support.sample("billing.trace")
+        result = run(["-m", "runtime_eyes.cli", "digest", billing, "--full-names"])
+        self.assertEqual(result.stdout.rstrip("\n"), digest(billing, full_names=True))
+        result = run(["-m", "runtime_eyes.cli", "crash-tail", billing, "--full-names"])
+        self.assertEqual(result.stdout.rstrip("\n"), crash_tail(billing, full_names=True))
         directory = support.make_tempdir(self)
         result = run(["-m", "runtime_eyes.cli", "perfetto", sample, "-o", os.path.join(directory, "u.json")])
         self.assertIn("Wrote", result.stdout)

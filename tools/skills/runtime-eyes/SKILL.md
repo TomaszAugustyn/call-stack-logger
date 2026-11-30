@@ -11,8 +11,8 @@ turn such a file into short answers. Run them with plain Python 3 (3.10 or
 newer); they need no installation and no network:
 
 ```bash
-python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_crash_tail.py <trace file or directory>
-python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_digest.py <trace file> [--budget CHARS] [--depth N] [--focus FUNCTION] [--thread ID] [--slowest N]
+python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_crash_tail.py <trace file or directory> [--full-names]
+python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_digest.py <trace file> [--budget CHARS] [--depth N] [--focus FUNCTION] [--thread ID] [--slowest N] [--full-names]
 python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_to_perfetto.py <trace file or directory> [-o OUTPUT]
 ```
 
@@ -100,6 +100,12 @@ an empty one" of `setup.md` lists the causes.
   arguments of a call. `:???` means the caller had no debug information (a
   library built without `-g`, or a stripped binary).
 - `×N` in the digest: N identical adjacent calls folded into one line.
+- Names and call sites are shortened for reading; the second line of the
+  output says how. `std::string` stands for the long `basic_string` spelling
+  of the trace, containers are written without their default arguments
+  (`std::map<std::string, double>`), and call sites are relative to the
+  directory named there. `--full-names` prints the trace's own text: use it
+  when you search the trace file for a name.
 
 ## Privacy
 

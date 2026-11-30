@@ -45,7 +45,7 @@ def _run(function, *args, **kwargs):
 
 
 @server.tool()
-def trace_crash_tail(path: str) -> str:
+def trace_crash_tail(path: str, full_names: bool = False) -> str:
     """What was running when a program traced with call-stack-logger ended, and what ended it.
 
     Returns, for the most recent run of the trace: the frames still active at the end
@@ -57,9 +57,11 @@ def trace_crash_tail(path: str) -> str:
     frames active, then one line per trace that returned normally. Use it first when a
     traced program crashed, aborted, hit a failed assert or exited unexpectedly. `path`:
     a trace file (trace.out, or a worker file trace.out_tid_<id>) or a directory of
-    trace files.
+    trace files. Standard-library type names are printed in short form (std::string,
+    no default template arguments) and call sites relative to the project's directory;
+    `full_names` prints both exactly as in the trace.
     """
-    return _run(cslg_crash_tail.crash_tail, path)
+    return _run(cslg_crash_tail.crash_tail, path, full_names)
 
 
 @server.tool()
@@ -69,6 +71,7 @@ def trace_digest(
     depth: int | None = None,
     focus: str | None = None,
     thread: int | None = None,
+    full_names: bool = False,
 ) -> str:
     """A shortened call tree of the most recent run of a call-stack-logger trace, within a size limit.
 
@@ -79,9 +82,11 @@ def trace_digest(
     from the file's header). Frames still pending, exception events and frames an
     exception or longjmp left are never hidden. The last line says what was hidden. Use
     it to see what a run did instead of reading the whole trace file. For a directory
-    it lists the trace files and asks for one.
+    it lists the trace files and asks for one. Standard-library type names are printed
+    in short form and call sites relative to the project's directory; `full_names`
+    prints both exactly as in the trace.
     """
-    return _run(cslg_digest.digest, path, budget, depth, focus, thread)
+    return _run(cslg_digest.digest, path, budget, depth, focus, thread, None, full_names)
 
 
 @server.tool()

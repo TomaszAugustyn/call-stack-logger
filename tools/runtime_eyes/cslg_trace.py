@@ -148,7 +148,7 @@ class Line:
     """One parsed line of a run: a call (`|_`) or an exception event (`!!`)."""
 
     __slots__ = (
-        "number", "text", "ts_ms", "field", "status", "flag", "duration_ns", "address",
+        "number", "text", "body_at", "ts_ms", "field", "status", "flag", "duration_ns", "address",
         "depth", "glyph", "is_event", "name", "site", "event", "type_name", "message",
         "detail", "parent", "children",
     )
@@ -190,24 +190,6 @@ class Line:
         head, sep, number = self.site.rpartition(":")
         return head if sep else self.site
 
-    def describe(self):
-        """The line without timestamp and columns: glyph, name and call site."""
-        if self.is_event:
-            return "!! " + self.text_after_glyph()
-        return self.name + (_CALLED_FROM + self.site + ")" if self.site else "")
-
-    def text_after_glyph(self):
-        if self.is_event:
-            head = self.event
-            if self.type_name:
-                head += " " + self.type_name
-            if self.message is not None:
-                head += ' "' + self.message + '"'
-            if self.detail:
-                head += "  (" + self.detail + ")"
-            return head
-        return self.describe()
-
 
 def _parse_event(rest, line):
     """`throw std::runtime_error "bad"  (thrown at: a.cpp:3)` -> fields of `line`."""
@@ -244,6 +226,7 @@ def parse_line(text, number=0):
     line = Line()
     line.number = number
     line.text = text
+    line.body_at = match.start(12)  # where the name (or the event's text) begins
     try:
         line.ts_ms = _timestamp_ms(d, m, y, H, M, S, ms)
     except ValueError:

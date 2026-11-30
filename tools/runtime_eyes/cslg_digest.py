@@ -11,6 +11,12 @@ subtree becomes one line `... (+K calls, D levels deeper)`. `--focus NAME`
 keeps the path to every call whose name contains NAME, with those calls'
 subtrees, and summarises the rest as `... (+K other calls)`.
 
+Names and call sites are printed in a short form (cslg_names: `std::string`
+for the `basic_string` spelling, no default template arguments, call sites
+relative to the project's directory); the second line of the output says so,
+`--focus` matches both spellings, and `--full-names` prints the trace's own
+text.
+
 Never hidden: `[  pending ]` frames, `!!` event lines, frames marked `!_` or
 `~_`, and the path from the root to each of them. When the text exceeds
 `--budget` characters (default 8000) it is shortened by fixed rules, in this
@@ -19,7 +25,7 @@ levels under the root until the next two rules have had their turn); then
 long runs of siblings keep their first 3 and last 3 (`... (+K sibling
 calls)`); then whole subtrees farthest from the protected lines are cut. The
 last line says what was hidden. Standard library only; the logic is the function
-digest(path, budget, depth, focus, thread, slowest) -> str.
+digest(path, budget, depth, focus, thread, slowest, full_names) -> str.
 """
 
 import argparse
@@ -27,8 +33,10 @@ import os
 import sys
 
 try:
+    from . import cslg_names as names
     from . import cslg_trace as trace
 except ImportError:  # run as a plain script, not as part of the package
+    import cslg_names as names
     import cslg_trace as trace
 
 DEFAULT_BUDGET = 8000
@@ -102,8 +110,12 @@ def _fold(lines, keys):
     return [node for node, _ in nodes]
 
 
-def build_tree(run, focus):
-    """The merged tree of one run, with the per-node facts the renderer needs."""
+def build_tree(run, focus, short):
+    """The merged tree of one run, with the per-node facts the renderer needs.
+
+    `--focus` matches a call by the name in the trace and by the short form the
+    digest prints (`short`, a cslg_names.Shortener).
+    """
     keys = _structural_keys(run.lines)
     roots = _fold(run.roots, keys)
     order = []  # pre-order, for the bottom-up pass afterwards
@@ -117,6 +129,7 @@ def build_tree(run, focus):
             child.depth = node.depth + 1
         stack.extend(reversed(node.children))
     focus_lower = focus.lower() if focus else None
+    hits = {}  # name -> whether it matches the focus
     for node in reversed(order):
         line = node.line
         own = 0 if line.is_event else 1
@@ -124,7 +137,11 @@ def build_tree(run, focus):
         node.depth_below = 1 + max((c.depth_below for c in node.children), default=-1)
         node.protected = line.protected or any(c.protected for c in node.children)
         if focus_lower is not None and not line.is_event:
-            node.focus_hit = focus_lower in line.name.lower()
+            hit = hits.get(line.name)
+            if hit is None:
+                hit = hits[line.name] = (focus_lower in line.name.lower()
+                                         or focus_lower in short.name(line.name).lower())
+            node.focus_hit = hit
         node.focus_path = node.focus_hit or any(c.focus_path for c in node.children)
         node.focus_calls = node.count * (int(node.focus_hit) + sum(c.focus_calls for c in node.children))
     return roots, order
@@ -150,10 +167,10 @@ def _distances(order):
 class _Render:
     """Renders the merged trees under the current limits and counts what was hidden."""
 
-    def __init__(self, selection, forest, prefix, depth_limit, focus, sibling_limit, cuts):
+    def __init__(self, selection, forest, short, depth_limit, focus, sibling_limit, cuts):
         self.selection = selection
         self.forest = forest
-        self.prefix = prefix
+        self.short = short
         self.depth_limit = depth_limit
         self.focus = focus
         self.sibling_limit = sibling_limit
@@ -167,11 +184,6 @@ class _Render:
         self.hidden_cut_calls = 0
         self.folded = 0
 
-    def site_text(self, site):
-        if site and self.prefix and site.startswith(self.prefix):
-            return site[len(self.prefix):]
-        return site
-
     def field_text(self, node, run):
         if not run.has_duration_field:
             return ""
@@ -184,15 +196,9 @@ class _Render:
         indent = "|  " * (depth - 1) if depth > 0 else ""
         if line.is_event:
             glyph = "!! "
-            body = line.text_after_glyph()
-            if line.site and self.prefix:
-                body = body.replace(line.site, self.site_text(line.site))
         else:
             glyph = ((line.glyph or "|_") + " ") if depth > 0 else ""
-            body = line.name
-            if line.site:
-                body += "  (called from: %s)" % self.site_text(line.site)
-        text = self.field_text(node, run) + indent + glyph + body
+        text = self.field_text(node, run) + indent + glyph + self.short.body(line)
         if node.count > 1:
             text += "  \u00d7%d" % node.count
             if node.all_known and not line.is_event:
@@ -289,30 +295,6 @@ class _Render:
         return self.out
 
 
-def _common_site_prefix(runs):
-    """The directory shared by every absolute call site, or "" when fewer than two
-    call lines have one (a lone libc path would otherwise become the prefix)."""
-    prefix = None
-    absolute_sites = 0
-    for run in runs:
-        for line in run.lines:
-            site = line.site
-            if not site or not site.startswith("/"):
-                continue
-            absolute_sites += 1
-            directory = site[: site.rfind("/") + 1]
-            if prefix is None:
-                prefix = directory
-            else:
-                while not directory.startswith(prefix):
-                    prefix = prefix[: prefix.rfind("/", 0, len(prefix) - 1) + 1]
-                    if prefix == "/":
-                        return ""
-    if absolute_sites < 2 or not prefix or prefix.count("/") < 2:
-        return ""
-    return prefix
-
-
 def _directory_listing(directory):
     files = trace.find_trace_files(directory)
     if not files:
@@ -333,7 +315,7 @@ def _directory_listing(directory):
     return "\n".join(out)
 
 
-def _slowest(runs, selection, count, prefix):
+def _slowest(runs, selection, count, short):
     rows = []
     for run in runs:
         if not run.has_duration_field:
@@ -357,18 +339,19 @@ def _slowest(runs, selection, count, prefix):
     if not rows:
         out.append("  no durations in this trace (built without LOG_ELAPSED)")
     for own, partial, line, run in rows[:count]:
-        site = line.site
-        if site and prefix and site.startswith(prefix):
-            site = site[len(prefix):]
         out.append("  own %s%s of %s  %s  (called from: %s)%s" % (
             ">=" if partial else "", trace.duration_text(own).strip("[] "),
-            trace.duration_text(line.duration_ns).strip("[] "), line.name, site,
+            trace.duration_text(line.duration_ns).strip("[] "), short.name(line.name), short.site(line.site),
             "" if len(runs) == 1 else "  [thread %s]" % run.thread_id))
     return out
 
 
-def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slowest=None):
-    """The shortened call tree of the most recent run of `path`, within `budget` characters."""
+def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slowest=None, full_names=False):
+    """The shortened call tree of the most recent run of `path`, within `budget` characters.
+
+    Standard-library type names and call sites are printed in their short form
+    (cslg_names); `full_names` prints them as the trace has them.
+    """
     if os.path.isdir(path):
         return _directory_listing(path)
     if budget is None:
@@ -384,11 +367,11 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
                 wanted, ", ".join(str(r.thread_id) for r in selection.runs)))
     if not any(run.lines for run in runs):
         return selection.describe() + "\n" + trace.NO_CALL_LINES
-    prefix = _common_site_prefix(runs)
+    short = names.Shortener(runs, full_names)
     forest = []
     order = []
     for run in runs:
-        roots, nodes = build_tree(run, focus)
+        roots, nodes = build_tree(run, focus, short)
         _distances(nodes)
         forest.append((run, roots))
         order.extend(nodes)
@@ -396,8 +379,8 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
 
     header = [selection.describe()]
     notes = "Durations as in the trace, timestamps omitted; \u00d7N = N identical adjacent calls, the first one's duration shown"
-    if prefix:
-        notes += "; call sites relative to " + prefix
+    if short.note():
+        notes += "; " + short.note()
     header.append(notes)
     if wanted is not None and len(selection.runs) > 1:
         header.append("Thread %d only (the run has %d threads)" % (wanted, len(selection.runs)))
@@ -405,10 +388,10 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
         hits = sum(root.focus_calls for _, roots in forest for root in roots)
         header.append("Focus on calls whose name contains %r: %d matching call%s" % (
             focus, hits, "" if hits == 1 else "s"))
-    tail = _slowest(runs, selection, slowest, prefix) if slowest else []
+    tail = _slowest(runs, selection, slowest, short) if slowest else []
 
     def attempt(depth_limit, sibling_limit, cuts):
-        render = _Render(selection, forest, prefix, depth_limit, focus, sibling_limit, cuts)
+        render = _Render(selection, forest, short, depth_limit, focus, sibling_limit, cuts)
         body = render.render()
         last = _hidden_line(render, depth_limit, max_depth)
         text = "\n".join(header + body + tail + [last])
@@ -512,9 +495,14 @@ def main(argv=None, prog=None):
                         help="also list the N calls with the largest own time (duration minus the "
                         "durations of the direct children); with tracing on, a parent's duration "
                         "mostly measures the tracer's work on the calls inside it")
+    parser.add_argument("--full-names", action="store_true",
+                        help="print function names and call sites exactly as in the trace; by default "
+                        "standard-library types are written in their short form (std::string, no "
+                        "default template arguments) and call sites relative to the project's directory")
     args = parser.parse_args(argv)
     try:
-        print(digest(args.path, args.budget, args.depth, args.focus, args.thread, args.slowest))
+        print(digest(args.path, args.budget, args.depth, args.focus, args.thread, args.slowest,
+                     args.full_names))
     except trace.TraceError as error:
         print("cslg_digest: %s" % error, file=sys.stderr)
         return 2

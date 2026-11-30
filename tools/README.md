@@ -15,6 +15,11 @@ exception. The trace is long; these tools turn it into short answers:
   a call tree shortened by fixed rules to fit a size limit (8000 characters by
   default). Identical adjacent calls fold into one line marked `×N`; pending
   frames, exception events and the frames an exception left are never hidden.
+- Both print names and call sites in a short form: `std::string` for the
+  `basic_string` spelling a trace holds, containers without their default
+  template arguments, call sites relative to the project's directory. A line
+  of a program that passes `std::map<std::string, double>` around is then
+  about half as long. `--full-names` prints the trace's own text.
 - `runtime-eyes perfetto <trace> [-o OUTPUT]`: the run as a Chrome Trace Event
   JSON file, which https://ui.perfetto.dev opens as a zoomable timeline. The
   frames that had not returned when the process ended fade out to the right.
@@ -39,8 +44,9 @@ permanently. Python 3.10 or newer.
 
 ## The MCP server
 
-Four tools: `trace_crash_tail(path)`, `trace_digest(path, budget, depth,
-focus, thread)`, `trace_to_perfetto(path, output)` and `tracing_setup()`, which
+Four tools: `trace_crash_tail(path, full_names)`, `trace_digest(path, budget,
+depth, focus, thread, full_names)`, `trace_to_perfetto(path, output)` and
+`tracing_setup()`, which
 returns the instructions for adding call-stack-logger to a CMake project (how to
 ask the user first and why, which options to use, where the traces appear, the
 privacy note, how to remove it again).

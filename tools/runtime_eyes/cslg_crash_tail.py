@@ -10,11 +10,16 @@ per trace that returned normally.
 
     python3 cslg_crash_tail.py trace.out
     python3 cslg_crash_tail.py /path/to/traces/
+    python3 cslg_crash_tail.py trace.out --full-names
 
 `[  pending ]` means the function had not returned when the process ended. That
 happens after a crash, but also after exit(), abort(), a failed assert or a
 signal, so the output says "frames active when the process ended", not "crash".
-Standard library only; the logic is the function crash_tail(path) -> str.
+Names and call sites are printed in a short form (cslg_names: `std::string`
+for the `basic_string` spelling, no default template arguments, call sites
+relative to the project's directory); the second line of the output says so,
+and `--full-names` prints the trace's own text. Standard library only; the
+logic is the function crash_tail(path, full_names=False) -> str.
 """
 
 import argparse
@@ -22,8 +27,10 @@ import os
 import sys
 
 try:
+    from . import cslg_names as names
     from . import cslg_trace as trace
 except ImportError:  # run as a plain script, not as part of the package
+    import cslg_names as names
     import cslg_trace as trace
 
 TAIL_LINES = 30
@@ -50,12 +57,16 @@ ENDED_WITHOUT_TERMINATE = (
 )
 
 
-def crash_tail(path):
-    """The report for one trace file (main or worker file) or for a directory."""
+def crash_tail(path, full_names=False):
+    """The report for one trace file (main or worker file) or for a directory.
+
+    Standard-library type names and call sites are printed in their short form
+    (cslg_names); `full_names` prints them as the trace has them.
+    """
     if os.path.isdir(path):
-        return _directory_report(path)
+        return _directory_report(path, full_names)
     selection = trace.select_latest_run(path)
-    return "\n".join(_report(selection))
+    return "\n".join(_report(selection, full_names))
 
 
 def _thread_label(run, selection):
@@ -81,7 +92,7 @@ def _order_threads(selection):
     return [first] + [run for run in runs if run is not first]
 
 
-def _pending_lines(frames):
+def _pending_lines(frames, short):
     """The pending frames innermost first, a long chain shortened in the middle."""
     out = []
     if len(frames) <= INNERMOST_SHOWN + OUTERMOST_SHOWN + 1:
@@ -93,18 +104,31 @@ def _pending_lines(frames):
     for index, frame in enumerate(shown):
         if skipped and index == INNERMOST_SHOWN:
             out.append("  ... (%d more frames between)" % skipped)
-        out.append("  " + frame.describe())
+        out.append("  " + short.body(frame))
     return out
 
 
-def _report(selection):
+def _event_text(line, short):
+    return "  !! " + short.body(line)
+
+
+def _with_note(out, short):
+    """Puts the sentence on what was shortened right after the first lines."""
+    note = short.note()
+    if note:
+        out.insert(1, "Shortened for reading: %s." % note)
+    return out
+
+
+def _report(selection, full_names=False):
     out = [selection.describe()]
     runs = selection.runs
     if not any(run.lines for run in runs):
         out.append(trace.NO_CALL_LINES)
         return out
+    short = names.Shortener(runs, full_names)
     if not any(run.has_duration_field for run in runs):
-        return out + _report_without_durations(selection)
+        return _with_note(out + _report_without_durations(selection, short), short)
     ordered = _order_threads(selection)
     first = ordered[0]
     pending = first.pending_frames()
@@ -119,7 +143,7 @@ def _report(selection):
     if pending:
         out.append("%s: %d frame%s active when the process ended, innermost first:" % (
             label, len(pending), " was" if len(pending) == 1 else "s were"))
-        out.extend(_pending_lines(pending))
+        out.extend(_pending_lines(pending, short))
     else:
         out.append("%s: no frame was still active at the end." % label)
 
@@ -127,8 +151,8 @@ def _report(selection):
     if terminate is not None:
         thrown = first.last_throw_before(terminate)
         if thrown is not None:
-            out.append("  " + thrown.describe())
-        out.append("  " + terminate.describe())
+            out.append(_event_text(thrown, short))
+        out.append(_event_text(terminate, short))
     elif pending:
         out.extend(ENDED_WITHOUT_TERMINATE)
     else:
@@ -136,7 +160,7 @@ def _report(selection):
 
     tail = first.lines[-TAIL_LINES:]
     out.append("Last %d line%s of this thread's run:" % (len(tail), "" if len(tail) == 1 else "s"))
-    out.extend("  " + line.text for line in tail)
+    out.extend("  " + short.line_text(line) for line in tail)
 
     others = ordered[1:]
     if others:
@@ -144,15 +168,15 @@ def _report(selection):
         shown = others[:OTHER_THREADS_SHOWN]
         for run in shown:
             count = len(run.pending_frames())
-            last = run.lines[-1].text if run.lines else "(no lines)"
+            last = short.line_text(run.lines[-1]) if run.lines else "(no lines)"
             out.append("  %s: %d frame%s active; last line: %s" % (
                 _thread_label(run, selection), count, "" if count == 1 else "s", last))
         if len(others) > len(shown):
             out.append("  ... (%d more threads)" % (len(others) - len(shown)))
-    return out
+    return _with_note(out, short)
 
 
-def _report_without_durations(selection):
+def _report_without_durations(selection, short):
     out = [NO_DURATION_COLUMN]
     ordered = _order_threads(selection)
     first = ordered[0]
@@ -161,24 +185,24 @@ def _report_without_durations(selection):
         out.append("%s: what ended it:" % _thread_label(first, selection))
         thrown = first.last_throw_before(terminate)
         if thrown is not None:
-            out.append("  " + thrown.describe())
-        out.append("  " + terminate.describe())
+            out.append(_event_text(thrown, short))
+        out.append(_event_text(terminate, short))
     tail = first.lines[-TAIL_LINES:]
     out.append("Last %d line%s of %s:" % (len(tail), "" if len(tail) == 1 else "s",
                                           _thread_label(first, selection)))
-    out.extend("  " + line.text for line in tail)
+    out.extend("  " + short.line_text(line) for line in tail)
     others = ordered[1:]
     if others:
         out.append("Other threads:")
         for run in others[:OTHER_THREADS_SHOWN]:
-            last = run.lines[-1].text if run.lines else "(no lines)"
+            last = short.line_text(run.lines[-1]) if run.lines else "(no lines)"
             out.append("  %s: last line: %s" % (_thread_label(run, selection), last))
         if len(others) > OTHER_THREADS_SHOWN:
             out.append("  ... (%d more threads)" % (len(others) - OTHER_THREADS_SHOWN))
     return out
 
 
-def _directory_report(directory):
+def _directory_report(directory, full_names=False):
     files = trace.find_trace_files(directory)
     if not files:
         return "No call-stack-logger trace files in %s" % directory
@@ -204,7 +228,7 @@ def _directory_report(directory):
     out = ["Trace files in %s: %d" % (directory, len(files))]
     for _, selection in ended_abnormally:
         out.append("")
-        out.extend(_report(selection))
+        out.extend(_report(selection, full_names))
     if normal:
         out.append("")
         out.append("Traces whose latest run returned normally:")
@@ -233,9 +257,13 @@ def main(argv=None, prog=None):
     parser.add_argument("path", help="a trace file (trace.out or a worker file trace.out_tid_<id>), "
                         "or a directory: then one report per trace whose latest run ended with frames "
                         "active, and one line per trace that returned normally")
+    parser.add_argument("--full-names", action="store_true",
+                        help="print function names and call sites exactly as in the trace; by default "
+                        "standard-library types are written in their short form (std::string, no "
+                        "default template arguments) and call sites relative to the project's directory")
     args = parser.parse_args(argv)
     try:
-        print(crash_tail(args.path))
+        print(crash_tail(args.path, args.full_names))
     except trace.TraceError as error:
         print("cslg_crash_tail: %s" % error, file=sys.stderr)
         return 2

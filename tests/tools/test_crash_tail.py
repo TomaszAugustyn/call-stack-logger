@@ -21,7 +21,10 @@ class CrashTailSamplesTest(unittest.TestCase):
         self.assertEqual(names[0], "label_length(Record const*)")
         self.assertEqual(names[-1], "main")
         self.assertEqual([n.split("(")[0] for n in names], ["label_length", "score", "process_request", "run_batch", "main"])
-        self.assertRegex(lines[2], r"\(called from: /call-stack-logger/tests/tools/samples/null_deref\.cpp:\d+\)$")
+        # the second line says what was shortened; the frames follow the thread's line
+        self.assertEqual(lines[1], "Shortened for reading: call sites relative to /call-stack-logger/tests/tools/samples/ "
+                         "(--full-names, or full_names in the MCP tool, prints the trace's own text).")
+        self.assertRegex(lines[3], r"^  label_length\(Record const\*\)  \(called from: null_deref\.cpp:\d+\)$")
         self.assertIn("no terminate line", text)
         # the trace cannot say what ended the run; the reader is pointed at the exit status
         ended = lines.index("What ended it:")
@@ -34,18 +37,38 @@ class CrashTailSamplesTest(unittest.TestCase):
     def test_uncaught_exception_shows_terminate_and_the_throw_before_it(self):
         text = crash_tail(support.sample("uncaught_exception.trace"))
         self.assertIn("4 frames were active", text)
-        self.assertRegex(text, r'!! throw std::runtime_error "line 3: missing \'=\' in "verbose""  \(thrown at: /call-stack-logger/tests/tools/samples/uncaught_exception\.cpp:\d+\)')
+        self.assertRegex(text, r'!! throw std::runtime_error "line 3: missing \'=\' in "verbose""  \(thrown at: uncaught_exception\.cpp:\d+\)')
         self.assertIn('!! terminate std::runtime_error "line 3: missing \'=\' in "verbose""  (no handler found)', text)
         ended = text.index("What ended it:")
         self.assertLess(text.index("!! throw", ended), text.index("!! terminate", ended))
         self.assertNotIn("exit status", text)  # the terminate line already says what ended the run
-        self.assertEqual(text.splitlines()[2].strip().split("(")[0].split("[")[0], "parse_entry")
+        self.assertEqual(text.splitlines()[3].strip().split("(")[0].split("[")[0], "parse_entry")
 
     def test_exit_from_a_nested_function_counts_as_frames_active(self):
         text = crash_tail(support.sample("exit_from_nested.trace"))
         self.assertIn("3 frames were active", text)
-        self.assertIn("open_port(int)", text.splitlines()[2])
+        self.assertIn("open_port(int)", text.splitlines()[3])
         self.assertIn("exit()", text)
+
+    def test_full_names_prints_the_trace_as_it_is(self):
+        text = crash_tail(support.sample("uncaught_exception.trace"), full_names=True)
+        lines = text.splitlines()
+        self.assertNotIn("Shortened for reading", text)
+        self.assertRegex(lines[2], r"^  parse_entry\[abi:cxx11\]\(char const\*, int\)  \(called from: /call-stack-logger/tests/tools/samples/uncaught_exception\.cpp:\d+\)$")
+        self.assertIn("parse_section[abi:cxx11](char const* const*, int)", text)
+        self.assertRegex(text, r'!! throw std::runtime_error "line 3: missing \'=\' in "verbose""  \(thrown at: /call-stack-logger/tests/tools/samples/uncaught_exception\.cpp:\d+\)')
+        # every line of the tail block is a line of the trace file, byte for byte
+        with open(support.sample("uncaught_exception.trace"), encoding="utf-8") as handle:
+            in_file = set(handle.read().splitlines())
+        tail = lines[lines.index("Last 9 lines of this thread's run:") + 1:]
+        self.assertEqual(len(tail), 9)
+        for line in tail:
+            self.assertIn(line[2:], in_file)
+        # the short form differs from it only in the names and call sites
+        short = crash_tail(support.sample("uncaught_exception.trace"))
+        self.assertRegex(short, r"(?m)^  parse_section\(char const\* const\*, int\)  \(called from: uncaught_exception\.cpp:\d+\)$")
+        self.assertNotIn("[abi:cxx11]", short)
+        self.assertEqual(len(short.splitlines()), len(lines) + 1)
 
     def test_normal_end(self):
         text = crash_tail(support.sample("caught_exception.trace"))
@@ -68,9 +91,9 @@ class CrashTailSamplesTest(unittest.TestCase):
     def test_directory_mode(self):
         text = crash_tail(support.SAMPLES)
         lines = text.splitlines()
-        self.assertEqual(lines[0], "Trace files in %s: 6" % support.SAMPLES)
+        self.assertEqual(lines[0], "Trace files in %s: 7" % support.SAMPLES)
         blocks = [l for l in lines if l.startswith("Trace: ")]
-        self.assertEqual(len(blocks), 3)  # null_deref, uncaught_exception, exit_from_nested ended with frames active
+        self.assertEqual(len(blocks), 4)  # null_deref, uncaught_exception, exit_from_nested, billing ended with frames active
         normal = text.index("Traces whose latest run returned normally:")
         self.assertLess(text.index("Trace: "), normal)
         for name in ("caught_exception.trace", "two_runs.trace", "worker_threads.trace"):

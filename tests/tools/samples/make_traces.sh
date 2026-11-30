@@ -42,6 +42,7 @@ run caught_exception "$build/caught_exception"
 run worker_threads "$build/worker_threads"
 run hot_loop "$build/hot_loop"
 run exit_from_nested "$build/exit_from_nested"
+run billing $wrap "$build/billing"
 run two_runs $wrap "$build/null_deref" 7
 run two_runs "$build/null_deref" 3
 gzip -9 -n "$out/hot_loop.trace"

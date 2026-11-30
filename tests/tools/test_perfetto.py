@@ -18,7 +18,7 @@ from runtime_eyes import cslg_trace as trace
 from runtime_eyes.cslg_to_perfetto import to_perfetto
 
 SAMPLES = ("null_deref.trace", "caught_exception.trace", "uncaught_exception.trace",
-           "worker_threads.trace", "exit_from_nested.trace", "two_runs.trace")
+           "worker_threads.trace", "exit_from_nested.trace", "two_runs.trace", "billing.trace")
 ORDERS = (perfetto_model.perfetto_order, perfetto_model.file_order, perfetto_model.reversed_file_order)
 
 
@@ -391,7 +391,7 @@ class PerfettoContentTest(Converted):
         self.assertIn(source + ".perfetto.json", summary)
         with self.assertRaisesRegex(trace.TraceError, "no such file"):
             to_perfetto(os.path.join(self.dir, "missing.trace"))
-        with self.assertRaisesRegex(trace.TraceError, "holds 6 trace files"):
+        with self.assertRaisesRegex(trace.TraceError, "holds 7 trace files"):
             to_perfetto(support.SAMPLES)
         only = support.make_tempdir(self)
         support.write(only, "one.trace", support.README_CRASH)
