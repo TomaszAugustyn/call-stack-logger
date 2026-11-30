@@ -37,7 +37,17 @@ __all__ = [
     "worker_suffix",
     "duration_text",
     "ms_text",
+    "NO_CALL_LINES",
 ]
+
+# What the readers print for a run that has a header and nothing after it.
+NO_CALL_LINES = (
+    "This run has a header and no call line: the trace file was opened, but no call "
+    "could be named. The usual cause is a binary without a symbol table and without "
+    "debug information (stripped); the program then prints a [call-stack-logger] "
+    "WARNING when it starts. Build with debug information and do not strip the binary, "
+    "or keep its .debug file next to it."
+)
 
 
 class TraceError(Exception):

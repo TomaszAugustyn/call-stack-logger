@@ -38,6 +38,16 @@ NO_DURATION_COLUMN = (
     "the trace does show follows."
 )
 RETURNED_NORMALLY = "the program returned normally; no frames were active at the end"
+# Frames were active and no exception ended the run: the trace cannot say what
+# did, the exit status of the run can.
+ENDED_WITHOUT_TERMINATE = (
+    "  no terminate line, so no uncaught exception; frames were still active, which "
+    "a signal (SIGSEGV, SIGABRT, ...), exit(), abort() or a failed assert leaves behind.",
+    "  The exit status of the run tells which: above 128 a signal ended it (`kill -l "
+    "<status>` prints its name; 139 is SIGSEGV, 134 is SIGABRT from abort() or a failed "
+    "assert), a lower status is the program's own exit code. A sanitizer or a signal "
+    "handler of the program reports its own status instead (AddressSanitizer: 1).",
+)
 
 
 def crash_tail(path):
@@ -90,6 +100,9 @@ def _pending_lines(frames):
 def _report(selection):
     out = [selection.describe()]
     runs = selection.runs
+    if not any(run.lines for run in runs):
+        out.append(trace.NO_CALL_LINES)
+        return out
     if not any(run.has_duration_field for run in runs):
         return out + _report_without_durations(selection)
     ordered = _order_threads(selection)
@@ -117,8 +130,7 @@ def _report(selection):
             out.append("  " + thrown.describe())
         out.append("  " + terminate.describe())
     elif pending:
-        out.append("  no terminate line, so no uncaught exception; frames were still active, which "
-                   "a signal (SIGSEGV, SIGABRT, ...), exit(), abort() or a failed assert leaves behind.")
+        out.extend(ENDED_WITHOUT_TERMINATE)
     else:
         out.append("  this thread ended normally; another thread had frames active (see below).")
 

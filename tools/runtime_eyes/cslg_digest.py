@@ -382,6 +382,8 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
         if not runs:
             raise trace.TraceError("no thread %d in this run; threads: %s" % (
                 wanted, ", ".join(str(r.thread_id) for r in selection.runs)))
+    if not any(run.lines for run in runs):
+        return selection.describe() + "\n" + trace.NO_CALL_LINES
     prefix = _common_site_prefix(runs)
     forest = []
     order = []

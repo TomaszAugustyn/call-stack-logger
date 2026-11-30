@@ -186,6 +186,13 @@ class DigestRulesTest(unittest.TestCase):
         self.assertIn("|  |  |  |_ fibonacci(int)", text)
         self.assertNotIn("[", text.splitlines()[-3][:1])  # no duration column in this trace
 
+    def test_run_with_a_header_and_no_call_line_says_why(self):
+        path = support.write(self.dir, "stripped.trace", support.header("30-11-2026 01:48:51.542", 230168))
+        lines = digest(path).splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertIn("run of 30-11-2026 01:48:51.542", lines[0])
+        self.assertEqual(lines[1], trace.NO_CALL_LINES)
+
     def test_speed_on_a_long_trace(self):
         path = support.write(self.dir, "big.trace", support.synthetic_loop(100000))
         started = time.monotonic()

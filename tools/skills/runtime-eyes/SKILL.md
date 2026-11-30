@@ -25,8 +25,9 @@ and often holds millions of lines.
 ## 1. Is the program traced yet?
 
 Look for `callstacklogger` in the project's CMake files. If it is not there,
-read `${CLAUDE_PLUGIN_ROOT}/runtime_eyes/setup.md` and follow it. It says to
-**ask the user before editing any build file** and why: the library is
+read `${CLAUDE_PLUGIN_ROOT}/runtime_eyes/setup.md` and follow it. It lists the
+whole job as numbered steps, from the question to the user to the clean-up. It
+says to **ask the user before editing any build file** and why: the library is
 AGPLv3-licensed (a commercial license exists; its permissive dependencies are
 listed in the library's `THIRD_PARTY.md`), which some companies' rules forbid,
 and a traced build is a diagnostic build that must not stay in a product by
@@ -40,7 +41,9 @@ gives the exact call site of every call. With `RelWithDebInfo`, a function
 that the optimizer inlined is reported with the call site of the function it
 was inlined into, one level up; the calls it makes itself are reported
 correctly. GCC gives the most complete exception information. Then run the
-program the way that reproduces the problem.
+program the way that reproduces the problem. Run it directly, not through a
+pipe, and note its exit status: the trace does not record how the process
+ended, and the crash tail says how to read the status.
 
 ## 2. Find the trace
 
@@ -48,7 +51,8 @@ The program writes `trace.out` in its working directory (or the file named by
 the `CSLG_OUTPUT_FILE` environment variable); every worker thread writes
 `trace.out_tid_<thread id>` next to it. Runs append to the files; the scripts
 read the most recent run and say at the top which files and which run they
-used.
+used. If no trace appears, or it has no call lines, the section "No trace, or
+an empty one" of `setup.md` lists the causes.
 
 ## 3. Read it with the scripts
 
@@ -76,8 +80,9 @@ used.
 - `[  pending ]`: the function had not returned when the process ended. The
   chain of pending frames is the call stack at the end. It appears after a
   crash, but also after `exit()`, `abort()`, a failed `assert` or a signal, so
-  say "frames active when the process ended", not "crash", unless the user
-  confirmed a crash.
+  say "frames active when the process ended", not "crash", unless the exit
+  status of the run or the user confirms a crash. The crash tail's block
+  `What ended it` says how to read the exit status.
 - `!! throw`, `!! rethrow`, `!! catch`, `!! terminate`: exception events with
   the type, the `what()` text and the place of the event. The place is a
   source line, or `<function>:???` when the throw happens inside a library

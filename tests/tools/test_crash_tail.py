@@ -23,6 +23,10 @@ class CrashTailSamplesTest(unittest.TestCase):
         self.assertEqual([n.split("(")[0] for n in names], ["label_length", "score", "process_request", "run_batch", "main"])
         self.assertRegex(lines[2], r"\(called from: /call-stack-logger/tests/tools/samples/null_deref\.cpp:\d+\)$")
         self.assertIn("no terminate line", text)
+        # the trace cannot say what ended the run; the reader is pointed at the exit status
+        ended = lines.index("What ended it:")
+        self.assertEqual(tuple(lines[ended + 1:ended + 3]), cslg_crash_tail.ENDED_WITHOUT_TERMINATE)
+        self.assertIn("`kill -l <status>` prints its name; 139 is SIGSEGV, 134 is SIGABRT", lines[ended + 2])
         self.assertNotIn("crash", text.lower().replace("crash_tail", ""))  # the word is not claimed
         self.assertIn("Last 18 lines of this thread's run:", text)
         self.assertLessEqual(len(lines), 80)
@@ -34,6 +38,7 @@ class CrashTailSamplesTest(unittest.TestCase):
         self.assertIn('!! terminate std::runtime_error "line 3: missing \'=\' in "verbose""  (no handler found)', text)
         ended = text.index("What ended it:")
         self.assertLess(text.index("!! throw", ended), text.index("!! terminate", ended))
+        self.assertNotIn("exit status", text)  # the terminate line already says what ended the run
         self.assertEqual(text.splitlines()[2].strip().split("(")[0].split("[")[0], "parse_entry")
 
     def test_exit_from_a_nested_function_counts_as_frames_active(self):
@@ -138,6 +143,16 @@ class CrashTailHandWrittenTest(unittest.TestCase):
 
     def test_directory_without_traces(self):
         self.assertEqual(crash_tail(self.dir), "No call-stack-logger trace files in %s" % self.dir)
+
+    def test_run_with_a_header_and_no_call_line_says_why(self):
+        # what a binary stripped of its symbol table leaves behind
+        path = support.write(self.dir, "stripped.trace", "\n" + support.header("30-11-2026 01:48:51.542", 230168) + "\n")
+        lines = crash_tail(path).splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertIn("run of 30-11-2026 01:48:51.542 (thread ID 230168)", lines[0])
+        self.assertEqual(lines[1], trace.NO_CALL_LINES)
+        self.assertIn("stripped", lines[1])
+        self.assertNotIn("LOG_ELAPSED", lines[1])  # the advice for a missing duration column would mislead here
 
     def test_speed_on_a_long_trace(self):
         path = support.write(self.dir, "big.trace", support.synthetic_loop(100000))

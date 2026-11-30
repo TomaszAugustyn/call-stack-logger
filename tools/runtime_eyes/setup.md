@@ -8,6 +8,28 @@ https://github.com/TomaszAugustyn/call-stack-logger#readme; after the first
 configure it is also on disk, as `_deps/call-stack-logger-src/README.md` in
 the build directory.
 
+## The whole job, in order
+
+Start at the first step that is not done yet. A project that is traced
+already starts at step 3, a trace file that exists already at step 5.
+
+1. Ask the user (next section). Without a yes, stop here.
+2. Add the block to the CMake file ("Add the library to the CMake project").
+3. Configure and build in a build directory of its own, with `Debug`,
+   `LOG_ELAPSED=ON` and `LOG_EXCEPTIONS=ON` ("Configure and build").
+4. Run the program the way that shows the problem, with the trace written
+   into that build directory ("Where the trace appears"). Run it directly, not
+   through a pipe, and note its exit status: the crash tail says how to read
+   it.
+5. Read the trace: the crash tail when the program ended unexpectedly, the
+   digest for the flow of a run. If no trace appeared, or it has no call
+   lines, see "No trace, or an empty one".
+6. Only if the user asked for a fix: change the code, build and run again,
+   and read the new trace to confirm.
+7. When the question is answered, remove what you added and check that
+   nothing is left ("Removing the instrumentation afterwards"). Tell the user
+   which files you changed and what you removed.
+
 ## Ask the user before changing any build file
 
 Say why it matters:
@@ -87,10 +109,16 @@ stays as it is.
   optimizer inlined is then reported with the call site of the function it
   was inlined into, one level up; the calls it makes itself are reported
   correctly (the README's tip on `RelWithDebInfo` explains it).
-- Configure needs network access for the pinned libbacktrace download. Without
-  network, unpack that commit and pass
+- Configure downloads two things: the library, and the pinned libbacktrace
+  commit the library is built with. Each can come from a directory on disk
+  instead. For the library (a checkout that is already there, a vendored
+  copy, a machine without network) pass
+  `-DFETCHCONTENT_SOURCE_DIR_CALL-STACK-LOGGER=<directory>`; the part after
+  `FETCHCONTENT_SOURCE_DIR_` is the name given to `FetchContent_Declare`, in
+  capitals. For libbacktrace unpack the pinned commit and pass
   `-DFETCHCONTENT_SOURCE_DIR_CSLG_LIBBACKTRACE=<directory>` (the README's
-  "Requirements" section gives the commit and the archive).
+  "Requirements" section gives the commit and the archive). A copy on disk is
+  not the pinned release: say in your answer which one you used.
 - A binary stripped of its symbol table traces nothing, unless
   `cslg_keep_debug_info(my_app)` in the CMake file wrote its `my_app.debug`
   file next to the binary (README: "Shipping a stripped binary").
@@ -117,6 +145,29 @@ Then read the trace with the runtime-eyes tools, not by opening the whole
 file: the crash tail when the program ended unexpectedly, the digest for the
 flow of a run. A trace grows by about 100 to 300 bytes per traced call and
 easily reaches millions of lines.
+
+## No trace, or an empty one
+
+- **No file, and the program printed `[call-stack-logger] WARNING: Could not
+  open <path> for writing`:** the directory named in `CSLG_OUTPUT_FILE` does
+  not exist or cannot be written.
+- **No file and no warning:** the program that ran is not a traced one. Check
+  that you ran the binary from the trace build directory, that the option
+  guarding the block was on when you configured (`-DMY_APP_TRACE=ON`), that
+  the build was not configured with `-DDISABLE_INSTRUMENTATION=ON`, and that
+  the target links `callstacklogger::instrumented`
+  (`callstacklogger::callstacklogger` alone gives the on-demand API and
+  traces no calls). A relative `CSLG_OUTPUT_FILE`, like the default
+  `trace.out`, is created in the directory the program was started in.
+- **A file with a run header and no call lines:** the binary has no symbol
+  table and no debug information (it was stripped). The program says so in a
+  `[call-stack-logger] WARNING` when it starts, and the tools say it too.
+- **The tools report an older run than the one you just made:** their first
+  line gives the time of the run they read. Your run wrote to another file;
+  look in the directory the program was started in.
+- **Calls are missing from the tree:** only code compiled with the
+  instrumented target is traced. The functions of other targets and
+  libraries, and the standard library's own functions, do not appear.
 
 ## Privacy
 
