@@ -1,6 +1,7 @@
 """Tests of the command-line entry points: the plain scripts and `runtime-eyes`."""
 
 import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -29,6 +30,23 @@ class PlainScriptsTest(unittest.TestCase):
         result = run([os.path.join(SCRIPTS, "cslg_to_perfetto.py"), sample, "-o", os.path.join(directory, "x.json")])
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(os.path.exists(os.path.join(directory, "x.json")))
+
+    def test_plain_scripts_leave_nothing_behind(self):
+        # Python would cache the modules a script imports in a __pycache__ folder next to it
+        directory = support.make_tempdir(self)
+        for name in os.listdir(SCRIPTS):
+            if name.endswith(".py"):
+                shutil.copy(os.path.join(SCRIPTS, name), directory)
+        environment = dict((k, v) for k, v in os.environ.items() if not k.startswith("PYTHON"))
+        sample = support.sample("billing.trace")
+        out = os.path.join(support.make_tempdir(self), "b.json")
+        for arguments in (["cslg_crash_tail.py", sample], ["cslg_digest.py", sample, "--focus", "price_of"],
+                          ["cslg_to_perfetto.py", sample, "-o", out]):
+            result = run([os.path.join(directory, arguments[0])] + arguments[1:], env=environment,
+                         cwd=support.make_tempdir(self))
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(n for n in os.listdir(directory) if not n.endswith(".py")), [])
+        self.assertTrue(os.path.exists(out))  # the one file a script writes, where it was told to
 
     def test_help_explains_every_option(self):
         for script, options in (("cslg_crash_tail.py", ["path", "--full-names"]),

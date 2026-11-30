@@ -20,7 +20,8 @@ python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_to_perfetto.py <trace file or di
 ```
 
 If `${CLAUDE_PLUGIN_ROOT}` is not replaced by a path in these lines, the
-scripts are in the folder `runtime_eyes`, two levels above this file.
+scripts are in the folder `runtime_eyes` that lies next to the `skills`
+folder: `../../runtime_eyes`, seen from the folder of this file.
 
 The first two scripts only read a trace and print text, so this skill lets
 Claude Code run them without asking the user, while the skill is in use. Write
@@ -34,7 +35,7 @@ and often holds millions of lines.
 
 Look for `callstacklogger` in the project's CMake files. If it is not there,
 read `${CLAUDE_PLUGIN_ROOT}/runtime_eyes/setup.md` and follow it. It lists the
-whole job as numbered steps, from the question to the user to the clean-up. It
+whole job as numbered steps, from reproducing the problem to the clean-up. It
 says to **ask the user before editing any build file** and why: the library is
 AGPLv3-licensed (a commercial license exists; its permissive dependencies are
 listed in the library's `THIRD_PARTY.md`), which some companies' rules forbid,
@@ -93,14 +94,18 @@ an empty one" of `setup.md` lists the causes.
   crash, but also after `exit()`, `abort()`, a failed `assert` or a signal, so
   say "frames active when the process ended", not "crash", unless the exit
   status of the run or the user confirms a crash. The crash tail's block
-  `What ended it` says how to read the exit status.
+  `What ended it` says how to read the exit status. If the last lines under
+  the innermost active frame are calls that returned, the process ended in
+  that frame's own code after them, or in code that is not traced (a library,
+  the standard library).
 - `call N from this line` on an active frame of the crash tail: the caller
   had called this function N-1 times from that line before, in this one call
   of the caller. In a loop that usually means the Nth pass, but it is a count
   of calls. Before you name an input item ("the fourth order"), read the loop
   in the source: a loop that skips items, runs in another order than the
   input, or calls the function twice in one pass makes the two differ. Say in
-  your answer that the position comes from a count.
+  your answer that the position comes from a count. A frame without the note
+  was the first call from its line.
 - `!! throw`, `!! rethrow`, `!! catch`, `!! terminate`: exception events with
   the type, the `what()` text and the place of the event. The place is a
   source line, or `<function>:???` when the throw happens inside a library
@@ -115,9 +120,16 @@ an empty one" of `setup.md` lists the causes.
   (`--slowest`) rather than totals.
 - `(called from: file:line)`: the line in the caller where the call was made.
   The trace does not record which line of a function was running, nor the
-  arguments of a call. `:???` means the caller had no debug information (a
-  library built without `-g`, or a stripped binary).
-- `×N` in the digest: N identical adjacent calls folded into one line.
+  arguments or the return value of a call. `:???` means the caller had no
+  debug information (a library built without `-g`, or a stripped binary).
+- Constructors, destructors and assignment operators of the program's own
+  types are calls like any other and appear in the tree, also the ones the
+  compiler generates. When a container calls them, their call site is a line
+  of a standard header. The standard library's own functions do not appear.
+- `×N` in the digest: N identical calls in a row, each with identical calls
+  inside, folded into one line with the lines below it. The duration in
+  front is the first call's, `(total ...)` the sum of all N. The digest's
+  last line counts the calls that were folded away.
 - Names and call sites are shortened for reading; the second line of the
   output says how. `std::string` stands for the long `basic_string` spelling
   of the trace, containers are written without their default arguments

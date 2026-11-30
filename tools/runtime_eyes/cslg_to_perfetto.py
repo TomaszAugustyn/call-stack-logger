@@ -33,6 +33,7 @@ import sys
 try:
     from . import cslg_trace as trace
 except ImportError:  # run as a plain script, not as part of the package
+    sys.dont_write_bytecode = True  # the exported file is the only thing this script writes
     import cslg_trace as trace
 
 PID = 1

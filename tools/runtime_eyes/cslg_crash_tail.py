@@ -35,6 +35,7 @@ try:
     from . import cslg_names as names
     from . import cslg_trace as trace
 except ImportError:  # run as a plain script, not as part of the package
+    sys.dont_write_bytecode = True  # a reader leaves nothing behind, not even Python's cache of these modules
     import cslg_names as names
     import cslg_trace as trace
 
@@ -53,18 +54,20 @@ RETURNED_NORMALLY = "the program returned normally; no frames were active at the
 # Printed under the active frames when one of them carries a count.
 CALL_COUNT_LEGEND = (
     "  (call N from this line: the Nth time the caller called this function from that "
-    "line, within this one call of the caller. A count of calls, not of loop passes "
-    "or input items.)"
+    "line, within this one call of the caller; a frame without the note was the first. "
+    "A count of calls, not of loop passes or input items.)"
 )
 # Frames were active and no exception ended the run: the trace cannot say what
 # did, the exit status of the run can.
 ENDED_WITHOUT_TERMINATE = (
-    "  no terminate line, so no uncaught exception; frames were still active, which "
-    "a signal (SIGSEGV, SIGABRT, ...), exit(), abort() or a failed assert leaves behind.",
+    "  no terminate line: no uncaught exception was recorded (a build without "
+    "-DLOG_EXCEPTIONS=ON records none). Frames were still active, which a signal "
+    "(SIGSEGV, SIGABRT, ...), exit(), abort() or a failed assert leaves behind.",
     "  The exit status of the run tells which: above 128 a signal ended it (`kill -l "
-    "<status>` prints its name; 139 is SIGSEGV, 134 is SIGABRT from abort() or a failed "
-    "assert), a lower status is the program's own exit code. A sanitizer or a signal "
-    "handler of the program reports its own status instead (AddressSanitizer: 1).",
+    "<status>` prints its name; 139 is SIGSEGV, 134 is SIGABRT from abort(), a failed "
+    "assert or an exception nothing caught), a lower status is the program's own exit "
+    "code. A sanitizer or a signal handler of the program reports its own status instead "
+    "(AddressSanitizer: 1).",
 )
 
 

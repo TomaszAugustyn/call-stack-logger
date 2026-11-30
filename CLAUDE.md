@@ -3840,7 +3840,7 @@ which is what lets one file serve both as a package module and as a plain script
   (`Line.body_at` is where the body starts), never touches an exception's message, and
   returns the sentence both readers print about what was shortened. Measured on the
   `billing` sample: 247 to 128 characters per line on average, the crash tail's output
-  13,892 to 5,337 characters, and the digest's 8000 characters hold the whole run instead
+  13,932 to 5,377 characters, and the digest's 8000 characters hold the whole run instead
   of two levels of it. The tests' long names are real demangler output (GCC 16 with
   libstdc++ through `nm -C`, the same symbols through `llvm-cxxfilt`, and mangled names with
   libc++'s `std::__1` through both); a libc++ build itself was not available.
@@ -3863,7 +3863,12 @@ which is what lets one file serve both as a package module and as a plain script
   exit status (above 128 a signal, `kill -l <status>` names it; 139 SIGSEGV, 134 SIGABRT)
   and that a sanitizer or a signal handler replaces it (the same null read ends with 139 in
   a plain build and with 1 under AddressSanitizer). The sentence lives in the tool's output
-  so that skill users and MCP users get it from one place.
+  so that skill users and MCP users get it from one place. A missing terminate line does
+  not rule out an exception: a build without `LOG_EXCEPTIONS` writes no exception lines,
+  and its trace of an exception nothing caught has pending frames, no terminate line and
+  exit status 134 (built and run on 30 November 2026). The first version said "no terminate
+  line, so no uncaught exception"; it now says that none was recorded and that a build
+  without the option records none.
 - **digest.** Identical adjacent siblings (name, call site, how the frame ended, children,
   recursively) fold into `×N`; a depth limit turns deeper subtrees into
   `… (+K calls, D levels deeper)`; `--focus` keeps the paths to matching calls and says how
@@ -3946,11 +3951,34 @@ which is what lets one file serve both as a package module and as a plain script
   exporter writes a file wherever `-o` points. Tried in Claude Code 2.1.332 without any
   permission flag on 30 November 2026: a reader ran; the exporter, a reader chained with
   `&&` to another command, a reader with `$(...)` in its arguments and a reader with its
-  output redirected into a file were each refused. `test_skill.py` keeps the text and the
+  output redirected into a file were each refused. Run as plain scripts, the three scripts
+  set `sys.dont_write_bytecode` before they import their sibling modules, so that "the
+  readers write nothing" holds for Python's `__pycache__` folder too (an agent told to
+  leave a checkout untouched had prefixed `PYTHONDONTWRITEBYTECODE=1`, and a command with
+  such a prefix no longer matches the pre-approved one). `test_skill.py` keeps the text and the
   tools together: the pre-approved commands appear verbatim in the body, the readers and
   what they import contain no call that writes or starts anything, the options in the
   skill's synopsis are the options of each script's `--help`, and the sections the texts
   name exist.
+- **The trials of the whole job.** Twice a subagent that had only `SKILL.md` and `setup.md`
+  traced a small CMake project it had never seen, without a debugger, and removed everything
+  again: on 12 November 2026 (`billing`, an uncaught `std::out_of_range`; its findings led
+  to the `Debug` recommendation, the 0600 export and the removal instructions) and on
+  30 November 2026 (`restock`, a null pointer for the sixth of eight shipments, two earlier
+  ones skipped by the loop). In the second one no step failed, and the count line did what
+  it was made for: the crash tail said `call 4 from this line`, the skill's sentence made
+  the agent read the loop, and it named the sixth shipment where the bare number would have
+  pointed at the fourth, which the loop skips. Its findings changed the texts once more:
+  reproduce the problem with the user's own build first; a yes already in the request
+  counts; the privacy notice goes with the question; one CMake block instead of three, with
+  its placeholders named; where the scripts' folder is; that a frame without a count was a
+  first call; that return values are not recorded; where a run ended when the lines under
+  the innermost active frame are finished calls; what `×N` folds; that constructors and
+  destructors of the program's own types appear. It also found the wrong sentence about
+  the missing terminate line (above) and the byte-code cache. Not taken over, as they are
+  new features: folding repeated lines in the crash tail's last-lines block, and tracing
+  through a wrapper project that calls `add_subdirectory()` on the user's project, which
+  the agent tried on its own and which worked without editing a file of the project.
 - **Tests** (`tests/tools/`, `python3 -m unittest discover -s tests/tools`, no install
   needed: `support.py` puts `tools/` on `sys.path`): the README's examples as hand-written
   inputs, the committed sample traces, budget and protected-line checks for every sample at

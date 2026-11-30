@@ -519,7 +519,7 @@ Thread 167617 (main thread, null_deref.trace): 5 frames were active when the pro
   process_request(Record const*, int, int)  (called from: null_deref.cpp:44, call 4 from this line)
   run_batch(Record const*, int, int)  (called from: null_deref.cpp:53)
   main  (called from: __libc_start_call_main:???)
-  (call N from this line: the Nth time the caller called this function from that line, within this one call of the caller. A count of calls, not of loop passes or input items.)
+  (call N from this line: the Nth time the caller called this function from that line, within this one call of the caller; a frame without the note was the first. A count of calls, not of loop passes or input items.)
 ```
 
 Privacy: a trace holds function names, file paths and exception messages, and what the agent reads from it

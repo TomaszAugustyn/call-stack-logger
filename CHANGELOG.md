@@ -32,7 +32,7 @@ types. A traced call takes a few instructions less.
   some call sites lie in standard headers. A map with its own comparator
   keeps it. On the `billing` sample, whose functions take
   `std::map<std::string, double>`, a trace line is 128 characters on average
-  instead of 247, the crash tail prints 5,337 characters instead of 13,892,
+  instead of 247, the crash tail prints 5,377 characters instead of 13,932,
   and the digest's 8000 characters hold the whole run instead of two levels
   of it. `--full-names` prints the trace's own text.
 - An active frame of the crash tail says which call from its line it was:

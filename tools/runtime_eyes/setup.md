@@ -6,27 +6,36 @@ here, and the `tracing_setup` tool of the runtime-eyes MCP server returns this
 text, so both say the same thing. "The README" below is the library's README,
 https://github.com/TomaszAugustyn/call-stack-logger#readme; after the first
 configure it is also on disk, as `_deps/call-stack-logger-src/README.md` in
-the build directory.
+the build directory, or in the library's own directory when the library came
+from a copy on disk.
 
 ## The whole job, in order
 
 Start at the first step that is not done yet. A project that is traced
-already starts at step 3, a trace file that exists already at step 5.
+already starts at step 4, a trace file that exists already at step 6.
 
-1. Ask the user (next section). Without a yes, stop here.
-2. Add the block to the CMake file ("Add the library to the CMake project").
-3. Configure and build in a build directory of its own, with `Debug`,
+1. If the user has a build of the program, reproduce the problem with it
+   once and note the command and its exit status. The traced run of step 5
+   must end the same way; if it does not, say so.
+2. Ask the user (next section), and say in the same message what a trace
+   holds and where it goes ("Privacy"). Without a yes, stop here. A yes that
+   the request already holds counts: do not ask again, and put the points of
+   the next section into your answer.
+3. Add the block to the CMake file ("Add the library to the CMake project").
+4. Configure and build in a build directory of its own, with `Debug`,
    `LOG_ELAPSED=ON` and `LOG_EXCEPTIONS=ON` ("Configure and build").
-4. Run the program the way that shows the problem, with the trace written
+5. Run the program the way that shows the problem, with the trace written
    into that build directory ("Where the trace appears"). Run it directly, not
    through a pipe, and note its exit status: the crash tail says how to read
    it.
-5. Read the trace: the crash tail when the program ended unexpectedly, the
-   digest for the flow of a run. If no trace appeared, or it has no call
-   lines, see "No trace, or an empty one".
-6. Only if the user asked for a fix: change the code, build and run again,
+6. Read the trace: the crash tail when the program ended unexpectedly, the
+   digest for the flow of a run. The runtime-eyes skill has the commands and
+   how to read their output in its sections 3 and 4; with the MCP server the
+   two are the tools `trace_crash_tail` and `trace_digest`. If no trace
+   appeared, or it has no call lines, see "No trace, or an empty one".
+7. Only if the user asked for a fix: change the code, build and run again,
    and read the new trace to confirm.
-7. When the question is answered, remove what you added and check that
+8. When the question is answered, remove what you added and check that
    nothing is left ("Removing the instrumentation afterwards"). Tell the user
    which files you changed and what you removed.
 
@@ -46,29 +55,16 @@ Say why it matters:
   must not stay in a product build by accident.
 
 After the change, tell the user exactly which files you changed and how to
-undo it (the last section).
+undo it (the last section). If the user's request already says yes to adding
+the library, do not ask again; say the two points in your answer instead.
 
 ## Add the library to the CMake project
 
-The library's README documents this FetchContent block and the target
-`callstacklogger::instrumented`; nothing has to be installed on the machine
-(CMake downloads the library and its one dependency at configure time):
-
-```cmake
-include(FetchContent)
-FetchContent_Declare(
-    call-stack-logger
-    GIT_REPOSITORY https://github.com/TomaszAugustyn/call-stack-logger.git
-    GIT_TAG        v1.1  # or pin to a specific tag/commit
-)
-FetchContent_MakeAvailable(call-stack-logger)
-
-target_link_libraries(my_app PRIVATE callstacklogger::instrumented)
-```
-
-The block goes after the `add_executable()` of the target it names. Link the
-target only in debug or diagnostic builds. The simplest way is an option that
-is off by default:
+Nothing has to be installed on the machine: CMake downloads the library and
+its one dependency at configure time. Add this block to the project's
+`CMakeLists.txt`, after the `add_executable()` of the target to trace. `my_app`
+stands for that target's name and `MY_APP_TRACE` for an option name of your
+choice:
 
 ```cmake
 option(MY_APP_TRACE "Trace every function call with call-stack-logger (diagnostic builds only)" OFF)
@@ -82,8 +78,13 @@ if(MY_APP_TRACE)
 endif()
 ```
 
-A generator expression does the same for one configuration of a single-config
-build: `target_link_libraries(my_app PRIVATE $<$<CONFIG:Debug>:callstacklogger::instrumented>)`.
+The option is off by default, so the project's normal builds stay as they are
+and only a build configured with `-DMY_APP_TRACE=ON` is traced. The lines
+inside the `if` are what the library's README documents: the FetchContent
+block and the target `callstacklogger::instrumented`, which is the one that
+traces. A generator expression does the same for one configuration of a
+single-config build:
+`target_link_libraries(my_app PRIVATE $<$<CONFIG:Debug>:callstacklogger::instrumented>)`.
 
 ## Configure and build
 
@@ -92,8 +93,9 @@ cmake -B build-trace -DMY_APP_TRACE=ON -DCMAKE_BUILD_TYPE=Debug -DLOG_ELAPSED=ON
 cmake --build build-trace
 ```
 
-Use a build directory of its own, as here, so that the project's normal build
-stays as it is.
+Run both commands in the project's root folder, where its top
+`CMakeLists.txt` is. Use a build directory of its own, as here, so that the
+project's normal build stays as it is.
 
 - `LOG_ELAPSED=ON` writes every call's duration and leaves `[  pending ]` on
   the calls that had not returned when the program ended. The crash tail needs
@@ -174,7 +176,8 @@ easily reaches millions of lines.
 A trace holds function names, source file paths, line numbers and the
 messages of thrown exceptions. Whatever an AI agent reads from it goes to its
 model provider. Say so to the user before you read the first trace of their
-code, and keep traces out of version control.
+code: the question of step 2 is the place for it, and it is a notice, not a
+second question. Keep traces out of version control.
 
 ## Removing the instrumentation afterwards
 
@@ -184,7 +187,9 @@ Delete the block you added (the FetchContent lines and the
 trace build directory (`build-trace`), the trace files (`trace.out`,
 `trace.out_tid_*`) and any exported `*.perfetto.json`. `git status --short
 --ignored` shows what is left, also what an ignore rule such as `build*/`
-hides.
+hides. The build file you edited has its old content again but a new
+modification time, so the user's own build directory runs CMake once more on
+its next build; tell the user.
 
 A project that keeps the block can configure with
 `-DDISABLE_INSTRUMENTATION=ON` instead: `callstacklogger::instrumented` then

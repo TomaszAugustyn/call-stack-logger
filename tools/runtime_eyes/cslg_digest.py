@@ -47,6 +47,7 @@ try:
     from . import cslg_names as names
     from . import cslg_trace as trace
 except ImportError:  # run as a plain script, not as part of the package
+    sys.dont_write_bytecode = True  # a reader leaves nothing behind, not even Python's cache of these modules
     import cslg_names as names
     import cslg_trace as trace
 

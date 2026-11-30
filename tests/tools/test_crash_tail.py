@@ -240,6 +240,17 @@ class CrashTailHandWrittenTest(unittest.TestCase):
         path = support.write(self.dir, "readme.trace", support.README_CRASH)
         text = crash_tail(path)
         self.assertNotIn("from this line", text)
+        self.assertIn("a frame without the note was the first", cslg_crash_tail.CALL_COUNT_LEGEND)
+
+    def test_a_missing_terminate_line_does_not_rule_out_an_exception(self):
+        # A build without LOG_EXCEPTIONS writes no exception lines: its trace of an exception
+        # nothing caught has pending frames and no terminate line, like the trace of a crash.
+        path = support.write(self.dir, "readme.trace", support.README_CRASH)
+        text = crash_tail(path)
+        self.assertIn("no terminate line: no uncaught exception was recorded (a build without "
+                      "-DLOG_EXCEPTIONS=ON records none).", text)
+        self.assertNotIn("so no uncaught exception", text)
+        self.assertIn("134 is SIGABRT from abort(), a failed assert or an exception nothing caught", text)
 
     def test_directory_without_traces(self):
         self.assertEqual(crash_tail(self.dir), "No call-stack-logger trace files in %s" % self.dir)
