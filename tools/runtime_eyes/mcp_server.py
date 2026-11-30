@@ -49,7 +49,9 @@ def trace_crash_tail(path: str, full_names: bool = False) -> str:
     """What was running when a program traced with call-stack-logger ended, and what ended it.
 
     Returns, for the most recent run of the trace: the frames still active at the end
-    (`[  pending ]`), innermost first, each with its call site; the `!! terminate` line
+    (`[  pending ]`), innermost first, each with its call site and, when it was not the
+    first call from that line, with `call N from this line` (a count of calls: check the
+    loop in the source before naming an input item); the `!! terminate` line
     and the last throw before it, if an exception ended the program; the last 30 lines
     of that thread; one line per other thread. The trace does not record a signal or an
     exit code: when no exception ended the run, the output says how to read the run's

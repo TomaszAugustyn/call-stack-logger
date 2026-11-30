@@ -12,6 +12,11 @@ per trace that returned normally.
     python3 cslg_crash_tail.py /path/to/traces/
     python3 cslg_crash_tail.py trace.out --full-names
 
+A frame that was not the first call from its call site says so: `call 4 from
+this line` after three calls from that line that came before it, in the same
+activation of the caller. It is a count of calls; which loop pass or input item
+that is, only the source can tell.
+
 `[  pending ]` means the function had not returned when the process ended. That
 happens after a crash, but also after exit(), abort(), a failed assert or a
 signal, so the output says "frames active when the process ended", not "crash".
@@ -45,6 +50,12 @@ NO_DURATION_COLUMN = (
     "the trace does show follows."
 )
 RETURNED_NORMALLY = "the program returned normally; no frames were active at the end"
+# Printed under the active frames when one of them carries a count.
+CALL_COUNT_LEGEND = (
+    "  (call N from this line: the Nth time the caller called this function from that "
+    "line, within this one call of the caller. A count of calls, not of loop passes "
+    "or input items.)"
+)
 # Frames were active and no exception ended the run: the trace cannot say what
 # did, the exit status of the run can.
 ENDED_WITHOUT_TERMINATE = (
@@ -92,8 +103,42 @@ def _order_threads(selection):
     return [first] + [run for run in runs if run is not first]
 
 
+def call_ordinals(frames):
+    """Which call from its call site each frame was, as {id(frame): N}.
+
+    N is 1 for the first call the frame's caller made of this function from
+    this line, 2 for the second, and so on, counted among the calls of this one
+    activation of the caller. A frame without a caller in the trace, or with a
+    call site that has no line number, gets no entry.
+    """
+    ordinals = {}
+    counted = {}  # id(caller) -> {id(call): N}, each caller's calls walked once
+    for frame in frames:
+        caller = frame.parent
+        if caller is None or frame.is_event or frame.site_line is None:
+            continue
+        numbers = counted.get(id(caller))
+        if numbers is None:
+            numbers = counted[id(caller)] = {}
+            seen = {}
+            for call in caller.children:
+                if call.is_event:
+                    continue
+                key = (call.name, call.site)
+                seen[key] = seen.get(key, 0) + 1
+                numbers[id(call)] = seen[key]
+        ordinals[id(frame)] = numbers[id(frame)]
+    return ordinals
+
+
 def _pending_lines(frames, short):
-    """The pending frames innermost first, a long chain shortened in the middle."""
+    """The pending frames innermost first, a long chain shortened in the middle.
+
+    A frame that was not the first call from its call site says which one it
+    was: three calls of a loop that returned and a fourth that did not read
+    `call 4 from this line`. The trace holds this in the lines before the
+    frame; counting them here saves the reader the counting.
+    """
     out = []
     if len(frames) <= INNERMOST_SHOWN + OUTERMOST_SHOWN + 1:
         shown = frames
@@ -101,10 +146,19 @@ def _pending_lines(frames, short):
     else:
         shown = frames[:INNERMOST_SHOWN] + frames[-OUTERMOST_SHOWN:]
         skipped = len(frames) - len(shown)
+    ordinals = call_ordinals(shown)
+    counts_shown = False
     for index, frame in enumerate(shown):
         if skipped and index == INNERMOST_SHOWN:
             out.append("  ... (%d more frames between)" % skipped)
-        out.append("  " + short.body(frame))
+        text = short.body(frame)
+        number = ordinals.get(id(frame), 1)
+        if number > 1 and text.endswith(")"):
+            text = "%s, call %d from this line)" % (text[:-1], number)
+            counts_shown = True
+        out.append("  " + text)
+    if counts_shown:
+        out.append(CALL_COUNT_LEGEND)
     return out
 
 

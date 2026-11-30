@@ -6,6 +6,7 @@ import unittest
 
 import support
 from runtime_eyes import cslg_crash_tail
+from runtime_eyes import cslg_names
 from runtime_eyes.cslg_crash_tail import crash_tail
 from runtime_eyes import cslg_trace as trace
 
@@ -50,11 +51,51 @@ class CrashTailSamplesTest(unittest.TestCase):
         self.assertIn("open_port(int)", text.splitlines()[3])
         self.assertIn("exit()", text)
 
+    def test_a_frame_says_which_call_from_its_line_it_was(self):
+        # the sample's loop calls process_request() four times from one line; the fourth crashes
+        text = crash_tail(support.sample("null_deref.trace"))
+        frames = [l for l in text.splitlines() if l.startswith("  ") and "(called from" in l and not l.strip().startswith("[")]
+        self.assertRegex(frames[2], r"^  process_request\(Record const\*, int, int\)  \(called from: null_deref\.cpp:\d+, call 4 from this line\)$")
+        for other in frames[:2] + frames[3:]:
+            self.assertNotIn("from this line", other)  # each of them was the first call from its line
+        lines = text.splitlines()
+        self.assertEqual(lines[lines.index(frames[-1]) + 1], cslg_crash_tail.CALL_COUNT_LEGEND)
+        self.assertEqual(text.count("call N from this line"), 1)
+
+    def test_the_count_is_what_the_trace_holds(self):
+        # worked out here from the lines themselves, for every active frame of every sample
+        for name in ("null_deref.trace", "uncaught_exception.trace", "exit_from_nested.trace", "billing.trace"):
+            run = trace.select_latest_run(support.sample(name)).run
+            text = crash_tail(support.sample(name))
+            expected = 0
+            for frame in run.pending_frames():
+                earlier = 0
+                if frame.parent is not None:
+                    for sibling in frame.parent.children:
+                        if sibling is frame:
+                            break
+                        if not sibling.is_event and sibling.name == frame.name and sibling.site == frame.site:
+                            earlier += 1
+                start = cslg_names.shorten_name(frame.name) + "  (called from: "
+                shown = [l for l in text.splitlines() if l.startswith("  " + start)]
+                self.assertEqual(len(shown), 1, name)
+                if earlier and frame.site_line is not None:
+                    expected += 1
+                    self.assertTrue(shown[0].endswith(", call %d from this line)" % (earlier + 1)), shown[0])
+                else:
+                    self.assertNotIn("from this line", shown[0])
+            self.assertEqual(text.count(", call "), expected, name)
+            self.assertEqual(text.count(cslg_crash_tail.CALL_COUNT_LEGEND), 1 if expected else 0, name)
+        # the order with the missing item is the fourth, the line with it the second of that order
+        text = crash_tail(support.sample("billing.trace"))
+        self.assertRegex(text, r"order_total\(.*\)  \(called from: billing\.cpp:\d+, call 4 from this line\)")
+        self.assertRegex(text, r"line_total\(.*\)  \(called from: billing\.cpp:\d+, call 2 from this line\)")
+
     def test_full_names_prints_the_trace_as_it_is(self):
         text = crash_tail(support.sample("uncaught_exception.trace"), full_names=True)
         lines = text.splitlines()
         self.assertNotIn("Shortened for reading", text)
-        self.assertRegex(lines[2], r"^  parse_entry\[abi:cxx11\]\(char const\*, int\)  \(called from: /call-stack-logger/tests/tools/samples/uncaught_exception\.cpp:\d+\)$")
+        self.assertRegex(lines[2], r"^  parse_entry\[abi:cxx11\]\(char const\*, int\)  \(called from: /call-stack-logger/tests/tools/samples/uncaught_exception\.cpp:\d+, call 3 from this line\)$")
         self.assertIn("parse_section[abi:cxx11](char const* const*, int)", text)
         self.assertRegex(text, r'!! throw std::runtime_error "line 3: missing \'=\' in "verbose""  \(thrown at: /call-stack-logger/tests/tools/samples/uncaught_exception\.cpp:\d+\)')
         # every line of the tail block is a line of the trace file, byte for byte
@@ -163,6 +204,42 @@ class CrashTailHandWrittenTest(unittest.TestCase):
         self.assertIn("  f59()  (called from: r.cpp:59)", text.splitlines()[2])
         self.assertIn("  f0()  (called from: r.cpp:0)", text)
         self.assertLessEqual(len(text.splitlines()), 80)
+
+    def test_call_counts_by_call_site_within_one_call_of_the_caller(self):
+        def line(depth, name, site, field="   1.000us"):
+            return "[01-01-2026 10:00:00.000] [%s] %s%s%s  (called from: %s)\n" % (
+                field, "|  " * max(depth - 1, 0), "|_ " if depth else "", name, site)
+        text = (line(0, "main", "start.c:1", "  pending ")
+                + line(1, "batch()", "m.cpp:10")            # an earlier call of the caller: its calls do not count
+                + line(2, "step(int)", "m.cpp:20")
+                + line(2, "step(int)", "m.cpp:20")
+                + line(1, "batch()", "m.cpp:10", "  pending ")
+                + line(2, "step(int)", "m.cpp:20")
+                + line(2, "other()", "m.cpp:20")            # another function from the same line
+                + line(2, "step(int)", "m.cpp:25")          # the same function from another line
+                + "[01-01-2026 10:00:00.000] [  throw   ] |  |  !! throw int  (thrown at: m.cpp:26)\n"
+                + line(2, "step(int)", "m.cpp:20")
+                + line(2, "step(int)", "m.cpp:25", "  pending ")
+                + line(3, "leaf()", "lib_function:???")     # no line number: nothing to count by
+                + line(3, "leaf()", "lib_function:???", "  pending "))
+        path = support.write(self.dir, "count.trace", text)
+        out = crash_tail(path)
+        self.assertIn("  leaf()  (called from: lib_function:???)\n", out)
+        self.assertIn("  step(int)  (called from: m.cpp:25, call 2 from this line)\n", out)
+        self.assertIn("  batch()  (called from: m.cpp:10, call 2 from this line)\n", out)
+        self.assertIn("  main  (called from: start.c:1)\n", out)
+        self.assertEqual(out.count("from this line)"), 2)
+        self.assertIn(cslg_crash_tail.CALL_COUNT_LEGEND, out)
+        run = trace.select_latest_run(path).run
+        ordinals = cslg_crash_tail.call_ordinals(run.lines)
+        steps = [ordinals[id(l)] for l in run.lines if l.name == "step(int)"]
+        self.assertEqual(steps, [1, 2, 1, 1, 2, 2])
+        self.assertNotIn(id(run.lines[0]), ordinals)  # main has no caller in the trace
+
+    def test_no_count_and_no_legend_for_first_calls(self):
+        path = support.write(self.dir, "readme.trace", support.README_CRASH)
+        text = crash_tail(path)
+        self.assertNotIn("from this line", text)
 
     def test_directory_without_traces(self):
         self.assertEqual(crash_tail(self.dir), "No call-stack-logger trace files in %s" % self.dir)

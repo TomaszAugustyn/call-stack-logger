@@ -83,6 +83,13 @@ an empty one" of `setup.md` lists the causes.
   say "frames active when the process ended", not "crash", unless the exit
   status of the run or the user confirms a crash. The crash tail's block
   `What ended it` says how to read the exit status.
+- `call N from this line` on an active frame of the crash tail: the caller
+  had called this function N-1 times from that line before, in this one call
+  of the caller. In a loop that usually means the Nth pass, but it is a count
+  of calls. Before you name an input item ("the fourth order"), read the loop
+  in the source: a loop that skips items, runs in another order than the
+  input, or calls the function twice in one pass makes the two differ. Say in
+  your answer that the position comes from a count.
 - `!! throw`, `!! rethrow`, `!! catch`, `!! terminate`: exception events with
   the type, the `what()` text and the place of the event. The place is a
   source line, or `<function>:???` when the throw happens inside a library
