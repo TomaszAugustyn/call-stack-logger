@@ -47,6 +47,16 @@ class SkillTextTest(unittest.TestCase):
             # the body shows the command with the very text the rule begins with
             self.assertIn("\n" + command + " ", body)
 
+    def test_the_plugin_variable_stands_only_where_a_path_is_wanted(self):
+        # Claude Code replaces the variable everywhere in the text, also in a sentence about the
+        # variable itself: "If <the plugin's folder> is not replaced by a path ..." is what an
+        # agent then reads.
+        _, body = frontmatter_and_body()
+        places = [m.start() for m in re.finditer(re.escape("${CLAUDE_PLUGIN_ROOT}"), body)]
+        self.assertEqual(len(places), 4)  # the three command lines and the path of the setup text
+        for at in places:
+            self.assertTrue(body.startswith(ROOT, at), body[at:at + 60])
+
     def test_the_two_readers_only_read(self):
         # what the permission above rests on: no reader, and nothing a reader imports, writes or starts anything
         for name in ("cslg_crash_tail.py", "cslg_digest.py", "cslg_trace.py", "cslg_names.py"):

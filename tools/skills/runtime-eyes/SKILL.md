@@ -19,9 +19,10 @@ python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_digest.py <trace file> [--budget
 python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_to_perfetto.py <trace file or directory> [-o OUTPUT]
 ```
 
-If `${CLAUDE_PLUGIN_ROOT}` is not replaced by a path in these lines, the
-scripts are in the folder `runtime_eyes` that lies next to the `skills`
-folder: `../../runtime_eyes`, seen from the folder of this file.
+If the three lines above still show a variable in curly brackets where a
+folder should be, the plugin's folder was not filled in. The scripts are then
+in the folder `runtime_eyes` that lies next to the `skills` folder:
+`../../runtime_eyes`, seen from the folder of this file.
 
 The first two scripts only read a trace and print text, so this skill lets
 Claude Code run them without asking the user, while the skill is in use. Write

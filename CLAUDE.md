@@ -3553,7 +3553,7 @@ sanitized too.
 
 ## CI/CD
 
-GitHub Actions (`.github/workflows/ci.yml`) runs on push/PR to `master` with eight jobs,
+GitHub Actions (`.github/workflows/ci.yml`) runs on push/PR to `master` with nine jobs,
 all on `ubuntu-latest`, which has been Ubuntu 26.04 since October 2026. Those runners
 install Ubuntu's packages for x86-64-v3 (`amd64v3` in the apt log), whose GCC 15.2 is
 configured `--with-arch-64=x86-64-v3` and so builds AVX2 code by default, unlike the
@@ -3589,10 +3589,16 @@ The jobs:
   `StrippedExecutableTest.StrippedWithoutSymbolsDegradesGracefully` has a branch
   (`CSLG_PROGRAMS_EXPORT_ALL_SYMBOLS`: names from the dynamic symbol table, `:???`
   lines) that only this job runs. Locally the `test-export-all` compose service.
+- **trace-tools**: the tests of the trace tools, and the one job without a compiler. It
+  installs the `runtime-eyes` package from `tools/` with pip on Python 3.10, the oldest
+  version the package declares, and runs `python3 -m unittest discover -s tests/tools -v`.
+  The package brings the pinned MCP SDK, so the server tests run too (they are skipped
+  where `mcp` is not installed). No compose service: the Docker image has no Python. See
+  "Trace Tools, Skill and MCP Server".
 - **sanitize-asan**: builds with `SANITIZE=address+undefined`, runs tests under ASan + UBSan + LSan (no suppressions).
 - **sanitize-tsan**: builds with `SANITIZE=thread`, runs tests under TSan.
 
-Clang sanitizer runs are intentionally NOT in CI — Clang's LSan drifts across toolchain versions and would add maintenance noise. Available locally via docker-compose. None of the jobs installs `binutils-dev` any more; they install `libc6-dbg` (file and line for libc frames) and, for coverage, `lcov`.
+Clang sanitizer runs are intentionally NOT in CI — Clang's LSan drifts across toolchain versions and would add maintenance noise. Available locally via docker-compose. None of the jobs installs `binutils-dev` any more; the seven that run the integration tests install `libc6-dbg` (file and line for libc frames) and, for coverage, `lcov`.
 
 ## Code Style
 
