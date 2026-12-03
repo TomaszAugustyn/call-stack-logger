@@ -491,6 +491,19 @@ target_link_options(cslg_traced_test_program_nopie PRIVATE -no-pie)
 target_link_libraries(cslg_traced_test_program_nopie PRIVATE callstacklogger_instrumented)
 cslg_apply_sanitizers(cslg_traced_test_program_nopie)
 
+# The same program with its source directory renamed in the debug information
+# to one that shares nothing with the build directory but the root. Clang then
+# lists the source file in the line table by its complete path under the
+# compilation directory, and the reader must take that path as it is; in a
+# build directory inside or beside the source tree it lists a relative path
+# instead, and the case would go untested (see RemappedSourcePathTest).
+add_executable(cslg_traced_test_program_remapped traced_program.cpp)
+target_compile_features(cslg_traced_test_program_remapped PRIVATE cxx_std_17)
+target_compile_options(cslg_traced_test_program_remapped PRIVATE
+    -fdebug-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=/cslg-remapped-source)
+target_link_libraries(cslg_traced_test_program_remapped PRIVATE callstacklogger_instrumented)
+cslg_apply_sanitizers(cslg_traced_test_program_remapped)
+
 # The traced program stripped of its symbol table and debug information after
 # the build: once with a separate debug file linked back in the way the README
 # recommends — cslg_keep_debug_info() writes the .debug file and the
@@ -575,12 +588,17 @@ target_compile_definitions(cslg_integration_tests PRIVATE
     DLOPEN_RELOAD_PROGRAM_PATH="$<TARGET_FILE:cslg_dlopen_reload_traced_program>"
     TRACED_PROGRAM_PIE_PATH="$<TARGET_FILE:cslg_traced_test_program_pie>"
     TRACED_PROGRAM_NOPIE_PATH="$<TARGET_FILE:cslg_traced_test_program_nopie>"
+    TRACED_PROGRAM_REMAPPED_PATH="$<TARGET_FILE:cslg_traced_test_program_remapped>"
     STRIPPED_DEBUGLINK_PROGRAM_PATH="$<TARGET_FILE:cslg_stripped_debuglink_traced_program>"
     STRIPPED_PROGRAM_PATH="$<TARGET_FILE:cslg_stripped_traced_program>"
     OTHER_LIBBACKTRACE_PROGRAM_PATH="$<TARGET_FILE:cslg_other_libbacktrace_traced_program>"
     VENDORED_LIBBACKTRACE_PATH="$<TARGET_FILE:cslg_libbacktrace>"
     LOG_EXCEPTIONS_LIBRARY_PATH="$<TARGET_FILE:callstacklogger_log_exceptions>"
 )
+# The source file of cslg_traced_test_program, as the build names it: the call
+# sites inside it must name this file (see CallSitesNameTheSourceFileItself).
+target_compile_definitions(cslg_integration_tests PRIVATE
+    TRACED_PROGRAM_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/traced_program.cpp")
 string(JOIN " " CSLG_EXPORTED_SYMBOL_LIST ${CSLG_HOOK_SYMBOLS} ${CSLG_INTERPOSED_SYMBOLS})
 target_compile_definitions(cslg_integration_tests PRIVATE
     CSLG_EXPORTED_SYMBOLS="${CSLG_EXPORTED_SYMBOL_LIST}")

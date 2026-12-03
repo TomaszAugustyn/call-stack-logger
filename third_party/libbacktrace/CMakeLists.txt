@@ -22,7 +22,9 @@
 # used). Nothing in the downloaded tree is modified. To build without
 # network access, point FETCHCONTENT_SOURCE_DIR_CSLG_LIBBACKTRACE at an
 # unpacked copy of that commit; the files are checked against the pinned
-# commit either way (see below).
+# commit either way (see below). One file is not compiled as it is: dwarf.c
+# gets one correction, made to a copy in the build tree (see "The one
+# correction" below).
 #
 # Only the files the resolver needs are compiled: the ELF/DWARF reader, the
 # mmap-based allocator and file views (not alloc.c / read.c), the sorting and
@@ -88,9 +90,57 @@ endif()
 set(CSLG_LIBBACKTRACE_SOURCE_DIR "${cslg_libbacktrace_SOURCE_DIR}"
     CACHE INTERNAL "libbacktrace sources in use")
 
+# The one correction. A DWARF 5 line table names each file by a path and the
+# index of a directory, and a path that is already complete stands for itself.
+# read_lnct() in dwarf.c joins the two without looking. Clang lists a unit's
+# main source file with its complete path under directory 0, the compilation
+# directory, whenever the two share no directory but the root (sources under
+# /home built in a directory under /tmp, say), and every call site in such a
+# .cpp file then came out as "<build directory>//<complete source path>". The
+# reader for DWARF 2 to 4 in the same file makes the check (IS_ABSOLUTE_PATH),
+# and so does the corrected copy written here. The copy lies next to the other
+# downloaded material in the build tree, under _deps/, and replaces dwarf.c in
+# the list of sources below; its #include lines find their headers through the
+# include directories of the target. The lines to replace must occur exactly
+# once: the check above pins the text, so a mismatch means the pinned commit
+# was changed without this correction being looked at again (and, once
+# libbacktrace makes the check itself, that it can go).
+set(CSLG_DWARF_LNCT_JOIN_UPSTREAM "  if (dir == NULL)\n    *string = path;\n  else\n")
+set(CSLG_DWARF_LNCT_JOIN_CORRECTED
+    "  if (dir == NULL || IS_ABSOLUTE_PATH (path))\n    *string = path;\n  else\n")
+file(READ "${cslg_libbacktrace_SOURCE_DIR}/dwarf.c" CSLG_DWARF_C)
+string(FIND "${CSLG_DWARF_C}" "${CSLG_DWARF_LNCT_JOIN_UPSTREAM}" CSLG_DWARF_FIRST_MATCH)
+string(FIND "${CSLG_DWARF_C}" "${CSLG_DWARF_LNCT_JOIN_UPSTREAM}" CSLG_DWARF_LAST_MATCH REVERSE)
+if(CSLG_DWARF_FIRST_MATCH EQUAL -1 OR NOT CSLG_DWARF_FIRST_MATCH EQUAL CSLG_DWARF_LAST_MATCH)
+    message(FATAL_ERROR "read_lnct() in ${cslg_libbacktrace_SOURCE_DIR}/dwarf.c does not join a "
+            "directory and a path the way the correction in third_party/libbacktrace/CMakeLists.txt "
+            "expects. The pinned commit changed: check whether libbacktrace now leaves a complete "
+            "path alone, and update or remove the correction.")
+endif()
+string(REPLACE "${CSLG_DWARF_LNCT_JOIN_UPSTREAM}" "${CSLG_DWARF_LNCT_JOIN_CORRECTED}"
+       CSLG_DWARF_C "${CSLG_DWARF_C}")
+# The copy says what it is, in front of libbacktrace's own notice.
+string(PREPEND CSLG_DWARF_C
+       "/* A copy of libbacktrace's dwarf.c with one change, made by call-stack-logger:\n"
+       "   read_lnct() leaves a file name that is already a complete path as it is.\n"
+       "   Written at configure time by third_party/libbacktrace/CMakeLists.txt, which\n"
+       "   explains the change. Edits made here are overwritten.  */\n\n")
+set(CSLG_LIBBACKTRACE_DWARF_C "${cslg_libbacktrace_BINARY_DIR}/dwarf.c")
+# Written only when the content differs, so that configuring again does not
+# recompile the file.
+set(CSLG_DWARF_C_ON_DISK "")
+if(EXISTS "${CSLG_LIBBACKTRACE_DWARF_C}")
+    file(READ "${CSLG_LIBBACKTRACE_DWARF_C}" CSLG_DWARF_C_ON_DISK)
+endif()
+if(NOT CSLG_DWARF_C_ON_DISK STREQUAL CSLG_DWARF_C)
+    file(WRITE "${CSLG_LIBBACKTRACE_DWARF_C}" "${CSLG_DWARF_C}")
+endif()
+unset(CSLG_DWARF_C)
+unset(CSLG_DWARF_C_ON_DISK)
+
 add_library(cslg_libbacktrace STATIC
     ${cslg_libbacktrace_SOURCE_DIR}/atomic.c
-    ${cslg_libbacktrace_SOURCE_DIR}/dwarf.c
+    ${CSLG_LIBBACKTRACE_DWARF_C}
     ${cslg_libbacktrace_SOURCE_DIR}/fileline.c
     ${cslg_libbacktrace_SOURCE_DIR}/mmap.c
     ${cslg_libbacktrace_SOURCE_DIR}/mmapio.c

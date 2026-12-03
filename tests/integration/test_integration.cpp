@@ -18,6 +18,7 @@
 #include "eventFormat.h"
 #include "prettyTime.h"
 #include <array>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -110,6 +111,12 @@
 #endif
 #ifndef TRACED_PROGRAM_LOG_EXCEPTIONS_INLINED_PATH
     #error "TRACED_PROGRAM_LOG_EXCEPTIONS_INLINED_PATH must be defined by CMake"
+#endif
+#ifndef TRACED_PROGRAM_REMAPPED_PATH
+    #error "TRACED_PROGRAM_REMAPPED_PATH must be defined by CMake"
+#endif
+#ifndef TRACED_PROGRAM_SOURCE_PATH
+    #error "TRACED_PROGRAM_SOURCE_PATH must be defined by CMake"
 #endif
 #ifndef INLINED_CONSTRUCTOR_PROGRAM_PATH
     #error "INLINED_CONSTRUCTOR_PROGRAM_PATH must be defined by CMake"
@@ -319,6 +326,44 @@ TEST_F(IntegrationTest, CallerInfoPresent) {
         }
     }
     EXPECT_TRUE(found) << "No trace line with (called from: file:line) pattern found";
+}
+
+// A call site is a path one can open: every call site inside the traced
+// program's own source file must name that very file, and none may read
+// "<directory>//<complete path>" (see RemappedSourcePathTest for the case
+// that produced such a seam, which this build's own layout shows only when
+// its source and build directories share no directory but the root). A source
+// compiled by a RELATIVE path keeps a relative call site with GCC; CMake
+// passes complete paths, and a relative site is not judged here. Neither are
+// the call sites outside the program's source, such as the one of main()
+// inside the C library, whose debug information is not this build's.
+TEST_F(IntegrationTest, CallSitesNameTheSourceFileItself) {
+    char source_buffer[PATH_MAX];
+    ASSERT_NE(realpath(TRACED_PROGRAM_SOURCE_PATH, source_buffer), nullptr) << TRACED_PROGRAM_SOURCE_PATH;
+    const std::string source = source_buffer;
+    const std::string source_name = source.substr(source.rfind('/') + 1);
+    const std::string marker = "(called from: ";
+    int sites_in_the_source = 0;
+    for (const auto& line : trace_lines) {
+        const size_t begin = line.find(marker);
+        if (begin == std::string::npos) continue;
+        const size_t path_begin = begin + marker.size();
+        const size_t path_end = line.rfind(':');
+        ASSERT_GT(path_end, path_begin) << line;
+        const std::string path = line.substr(path_begin, path_end - path_begin);
+        const bool in_the_source = path.size() >= source_name.size()
+                && path.compare(path.size() - source_name.size(), source_name.size(), source_name) == 0;
+        if (!in_the_source) continue;
+        ++sites_in_the_source;
+        EXPECT_EQ(path.find("//"), std::string::npos)
+                << "a directory was put in front of a complete path:\n" << line;
+        if (path[0] != '/') continue; // compiled by a relative path: not judged
+        char site_buffer[PATH_MAX];
+        ASSERT_NE(realpath(path.c_str(), site_buffer), nullptr)
+                << "the call site names a file that does not exist:\n" << line;
+        EXPECT_EQ(std::string(site_buffer), source) << line;
+    }
+    EXPECT_GT(sites_in_the_source, 0) << "no call site inside " << source << ":\n" << trace_content;
 }
 
 // Verify timestamp format in trace lines.
@@ -3806,6 +3851,39 @@ TEST(PieTest, PieAndNonPieExecutablesResolveAlike) {
     const std::string nopie = run_traced_program(TRACED_PROGRAM_NOPIE_PATH, "", status, out);
     ASSERT_EQ(status, 0) << out;
     expect_same_trace_as_default_build(nopie, "non-PIE executable");
+}
+
+// The line table of a file names each source by a directory and a path, and a
+// path that is already complete stands for itself. Clang writes a unit's main
+// source file that way, under the compilation directory, whenever the two have
+// no directory in common but the root — sources under /home built in a
+// directory under /tmp, say. libbacktrace's DWARF 5 reader joined them all the
+// same, and every call site in such a .cpp file read
+// "<build directory>//<complete source path>".
+// The fixture is the traced program with its source directory renamed in the
+// debug information to /cslg-remapped-source, which shares only the root with
+// any build directory. GCC lists the file by directory and name either way.
+TEST(RemappedSourcePathTest, CompletePathInTheLineTableIsTakenAsItIs) {
+    int status = 0;
+    std::string out;
+    const std::string content = run_traced_program(TRACED_PROGRAM_REMAPPED_PATH, "", status, out);
+    ASSERT_EQ(status, 0) << out;
+    const std::string expected = "/cslg-remapped-source/traced_program.cpp";
+    if (content.find("/cslg-remapped-source/") == std::string::npos) {
+        GTEST_SKIP() << "the build names this source by a relative path, so the prefix map did not apply";
+    }
+    const std::string marker = "(called from: ";
+    int sites_in_the_source = 0;
+    for (const auto& line : split_lines(content)) {
+        const size_t begin = line.find(marker);
+        if (begin == std::string::npos || line.find("traced_program.cpp:") == std::string::npos) continue;
+        ++sites_in_the_source;
+        const size_t path_begin = begin + marker.size();
+        const size_t path_end = line.rfind(':');
+        ASSERT_GT(path_end, path_begin) << line;
+        EXPECT_EQ(line.substr(path_begin, path_end - path_begin), expected) << line;
+    }
+    EXPECT_GT(sites_in_the_source, 0) << "no call site inside the traced program's source:\n" << content;
 }
 
 // A stripped executable with its debug file next to it, made the way the
