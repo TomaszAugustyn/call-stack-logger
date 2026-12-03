@@ -9,10 +9,12 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #ifndef NO_INSTRUMENT
     #define NO_INSTRUMENT __attribute__((no_instrument_function))
@@ -233,14 +235,16 @@ NO_INSTRUMENT inline std::size_t exiting_record_index(const Record* records, std
 // exception unwound (Clang) or a longjmp skipped. What can: the INLINE CHAIN of
 // the current site, read from DWARF (the inline chain libbacktrace reports) — the
 // list of functions inlined into each other at that address, innermost first.
-// At a catch, the innermost entry is the function that caught; at an enter, the
-// entry after the innermost is the entering function's inline host. Records of
-// the same level that sit ABOVE the record of that function are dead.
+// At a catch, the innermost entry is the function that caught. At an enter, the
+// entry after the entering function is its inline host — but the chain read at
+// a hook call does not always start at the entering function (see
+// InlineEnterEvidence below). Records of the same level that sit ABOVE the
+// record of the catcher, or of the host, are dead.
 //
-// Names come from DWARF (an unqualified DW_AT_name for inlined entries under
-// GCC, a linkage name under Clang) and from the resolver (a demangled full
-// name), so they are compared by their BASE NAME: the last component, without
-// namespaces, class scope, template arguments or parameter list.
+// Names come from DWARF (a linkage name where the function has one, a bare
+// DW_AT_name otherwise) and, for a record, from the resolver (the demangled
+// name its line prints). Records carry their BASE NAME only: the last
+// component, without namespaces, class scope or parameter list.
 
 // Index of the bracket closing the one at `open` (nesting counted), or npos.
 NO_INSTRUMENT
@@ -348,6 +352,118 @@ NO_INSTRUMENT inline std::size_t dead_records_above_match(const Record* records,
         }
     }
     return 0;
+}
+
+// One function as the debug information names it: an entry of an inline chain,
+// or the function a hook reports as entered (named at its entry address).
+struct ChainFunction {
+    // The demangled name: a full signature ("ns::A::foo(int) const") when
+    // `mangled`, else the bare name DWARF has ("foo"). Empty when nothing
+    // names the function.
+    std::string name;
+    // function_base_name(name).
+    std::string base;
+    // The name was a linkage name, so `name` identifies one function among its
+    // overloads. DWARF gives none to a C function (on either compiler) nor, on
+    // GCC, to a C++ function with internal linkage (static, anonymous
+    // namespace, lambda): those are known by `base` alone.
+    bool mangled = false;
+};
+
+// True when the chain entry `entry` is `function`. Base names must agree; where
+// both sides have a full signature those must agree too, which tells a
+// function from an overload of it — a delegating constructor from the
+// constructor it calls. (The linkage names themselves may differ for one
+// function: GCC's DWARF names an inlined constructor "C4" and its out-of-line
+// copy "C2". Demangled, both read the same.)
+NO_INSTRUMENT
+inline bool chain_names_function(const ChainFunction& entry, const ChainFunction& function) {
+    if (function.base.empty() || entry.base != function.base) {
+        return false;
+    }
+    return !(entry.mangled && function.mangled) || entry.name == function.name;
+}
+
+// What the debug information says about a function that is being ENTERED in
+// the physical frame of another one, gathered from the inline chains read
+// around its enter hook's call (add_inline_reading, once per chain).
+//
+// More than one chain is read, and each is searched for the entering function
+// instead of trusting its first entry, because a hook call is not reliably
+// attributed to the function it belongs to. Clang gives the call the function's
+// own scope. GCC gives it none: the call counts as part of whatever block the
+// instruction before it belongs to. That is the entering function as long as
+// its inline-entry marker comes right before the call, and the function it was
+// inlined into as soon as the scheduler moves one of that function's
+// instructions in between — a constructor that sets a few members and then
+// constructs one (the chain then starts at the host, and its second entry is
+// the host's own host). The first instruction after the call belongs to the
+// entering function's body in that case, so the chain read there starts where
+// the chain at the call should have.
+struct InlineEnterEvidence {
+    // Some chain contains the entering function. False means nothing is known,
+    // and no record is reclaimed on the strength of this evidence.
+    bool names_function = false;
+    // Some chain contains it twice: it may be inlined into itself (GCC inlines
+    // recursion), so a record with its callee and caller may be its own live
+    // outer activation.
+    bool nested_in_itself = false;
+    // The base name of the function that follows each occurrence of the
+    // entering function in a chain: the candidates for its inline host. One
+    // entry when the chains agree. Several when they differ, or when a
+    // same-named function is involved (an overload known by its base name
+    // only); see dead_records_above_hosts for how that is settled.
+    std::vector<std::string> hosts;
+};
+
+// Adds what one inline chain (innermost first) says about `function`, the
+// function that is being entered, to `evidence`.
+NO_INSTRUMENT
+inline void add_inline_reading(InlineEnterEvidence& evidence, const std::vector<ChainFunction>& chain,
+                               const ChainFunction& function) {
+    std::size_t occurrences = 0;
+    for (std::size_t i = 0; i < chain.size(); ++i) {
+        if (!chain_names_function(chain[i], function)) {
+            continue;
+        }
+        ++occurrences;
+        if (i + 1 < chain.size()) {
+            const std::string& host = chain[i + 1].base;
+            if (std::find(evidence.hosts.begin(), evidence.hosts.end(), host) == evidence.hosts.end()) {
+                evidence.hosts.push_back(host);
+            }
+        }
+    }
+    evidence.names_function = evidence.names_function || occurrences > 0;
+    evidence.nested_in_itself = evidence.nested_in_itself || occurrences > 1;
+}
+
+// Number of records at the top of the stack that share `level` and are dead
+// whichever of `hosts` is the entering function's real inline host: for each
+// candidate, the records above its record (dead_records_above_match), and of
+// those counts the SMALLEST. The records a wrong candidate would reclaim on
+// top of that are exactly the ones that may be alive, and a candidate without
+// a record says that nothing is known. 0 when there is no candidate.
+// `base_name_of(record)` returns the record's base name as a pointer to a
+// std::string, null when it has none.
+template <class Record, class BaseNameOf>
+NO_INSTRUMENT inline std::size_t dead_records_above_hosts(const Record* records, std::size_t count,
+                                                          const void* level,
+                                                          const std::vector<std::string>& hosts,
+                                                          BaseNameOf base_name_of) {
+    if (hosts.empty()) {
+        return 0;
+    }
+    std::size_t dead = count;
+    for (const std::string& host : hosts) {
+        const std::size_t above = dead_records_above_match(
+                records, count, level, [&host, &base_name_of](const Record& record) {
+                    const std::string* base = base_name_of(record);
+                    return base != nullptr && !base->empty() && *base == host;
+                });
+        dead = std::min(dead, above);
+    }
+    return dead;
 }
 
 } // namespace instrumentation

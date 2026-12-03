@@ -713,11 +713,12 @@ in `tests/unit/test_frame_reconcile.cpp`):
   `LogExceptionsInlinedTest.CallAfterCatchingAnInlinedLambdaSitsUnderTheCatcher`). Every FrameRecord stores `name_base` (a view into the leaked name
   cache) for these comparisons. Rules: at a CATCH, records at the catcher's
   level above the first record (from the top) whose base name is the chain's
-  innermost entry are dead; at an ENTER whose level equals the top record's, a
-  top record with the entering frame's own callee/caller/level is a dead
-  retry-loop frame unless the chain shows the function inlined into itself
-  (chain[0] == chain[1], GCC's recursive inlining; LLVM never inlines
-  recursively), then records above the record of chain[1] (the host) are dead;
+  innermost entry are dead; at an ENTER whose level equals the top record's
+  (the evidence rule, next bullet), a top record with the entering frame's own
+  callee/caller/level is a dead retry-loop frame unless a chain shows the
+  function inlined into itself (GCC's recursive inlining; LLVM never inlines
+  recursively), then records above the record of the entering function's
+  inline host are dead;
   at an ENTER by a normal call, `CachedLocation::function_base` — the base name
   of the innermost function containing the CALL SITE, stored with every
   memoized location and handed back in `ResolvedFrameView::caller_function_base`
@@ -725,8 +726,10 @@ in `tests/unit/test_frame_reconcile.cpp`):
   level above the parent's record are dead (an inlined leaf that longjmp'ed out
   of a retry loop before the next call). An empty chain (no DWARF location)
   means nothing is known and nothing is popped; a name that is not found means
-  the same. None of the rules can pop a live record: a live host is always at
-  or below the first match. libbacktrace walks the inline chains of DWARF 4 and
+  the same. With a chain that starts at the function it is read for, none of
+  the rules can pop a live record: a live host is always at or below the first
+  match. The chain at a hook call does not always start there, which is what
+  the evidence rule below is for. libbacktrace walks the inline chains of DWARF 4 and
   DWARF 5 alike, Clang's included, so no `-gdwarf-4` request exists any more
   (libbfd 2.46 did not walk Clang's DWARF 5 chains, and the library used to add
   `-gdwarf-4` to its INTERFACE compile options under Clang with LOG_EXCEPTIONS;
@@ -734,6 +737,88 @@ in `tests/unit/test_frame_reconcile.cpp`):
   host exited). Pinned by `LogExceptionsInlinedTest` (driver
   `inlined_traced_program.cpp`, `always_inline` frames, compiled at -O2
   unconditionally), on Clang with its default DWARF 5.
+- **The evidence at an enter** (`ChainFunction`, `chain_names_function`,
+  `InlineEnterEvidence`, `add_inline_reading`, `dead_records_above_hosts` in
+  `frameReconcile.h`; `addressResolver::resolve_enter_site` /
+  `read_chain_functions` / `function_at_entry` / `named_function` with the
+  leaked `enter_site_cache()`, keyed by hook site, and `named_function_cache()`;
+  `instrumentation::inline_evidence_at_enter`). The chain is read at TWO
+  addresses, inside the hook's call instruction and at the first instruction
+  after it, and both are SEARCHED for the entering function; the entry after
+  each occurrence is a candidate for its inline host. Why not chain[0] and
+  chain[1] of the chain at the call, as it was: a hook call is not reliably
+  attributed to the function it belongs to. Clang gives the call the function's
+  own scope, so there the chain at the call always starts at the entering
+  function. GCC gives it none (`reemit_insn_block_notes` leaves an instruction
+  without a scope in the current block), so the call counts as part of
+  whatever precedes it: the entering function's inline-entry marker when
+  nothing was scheduled in between, and the HOST as soon as the scheduler moves
+  one of the host's instructions there — a constructor that sets several
+  members and then constructs one (observed: the inlined block gets an empty
+  first range at the marker and starts again after the call). The chain at the
+  call is then [host, host's host, ...]. Taking its second entry for the host
+  reclaimed the host's own live record: with LOG_EXCEPTIONS its line was
+  marked `~_`, and in every build its exit hook, finding no record, popped the
+  next one, so every later line of the thread sat one level too shallow per
+  such call and LOG_ELAPSED durations landed on the wrong lines (yaml-cpp at
+  RelWithDebInfo, GCC 13.3 and 16.2: `YAML::EmitterState::Group::Group` marked
+  at every call; 168 of 38,404 calls of one trace under the wrong parent). The
+  first instruction after the call belongs to the entering function's body, so
+  the chain there starts where the other should have.
+  WHAT is searched for: the function as the debug information names it at the
+  callee's ENTRY address (`function_at_entry`: the outermost DWARF function
+  there, the symbol table's name where DWARF has none). That is the name a
+  chain has for an inlined copy of the function, since both lead to one DWARF
+  entry. The name a trace line prints will not do: for a GCC function with
+  internal linkage it comes from the symbol table, which has
+  "void leave<int>(int)" where DWARF has "leave<int>", and
+  "run<host(int)::{lambda()#1}>" where DWARF has "run<host(int)::<lambda()> >".
+  A first version searched for the printed name, never found such a function
+  and left its dead records in place (a staircase in a retry loop whose leaf is
+  a static function template). An entry names the entering function when the
+  base names agree and, where both are linkage names, the demangled signatures
+  agree too — that tells a delegating constructor or a forwarding overload
+  from its target. (The linkage names themselves can differ for one function:
+  GCC's DWARF has "C4" for an inlined constructor and "C2" for its out-of-line
+  copy; demangled they read the same.) GCC's internal-linkage functions have
+  bare DWARF names and stay ambiguous among their overloads.
+  Rules: no chain names the function → nothing is known, nothing is touched (as
+  with an empty chain); some chain contains it twice → it may be inlined into
+  itself, the retry-loop rule is skipped; several host candidates → only the
+  records above ALL of them go (the minimum of the per-candidate counts: what a
+  wrong candidate would reclaim on top is exactly what may be alive, and a
+  candidate without a record means nothing is known).
+  The rule runs for EVERY frame whose level equals the top record's, logged or
+  not, before the trace file is looked at, like the rule it replaces. Under
+  Clang the inlined std functions push records without writing lines; a dead
+  record left under one of them would be shielded from every later rule (a
+  constructor called inside `std::make_unique` drawn under a frame an
+  exception had left) and, in a loop that only calls such functions, pile up
+  (one record per round). A first version ran the rule for logged frames only
+  and did exactly that.
+  Cost: one resolver lock per such enter, as before (the per-thread front
+  caches do not cover it). A first sight of a hook site makes three DWARF
+  lookups where the old rule made one, and `named_function` memoizes each
+  function by the name it was reported under: the same few functions appear in
+  the chains of thousands of sites, and demangling a template-heavy name costs
+  more than the lookup that produced it. Measured with callgrind on a traced
+  yaml-cpp parse built with Clang at RelWithDebInfo: 551 million instructions,
+  against 650 million with the rule it replaces (a first version without the
+  memo needed 913 million). Entries are bounded by the distinct functions in
+  the chains read.
+  Remaining gap: for GCC functions known by a bare name only (a lambda inlined
+  into a lambda, overloads with internal linkage), when BOTH chains start at
+  the host, the host's own host is the only candidate and the running host's
+  record is reclaimed, as it always was. The evidence is cached per hook site
+  like every other answer of the resolver, so `dlclose` + `dlopen` at the same
+  addresses serves stale evidence. Pinned by
+  `InlinedConstructorTest` and `InlinedConstructorMarksTest` (driver
+  `inlined_constructor_traced_program.cpp` at -O2: the constructor shape, a
+  delegating constructor, a forwarding overload with internal linkage, an
+  inlined function entered right after an inlined one jumped out — the case the
+  rule exists for —, a retry loop whose leaf is a static function template and
+  a template called with a lambda; the first shape fails on the unfixed code
+  with GCC, not with Clang) and by the unit tests of the evidence functions.
 - **Naming the innermost function for the reconciliation**
   (`addressResolver::innermost_base_name`, used for `CachedLocation::function_base`
   and for the innermost entry of an inline chain): the DWARF name whenever DWARF
@@ -1073,6 +1158,7 @@ call-stack-logger/
 |       |-- uncaught_traced_program.cpp # Instrumented, LOG_EXCEPTIONS + LOG_ELAPSED; every path to std::terminate, one per mode (terminate line), incl. a std::thread
 |       |-- inlined_traced_program.cpp # Instrumented at -O2, LOG_EXCEPTIONS; always_inline thrower chain and retry leaf (inline chains)
 |       |-- inlined_c_part.c    # C part of the inlined driver: a C function (no DWARF linkage name) inlined into its host
+|       |-- inlined_constructor_traced_program.cpp # Instrumented at -O2; inlined constructors, a delegating one, a forwarding overload, an inlined enter after a jump, templates with internal linkage
 |       |-- crash_traced_program.cpp # Instrumented, LOG_ELAPSED; abort()s mid-chain (pending-placeholder crash diagnostics)
 |       |-- global_dtor_traced_program.cpp # Instrumented; global object dtor calls traced code during exit()
 |       |-- cancel_traced_program.cpp # Instrumented; worker thread is pthread_cancel()ed while tracing
@@ -1205,7 +1291,10 @@ LOG_ELAPSED is enabled.
 The LOG_EXCEPTIONS reconciliation rules as pure `NO_INSTRUMENT inline` templates over
 any record type with `callee`, `caller` and `level` fields: `FrameKey`, `StackBounds`,
 `on_thread_stack()`, `dead_records_on_enter()`, `dead_records_on_catch()`,
-`exiting_record_index()`. No globals, no I/O — see "Frame Reconciliation After
+`exiting_record_index()`, and for inlined frames `function_base_name()`,
+`dead_records_above_match()` and the evidence at an enter: `ChainFunction`,
+`chain_names_function()`, `InlineEnterEvidence`, `add_inline_reading()`,
+`dead_records_above_hosts()`. No globals, no I/O — see "Frame Reconciliation After
 Non-Local Exits" for the rules and `test_frame_reconcile.cpp` for the shapes covered.
 `trace.cpp` supplies the levels (`frame_level()`) and applies the results.
 
@@ -1319,7 +1408,12 @@ The core implementation. Key functions:
   pad, which sits at the start of a sized FUNC symbol); `demangle_symbol()`
   - the public demangler (LOG_EXCEPTIONS event lines); `inline_chain_at()` /
   `addressResolver::resolve_inline_chain()` - the DWARF inline chain at an address as base
-  names, innermost first, memoized (LOG_EXCEPTIONS reconciliation of inlined frames)
+  names, innermost first, memoized (the reconciliation of inlined frames at a catch);
+  `inline_evidence_at_enter()` / `addressResolver::resolve_enter_site()` - what the two
+  chains around an enter hook's call say about the entering function (`InlineEnterEvidence`),
+  memoized per hook site; `function_at_entry()` names that function as the debug
+  information does at its entry address, `read_chain_functions()` gives each chain with
+  full names, and `named_function()` memoizes the demangled form of every name the two see
 - The location cache stores `CachedLocation { file, line, function_base }`: the base
   name of the innermost function containing each call site rides along with the
   location and reaches the enter hook as `ResolvedFrameView::caller_function_base`
@@ -1547,7 +1641,15 @@ Test pure/deterministic functions from the include headers:
   `function_base_name` (scopes, templates, parameter lists, anonymous namespaces,
   `operator()` and `operator<`) and `dead_records_above_match` (pops only above the
   first match within the equal-level group, nothing without a match or when the
-  match is on top)
+  match is on top); the evidence at an enter: `chain_names_function` (base name,
+  signature where both sides have one, bare names, a template under the name DWARF
+  has for it), `add_inline_reading` for the chains the compilers produce (both
+  start at the function; the chain at the call
+  starts at the host; the chain after the call starts inside an inlined callee;
+  no chain names the function; a function that is not inlined; recursion; a
+  delegating constructor; same-named functions without signatures) and
+  `dead_records_above_hosts` (one host, the minimum over several, zero when a
+  candidate has no record or there is none)
 
 - `test_front_cache.cpp` — `instrumentation::FrontCache` with integers as values and
   made-up addresses as keys: an empty cache misses every key, a null key included;
@@ -1595,7 +1697,12 @@ Test pure/deterministic functions from the include headers:
   (instrumented; the same recursion calling into that helper at every level),
   `cslg_exception_traced_program` (instrumented; throws and catches through
   instrumented frames), `cslg_longjmp_traced_program` (instrumented; `longjmp`s
-  over two frames and out of a retry loop), `cslg_global_dtor_traced_program` (instrumented; a global
+  over two frames and out of a retry loop),
+  `cslg_inlined_constructor_traced_program` (instrumented at -O2; inlined
+  constructors and the other shapes of the evidence rule) and
+  `cslg_inlined_constructor_traced_program_log_exceptions_elapsed` (the same
+  driver against the `callstacklogger_log_exceptions_elapsed` variant library),
+  `cslg_global_dtor_traced_program` (instrumented; a global
   object's destructor calls traced code during exit() — both its ctor window,
   pre-trace_begin, and its dtor window, post-trace_shutdown, must be silent no-ops),
   `cslg_dlopen_plugin` (instrumented shared library, not linked) with
@@ -1642,6 +1749,21 @@ Test pure/deterministic functions from the include headers:
   records are reclaimed at the next hook on both compilers, in the default build.
   (`CSLG_COMPILER_IS_GNU` still exists for the LOG_EXCEPTIONS tests that expect
   GCC's measured, marked durations on unwound frames.)
+- `InlinedConstructorTest` (1 test, default library) and `InlinedConstructorMarksTest`
+  (3 tests, LOG_EXCEPTIONS + LOG_ELAPSED variant) — drive
+  `inlined_constructor_traced_program.cpp`, compiled at -O2. Scenario A is the shape
+  that broke: `ConState::started` inlines `ConGroup::ConGroup(int)`, which sets five
+  members and then runs the inlined `ConChanges::ConChanges()`; B is a delegating
+  constructor, C a forwarding overload with internal linkage, D an inlined function
+  entered right after an inlined one jumped out. E and F are functions whose printed
+  name is not the one DWARF has: a retry loop whose leaf is a static function
+  template (three siblings, not a staircase), and scenario D with a template called
+  with a lambda. Both fixtures assert the depth of every call and marker; the marks
+  fixture also that only the five frames that called `longjmp` are marked (`~_`,
+  `[~ unwound ]`), that no placeholder stayed `[  pending ]`, and that the durations
+  of the three nested frames of A are ordered. On the unfixed code all four fail
+  with GCC 13.3 and 16.2 (depths `{1, 0, 0}` for the three `started` calls) and pass
+  with Clang.
 - `CallStackApiTest.GetCallStackResolvesAncestors` — runs `cslg_callstack_api_program`,
   captures stdout, verifies the on-demand stack contains the expected ancestor
   functions (`print_stack_from_leaf → callstack_mid → callstack_top → main`) in
@@ -2267,3 +2389,7 @@ The project evolved through these milestones (earliest first):
     `callstacklogger::instrumented` is inert under `DISABLE_INSTRUMENTATION`; Clang's
     `-gdwarf-4` request gone; `THIRD_PARTY.md`, `CHANGELOG.md`, the `bench/` benchmark and
     the fixtures for separate, compressed, deleted and truncated debug information
+14. Fixes found by tracing yaml-cpp at RelWithDebInfo (December 2026). The inline chain
+    at an enter hook's call is searched for the entering function at two addresses, under
+    the name the debug information has for it, instead of being trusted to start there:
+    GCC attributes the call to the host in some layouts, which reclaimed live records.

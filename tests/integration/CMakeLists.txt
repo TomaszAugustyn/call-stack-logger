@@ -325,6 +325,31 @@ target_compile_options(cslg_traced_test_program_log_exceptions_inlined PRIVATE -
 # Scenario D's C function (a C name has no DWARF linkage name on either compiler).
 target_sources(cslg_traced_test_program_log_exceptions_inlined PRIVATE inlined_c_part.c)
 
+# Inlined-constructor driver: shapes in which the chain of inlined functions at
+# an enter hook's call does not start at the function that is being entered (a
+# constructor that sets members and then constructs one, a delegating
+# constructor, an overload that forwards to another) while nothing jumps or
+# throws, plus the shape the chains are read for. At -O2 for the same reason as
+# the driver above. Built twice: against the default library, because the
+# reconciliation runs in every build and a wrong record popped there shifts the
+# tree for the rest of the thread, and against the LOG_EXCEPTIONS + LOG_ELAPSED
+# variant, where a record reclaimed by mistake also shows as a mark on its line
+# (see InlinedConstructorTest).
+add_executable(cslg_inlined_constructor_traced_program inlined_constructor_traced_program.cpp)
+target_compile_features(cslg_inlined_constructor_traced_program PRIVATE cxx_std_17)
+target_compile_options(cslg_inlined_constructor_traced_program PRIVATE -O2)
+target_link_libraries(cslg_inlined_constructor_traced_program PRIVATE callstacklogger_instrumented)
+cslg_apply_sanitizers(cslg_inlined_constructor_traced_program)
+
+add_executable(cslg_inlined_constructor_traced_program_log_exceptions_elapsed
+    inlined_constructor_traced_program.cpp)
+target_compile_features(cslg_inlined_constructor_traced_program_log_exceptions_elapsed PRIVATE cxx_std_17)
+target_compile_options(cslg_inlined_constructor_traced_program_log_exceptions_elapsed PRIVATE
+    ${INSTRUMENT_FLAGS} -O2)
+target_link_libraries(cslg_inlined_constructor_traced_program_log_exceptions_elapsed PRIVATE
+    callstacklogger_log_exceptions_elapsed)
+cslg_apply_sanitizers(cslg_inlined_constructor_traced_program_log_exceptions_elapsed)
+
 # Combined-flags variant: both output-content macros defined simultaneously.
 # Exercises LOG_ELAPSED's byte-offset math under the line-layout changes
 # introduced by LOG_ADDR (prepends "addr: [0x...]" after the tree), proving the
@@ -541,6 +566,8 @@ target_compile_definitions(cslg_integration_tests PRIVATE
     TRACED_PROGRAM_LOG_EXCEPTIONS_ALL_PATH="$<TARGET_FILE:cslg_traced_test_program_log_exceptions_all>"
     UNCAUGHT_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH="$<TARGET_FILE:cslg_uncaught_traced_program_log_exceptions_elapsed>"
     TRACED_PROGRAM_LOG_EXCEPTIONS_INLINED_PATH="$<TARGET_FILE:cslg_traced_test_program_log_exceptions_inlined>"
+    INLINED_CONSTRUCTOR_PROGRAM_PATH="$<TARGET_FILE:cslg_inlined_constructor_traced_program>"
+    INLINED_CONSTRUCTOR_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH="$<TARGET_FILE:cslg_inlined_constructor_traced_program_log_exceptions_elapsed>"
     DEBUG_OBJECTS_PROGRAM_PATH="$<TARGET_FILE:cslg_debug_objects_traced_program>"
     SEPARATE_DEBUG_LIB_PATH="$<TARGET_FILE:cslg_separate_debug_lib>"
     ZLIB_DEBUG_LIB_PATH="$<TARGET_FILE:cslg_zlib_debug_lib>"
