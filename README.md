@@ -695,6 +695,16 @@ sets a few members and then constructs one — the chain at the call starts at
 the host. A record is reclaimed only on what the chains that name the entering
 function agree on, and when none names it, nothing is reclaimed there.
 
+A record is found by its function's name, so a frame that writes no line keeps
+one too. Under Clang the functions of the standard library that are inlined
+into your code run the hooks without being logged, and each is the host of
+whatever is inlined into it. With no name on its record, the search for the
+host `std::queue::empty()` would go past it and stop at the function of yours
+that called it, if that is called `empty()` as well. The names on the records
+are the debug information's, like those of the chains, not the ones a line
+prints: for a function with internal linkage GCC prints the symbol table's
+name, which spells a template differently.
+
 ### Marking the frames that did not return ###
 
 With `LOG_EXCEPTIONS`, a reclaimed frame does not just disappear from the

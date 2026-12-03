@@ -241,10 +241,16 @@ NO_INSTRUMENT inline std::size_t exiting_record_index(const Record* records, std
 // InlineEnterEvidence below). Records of the same level that sit ABOVE the
 // record of the catcher, or of the host, are dead.
 //
-// Names come from DWARF (a linkage name where the function has one, a bare
-// DW_AT_name otherwise) and, for a record, from the resolver (the demangled
-// name its line prints). Records carry their BASE NAME only: the last
-// component, without namespaces, class scope or parameter list.
+// Every name compared here is the one the DEBUG INFORMATION gives the function
+// (a linkage name where it has one, a bare DW_AT_name otherwise; the symbol
+// table's name only where the debug information has none): for a chain entry,
+// for the function a call site lies in, and for the callee of a record, whose
+// name is read at its entry address. The name a trace line PRINTS can differ.
+// For a GCC function with internal linkage it comes from the symbol table,
+// which spells a template instantiated with a lambda as
+// "run<host(int)::{lambda()#1}>" where DWARF has "run<host(int)::<lambda()> >".
+// Records carry their BASE NAME only: the last component, without namespaces,
+// class scope, return type or parameter list.
 
 // Index of the bracket closing the one at `open` (nesting counted), or npos.
 NO_INSTRUMENT
@@ -263,11 +269,13 @@ inline std::size_t matching_bracket(std::string_view name, std::size_t open, cha
 // The base name of a demangled function name: "ns::A::foo(int) const" -> "foo",
 // "std::vector<int, std::allocator<int> >::at(unsigned long)" -> "at",
 // "host(int)::{lambda(int)#1}::operator()(int) const" -> "operator()",
-// "middle" -> "middle". The parameter list is cut at the first '(' outside
-// template brackets that neither belongs to "operator()" nor opens a scope
-// component — "(anonymous namespace)::", or the parameter list of the function
-// enclosing a local entity, "host(int)::" — and a brace block ("{lambda(int)#1}",
-// "{unnamed type#1}") is a scope component as a whole.
+// "middle" -> "middle", "void run<int>(int)" -> "run<int>". The parameter list
+// is cut at the first '(' outside template brackets that neither belongs to
+// "operator()" nor opens a scope component — "(anonymous namespace)::", or the
+// parameter list of the function enclosing a local entity, "host(int)::" — and
+// a brace block ("{lambda(int)#1}", "{unnamed type#1}") is a scope component
+// as a whole. The demangled name of a function template starts with its return
+// type; what is left of it in front of the last component is dropped.
 NO_INSTRUMENT
 inline std::string_view function_base_name(std::string_view name) {
     int depth = 0;
@@ -283,7 +291,8 @@ inline std::string_view function_base_name(std::string_view name) {
             continue;
         }
         constexpr std::string_view OPERATOR_KEYWORD = "operator";
-        if (name.compare(i, OPERATOR_KEYWORD.size(), OPERATOR_KEYWORD) == 0
+        if (c == OPERATOR_KEYWORD.front()
+            && name.compare(i, OPERATOR_KEYWORD.size(), OPERATOR_KEYWORD) == 0
             && (i == 0 || name[i - 1] == ':' || name[i - 1] == ' ')) {
             // An operator's own symbol ("operator<", "operator()", "operator new[]",
             // "operator int") runs up to the '(' of the parameter list; its '<' and
@@ -334,7 +343,38 @@ inline std::string_view function_base_name(std::string_view name) {
             last_scope = i + 2;
         }
     }
-    return name.substr(last_scope);
+    name = name.substr(last_scope);
+    // A return type ends at the last space outside brackets ("void run<int>",
+    // "unsigned long get<int>"). An operator's name has spaces of its own
+    // ("operator new", "operator< <int>") and starts at the keyword.
+    depth = 0;
+    std::size_t start = 0;
+    for (std::size_t i = 0; i < name.size(); ++i) {
+        const char c = name[i];
+        if (c == '{') {
+            const std::size_t close = matching_bracket(name, i, '{', '}');
+            if (close == std::string_view::npos) {
+                break;
+            }
+            i = close;
+            continue;
+        }
+        constexpr std::string_view OPERATOR_KEYWORD = "operator";
+        if (depth == 0 && c == OPERATOR_KEYWORD.front()
+            && name.compare(i, OPERATOR_KEYWORD.size(), OPERATOR_KEYWORD) == 0
+            && (i == 0 || name[i - 1] == ' ')) {
+            start = i;
+            break;
+        }
+        if (c == '<' || c == '(' || c == '[') {
+            ++depth;
+        } else if (c == '>' || c == ')' || c == ']') {
+            --depth;
+        } else if (c == ' ' && depth == 0) {
+            start = i + 1;
+        }
+    }
+    return name.substr(start);
 }
 
 // Number of records at the top of the stack that share `level` and sit ABOVE

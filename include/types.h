@@ -63,7 +63,9 @@ struct ResolvedFrameView {
     std::optional<void*> callee_address;
     const std::string* callee_function_name = nullptr;
     // Base name of the callee (see function_base_name in frameReconcile.h),
-    // cached with the name; used by the frame reconciliation in trace.cpp.
+    // cached with the name; used by the frame reconciliation in trace.cpp. Also
+    // set when the callee is filtered and the resolver answers "not loggable":
+    // the frame's record keeps the name.
     const std::string* callee_base_name = nullptr;
     const std::string* caller_filename = nullptr;
     std::optional<unsigned int> caller_line_number;

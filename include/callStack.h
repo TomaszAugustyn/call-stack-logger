@@ -260,18 +260,28 @@ private:
     static const ChainFunction& function_at_entry(const Lookup& lookup);
 
     /// Names the callee from `address_info`, the dladdr() result for
-    /// callee_address (`valid` false when dladdr() failed). Must be called
-    /// with s_resolver_mutex held; the dladdr() call itself is made by
-    /// resolve_no_unwind() OUTSIDE the mutex — see the lock-order note there.
+    /// callee_address (`valid` false when dladdr() failed). `base` receives
+    /// the callee's base name for the frame reconciliation where that is not
+    /// simply the base of the returned name: the base of the name the debug
+    /// information has when it differs from the printed one, and the base of a
+    /// filtered callee, for which the function returns nullopt. Left empty
+    /// otherwise. Must be called with s_resolver_mutex held; the dladdr() call
+    /// itself is made by resolve_no_unwind() OUTSIDE the mutex — see the
+    /// lock-order note there.
     NO_INSTRUMENT
     static std::optional<std::string> resolve_function_name(void* callee_address,
                                                             const AddressInfo& address_info,
-                                                            NameOf name_of);
+                                                            NameOf name_of, std::string& base);
 
     /// One memoized callee name: the demangled name (nullopt = filtered / not
-    /// loggable) and its base name (function_base_name in frameReconcile.h,
-    /// used by the frame reconciliation), computed once here so the enter hook
-    /// never parses a name on the hot path.
+    /// loggable) and the base name its frame records carry (function_base_name
+    /// in frameReconcile.h, used by the frame reconciliation), computed once
+    /// here so the enter hook never parses a name on the hot path. The base is
+    /// that of the name the DEBUG INFORMATION gives the function, which is
+    /// what inline chains and call sites are named by, and it exists for a
+    /// callee Clang's std-library filter drops too: such a frame writes no
+    /// line but has a record, and an inlined std function is the inline host
+    /// of everything inlined into it. Empty when nothing names the callee.
     struct CachedName {
         std::optional<std::string> name;
         std::string base;
@@ -412,9 +422,10 @@ private:
         return *instance;
     }
 
-    /// Wraps a freshly resolved callee name for the name cache.
+    /// Wraps a freshly resolved callee name for the name cache: `base` when
+    /// resolve_function_name() gave one, else the base of `name`.
     NO_INSTRUMENT
-    static CachedName cache_name(std::optional<std::string> name);
+    static CachedName cache_name(std::optional<std::string> name, std::string base);
 
     /// The names of PHYSICAL frames for get_call_stack(), keyed by the frame's
     /// return address minus one and named by the outermost function there

@@ -124,6 +124,12 @@
 #ifndef INLINED_CONSTRUCTOR_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH
     #error "INLINED_CONSTRUCTOR_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH must be defined by CMake"
 #endif
+#ifndef INLINED_STD_HOST_PROGRAM_PATH
+    #error "INLINED_STD_HOST_PROGRAM_PATH must be defined by CMake"
+#endif
+#ifndef INLINED_STD_HOST_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH
+    #error "INLINED_STD_HOST_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH must be defined by CMake"
+#endif
 
 namespace {
 
@@ -3347,6 +3353,87 @@ TEST_F(InlinedConstructorMarksTest, DurationsOfTheNestedConstructorsAreOrdered) 
         EXPECT_GE(middle, inner) << group[i] << "\n" << changes[i];
         EXPECT_GE(outer, middle) << started[i] << "\n" << group[i];
     }
+}
+
+// ============================================================================
+// Functions of the standard library as inline hosts
+// (inlined_std_host_traced_program.cpp, compiled at -O2).
+//
+// Under Clang an inlined std function runs the hooks and has a record on the
+// frame stack, but the name filter drops its line. The reconciliation finds an
+// inline host's record by its name, so such a record needs one too. Without it
+// the search skipped the std function and took the next record of that name
+// further down: a user function called like the std function it wraps
+// ("empty" calling "empty"). The std function's live record was reclaimed, its
+// exit hook popped the user function's record, and from there on every exit
+// popped the record of the frame below. Under GCC the standard library has no
+// hooks and the driver is plain.
+// ============================================================================
+
+namespace {
+
+class InlinedStdHostRunner : public LogExceptionsRunner {
+protected:
+    // The tree of the two scenarios, the same in every build of the driver.
+    void expect_every_call_at_its_depth() const {
+        // A: a user function "empty" around std::queue::empty() and
+        // std::deque::empty(), then a call, then a call from main.
+        EXPECT_EQ(depth_of(trace_lines, "std_host_user_a("), 1) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "StdHostQueue::empty() const"), 2) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "std_host_after_a()"), 2)
+                << "the call after empty() left std_host_user_a:\n" << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "std_host_marker_a()"), 1) << trace_content;
+        // B: an inlined frame left by an exception, then a constructor called
+        // inside std::make_unique, which is not logged under Clang.
+        EXPECT_EQ(depth_of(trace_lines, "std_host_handle("), 1) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "std_host_field("), 2) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "std_host_number("), 3) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "StdHostOrder::StdHostOrder(int)"), 2)
+                << "the constructor was drawn under the frame the exception left:\n" << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "std_host_audit(int)"), 3) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "std_host_marker_b()"), 1) << "at the end:\n" << trace_content;
+    }
+};
+
+class InlinedStdHostTest : public InlinedStdHostRunner {
+protected:
+    void SetUp() override { run_driver(INLINED_STD_HOST_PROGRAM_PATH); }
+};
+
+class InlinedStdHostMarksTest : public InlinedStdHostRunner {
+protected:
+    void SetUp() override { run_driver(INLINED_STD_HOST_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH); }
+};
+
+} // namespace
+
+TEST_F(InlinedStdHostTest, EveryCallSitsAtItsDepthInTheDefaultBuild) {
+    expect_every_call_at_its_depth();
+}
+
+TEST_F(InlinedStdHostMarksTest, EveryCallSitsAtItsDepth) {
+    expect_every_call_at_its_depth();
+}
+
+// Only the two frames the exception left are marked, and no line kept its
+// placeholder: every exit hook patched the line of its own frame.
+TEST_F(InlinedStdHostMarksTest, OnlyTheFramesTheExceptionLeftAreMarked) {
+    int entries = 0;
+    int unwound = 0;
+    for (const auto& line : trace_lines) {
+        if (line.find("(called from:") == std::string::npos) continue;
+        ++entries;
+        const bool left = line.find("std_host_field(") != std::string::npos
+                       || line.find("std_host_number(") != std::string::npos;
+        unwound += left ? 1 : 0;
+        if (count_indentation_depth(line) > 0) {
+            EXPECT_EQ(tree_glyph_of(line), left ? '!' : '|') << line;
+        }
+        EXPECT_EQ(line.find("pending"), std::string::npos)
+                << "an exit hook did not patch its line:\n" << line;
+    }
+    EXPECT_EQ(unwound, 2) << trace_content;
+    EXPECT_GT(entries, 10) << trace_content;
 }
 
 // ============================================================================
