@@ -3995,10 +3995,16 @@ which is what lets one file serve both as a package module and as a plain script
   random traces), the server's tool
   list and texts in-process and over a real stdio subprocess (skipped without `mcp`), the
   plain scripts and the `runtime-eyes` command as subprocesses, and 100,000-line synthetic
-  traces under 2 s; the short names against real demangler output, the call counts against
+  traces within `support.SPEED_LIMIT_SECONDS`, 8 s of the test process's CPU time; the
+  short names against real demangler output, the call counts against
   a count made from the samples' lines, and the focus order by walking the budget down in
   small steps (the stages must come in order, a path never stays without its match, shown
-  and hidden matches add up). Thread ids and timestamps are read from the sample files, so
+  and hidden matches add up). The speed bound is loose on purpose. The calls take 0.4 to
+  1.1 s on the reference host and up to 1.6 s on Python 3.10, the CI job's version; a busy
+  machine doubles their CPU time, and a slow CI machine must pass. A reader with a quadratic
+  step (a scan of all earlier lines for every line it parses) takes 22 s and more and still
+  fails. The bound was 2 s of wall time at first: a busy machine failed it, and Python 3.10
+  left it little room. Thread ids and timestamps are read from the sample files, so
   `tests/tools/samples/make_traces.sh` can regenerate the traces. The samples are compiled
   with `-ffile-prefix-map=<checkout>=/call-stack-logger`, so their call sites read the same
   on every machine. The `billing` sample (signatures full of standard-library types, an

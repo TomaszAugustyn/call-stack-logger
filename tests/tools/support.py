@@ -111,6 +111,16 @@ README_DEMO = """\
 """
 
 
+# The speed tests bound one call of a reader on a long trace, in seconds of this
+# process's CPU time (time.process_time), so that other work on the machine does
+# not fail them. On the reference host the calls take 0.4 to 1.1 seconds, and up
+# to 1.6 on Python 3.10. The bound is far above that on purpose, so that a slow
+# or busy CI machine passes. It still catches the mistake these tests are there
+# for, a step that walks all earlier lines once per line: in its cheapest form,
+# a scan in C, such a step took 22 seconds on a trace of 100,000 lines.
+SPEED_LIMIT_SECONDS = 8.0
+
+
 def synthetic_loop(lines_wanted, with_field=True):
     """A hot-loop trace of about `lines_wanted` lines, for the speed tests."""
     out = [header("01-01-2026 12:00:00.000", 4242)]

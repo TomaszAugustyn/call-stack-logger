@@ -417,9 +417,9 @@ class PerfettoContentTest(Converted):
 
     def test_speed_on_a_long_trace(self):
         path = support.write(self.dir, "big.trace", support.synthetic_loop(100000))
-        started = time.monotonic()
+        started = time.process_time()
         summary = to_perfetto(path, os.path.join(self.dir, "big.json"))
-        self.assertLess(time.monotonic() - started, 2.0)
+        self.assertLess(time.process_time() - started, support.SPEED_LIMIT_SECONDS)
         self.assertIn("calls", summary)
 
     def test_longjmp_marks(self):

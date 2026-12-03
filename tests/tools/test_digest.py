@@ -223,9 +223,9 @@ class DigestRulesTest(unittest.TestCase):
 
     def test_speed_on_a_long_trace(self):
         path = support.write(self.dir, "big.trace", support.synthetic_loop(100000))
-        started = time.monotonic()
+        started = time.process_time()
         text = digest(path)
-        self.assertLess(time.monotonic() - started, 2.0)
+        self.assertLess(time.process_time() - started, support.SPEED_LIMIT_SECONDS)
         self.assertLessEqual(len(text), 8000)
 
 
@@ -378,9 +378,9 @@ class DigestFocusBudgetTest(unittest.TestCase):
     def test_speed_with_focus(self):
         # the usual shape: a hot loop, the matches folded into a few lines
         path = support.write(self.dir, "big.trace", support.synthetic_loop(100000))
-        started = time.monotonic()
+        started = time.process_time()
         text = digest(path, focus="tiny_work")
-        self.assertLess(time.monotonic() - started, 2.0)
+        self.assertLess(time.process_time() - started, support.SPEED_LIMIT_SECONDS)
         self.assertLessEqual(len(text), 8000)
         # the hard shape: thousands of matches that do not fold, nearly all of them to be dropped
         lines = [support.header("01-01-2026 12:00:00.000", 1), tree_line(0, "main", "start.c:1")]
@@ -390,9 +390,9 @@ class DigestFocusBudgetTest(unittest.TestCase):
             lines.append(tree_line(3, "parse_%d()" % i, "/src/app/req.cpp:200"))
             lines.append(tree_line(4, "token()", "/src/app/req.cpp:300"))
         path = support.write(self.dir, "many.trace", "".join(lines))
-        started = time.monotonic()
+        started = time.process_time()
         text = digest(path, focus="handle")
-        self.assertLess(time.monotonic() - started, 2.0)
+        self.assertLess(time.process_time() - started, support.SPEED_LIMIT_SECONDS)
         self.assertLessEqual(len(text), 8000)
         shown = text.count("|_ handle(int)")
         self.assertGreater(shown, 20)
