@@ -22,9 +22,11 @@
    registers each object itself, which needs one internal function of
    libbacktrace: elf_add(), the per-file registration behind both its own
    executable path and its dl_iterate_phdr callback. elf_add() is static in
-   elf.c, so this file INCLUDES elf.c — libbacktrace's sources are not
-   modified — and is compiled in its place (see third_party/libbacktrace/
-   CMakeLists.txt). The dependency is on elf_add()'s signature, which may
+   elf.c, so this file INCLUDES elf.c and is compiled in its place. What it
+   includes is elf_corrected.c, the copy of elf.c that configure writes into
+   the build tree with one correction to the zlib inflater; the downloaded
+   sources are not modified (see third_party/libbacktrace/CMakeLists.txt for
+   both). The dependency is on elf_add()'s signature, which may
    change in a later libbacktrace; the copy is pinned to one commit, so
    nothing changes until it is updated deliberately, and if the signature
    changes then, this file fails to compile instead of misbehaving (the
@@ -53,7 +55,7 @@
    which is restored afterwards. */
 #undef backtrace_open
 #define backtrace_open cslg_open_checked
-#include "elf.c"
+#include "elf_corrected.c"
 #undef backtrace_open
 #define backtrace_open cslg_vendored_backtrace_open
 

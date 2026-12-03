@@ -22,16 +22,17 @@
 # used). Nothing in the downloaded tree is modified. To build without
 # network access, point FETCHCONTENT_SOURCE_DIR_CSLG_LIBBACKTRACE at an
 # unpacked copy of that commit; the files are checked against the pinned
-# commit either way (see below). One file is not compiled as it is: dwarf.c
-# gets one correction, made to a copy in the build tree (see "The one
-# correction" below).
+# commit either way (see below). Two files are not compiled as they are:
+# dwarf.c and elf.c are corrected in copies made in the build tree (see "The
+# corrections" below).
 #
 # Only the files the resolver needs are compiled: the ELF/DWARF reader, the
 # mmap-based allocator and file views (not alloc.c / read.c), the sorting and
 # atomics helpers and the state. The unwinder-based entry points (backtrace.c,
 # simple.c, print.c) are not used and not compiled. elf.c is not listed
-# either: src/backtraceExtension.c includes it, so that the extension can call
-# elf_add(), libbacktrace's internal per-file registration (see that file).
+# either: src/backtraceExtension.c includes it (its corrected copy), so that
+# the extension can call elf_add(), libbacktrace's internal per-file
+# registration (see that file).
 
 include(FetchContent)
 
@@ -90,53 +91,162 @@ endif()
 set(CSLG_LIBBACKTRACE_SOURCE_DIR "${cslg_libbacktrace_SOURCE_DIR}"
     CACHE INTERNAL "libbacktrace sources in use")
 
-# The one correction. A DWARF 5 line table names each file by a path and the
-# index of a directory, and a path that is already complete stands for itself.
-# read_lnct() in dwarf.c joins the two without looking. Clang lists a unit's
-# main source file with its complete path under directory 0, the compilation
-# directory, whenever the two share no directory but the root (sources under
-# /home built in a directory under /tmp, say), and every call site in such a
-# .cpp file then came out as "<build directory>//<complete source path>". The
-# reader for DWARF 2 to 4 in the same file makes the check (IS_ABSOLUTE_PATH),
-# and so does the corrected copy written here. The copy lies next to the other
-# downloaded material in the build tree, under _deps/, and replaces dwarf.c in
-# the list of sources below; its #include lines find their headers through the
-# include directories of the target. The lines to replace must occur exactly
-# once: the check above pins the text, so a mismatch means the pinned commit
-# was changed without this correction being looked at again (and, once
-# libbacktrace makes the check itself, that it can go).
+# The corrections. Each is made to a copy of one file that configure writes
+# next to the other downloaded material in the build tree, under _deps/; the
+# downloaded files stay as they are. The text to replace must occur exactly
+# once: the check above pins the files, so a mismatch means the pinned commit
+# was changed without the correction being looked at again (and, once
+# libbacktrace has the correction itself, that it can go). A copy starts with a
+# note that says what it is, and it is written only when its content differs,
+# so that configuring again does not recompile it.
+#
+#   cslg_write_corrected_copy(<file of the pinned commit> <copy to write>
+#                             <what the copy changes> <correction>...)
+#
+# A <correction> is the common prefix of three variables: <correction>_WHERE
+# names the function the text is in, <correction>_UPSTREAM is the text to
+# replace and <correction>_CORRECTED its replacement. They are passed by name
+# because the texts are C code, and a ";" inside an argument list would split
+# them.
+function(cslg_write_corrected_copy source copy change)
+    get_filename_component(name "${source}" NAME)
+    file(READ "${source}" text)
+    foreach(correction IN LISTS ARGN)
+        string(FIND "${text}" "${${correction}_UPSTREAM}" first_match)
+        string(FIND "${text}" "${${correction}_UPSTREAM}" last_match REVERSE)
+        if(first_match EQUAL -1 OR NOT first_match EQUAL last_match)
+            message(FATAL_ERROR "${${correction}_WHERE} in ${source} does not read the way the "
+                    "correction in third_party/libbacktrace/CMakeLists.txt expects. The pinned commit "
+                    "changed: check whether libbacktrace has the correction now, and update or remove "
+                    "it here.")
+        endif()
+        string(REPLACE "${${correction}_UPSTREAM}" "${${correction}_CORRECTED}" text "${text}")
+    endforeach()
+    list(LENGTH ARGN count)
+    if(count EQUAL 1)
+        set(changes "one change")
+    elseif(count EQUAL 2)
+        set(changes "two changes")
+    else()
+        set(changes "${count} changes")
+    endif()
+    string(PREPEND text
+           "/* A copy of libbacktrace's ${name} with ${changes}, made by call-stack-logger:\n"
+           "   ${change}\n"
+           "   Written at configure time by third_party/libbacktrace/CMakeLists.txt, which\n"
+           "   explains the change. Edits made here are overwritten.  */\n\n")
+    set(on_disk "")
+    if(EXISTS "${copy}")
+        file(READ "${copy}" on_disk)
+    endif()
+    if(NOT on_disk STREQUAL text)
+        file(WRITE "${copy}" "${text}")
+    endif()
+endfunction()
+
+# dwarf.c: complete paths in a DWARF 5 line table. Such a table names each
+# file by a path and the index of a directory, and a path that is already
+# complete stands for itself. read_lnct() joins the two without looking. Clang
+# lists a unit's main source file with its complete path under directory 0, the
+# compilation directory, whenever the two share no directory but the root
+# (sources under /home built in a directory under /tmp, say), and every call
+# site in such a .cpp file then came out as
+# "<build directory>//<complete source path>". The reader for DWARF 2 to 4 in
+# the same file makes the check (IS_ABSOLUTE_PATH), and so does the corrected
+# copy. It replaces dwarf.c in the list of sources below; its #include lines
+# find their headers through the include directories of the target.
+set(CSLG_DWARF_LNCT_JOIN_WHERE "read_lnct()")
 set(CSLG_DWARF_LNCT_JOIN_UPSTREAM "  if (dir == NULL)\n    *string = path;\n  else\n")
 set(CSLG_DWARF_LNCT_JOIN_CORRECTED
     "  if (dir == NULL || IS_ABSOLUTE_PATH (path))\n    *string = path;\n  else\n")
-file(READ "${cslg_libbacktrace_SOURCE_DIR}/dwarf.c" CSLG_DWARF_C)
-string(FIND "${CSLG_DWARF_C}" "${CSLG_DWARF_LNCT_JOIN_UPSTREAM}" CSLG_DWARF_FIRST_MATCH)
-string(FIND "${CSLG_DWARF_C}" "${CSLG_DWARF_LNCT_JOIN_UPSTREAM}" CSLG_DWARF_LAST_MATCH REVERSE)
-if(CSLG_DWARF_FIRST_MATCH EQUAL -1 OR NOT CSLG_DWARF_FIRST_MATCH EQUAL CSLG_DWARF_LAST_MATCH)
-    message(FATAL_ERROR "read_lnct() in ${cslg_libbacktrace_SOURCE_DIR}/dwarf.c does not join a "
-            "directory and a path the way the correction in third_party/libbacktrace/CMakeLists.txt "
-            "expects. The pinned commit changed: check whether libbacktrace now leaves a complete "
-            "path alone, and update or remove the correction.")
-endif()
-string(REPLACE "${CSLG_DWARF_LNCT_JOIN_UPSTREAM}" "${CSLG_DWARF_LNCT_JOIN_CORRECTED}"
-       CSLG_DWARF_C "${CSLG_DWARF_C}")
-# The copy says what it is, in front of libbacktrace's own notice.
-string(PREPEND CSLG_DWARF_C
-       "/* A copy of libbacktrace's dwarf.c with one change, made by call-stack-logger:\n"
-       "   read_lnct() leaves a file name that is already a complete path as it is.\n"
-       "   Written at configure time by third_party/libbacktrace/CMakeLists.txt, which\n"
-       "   explains the change. Edits made here are overwritten.  */\n\n")
 set(CSLG_LIBBACKTRACE_DWARF_C "${cslg_libbacktrace_BINARY_DIR}/dwarf.c")
-# Written only when the content differs, so that configuring again does not
-# recompile the file.
-set(CSLG_DWARF_C_ON_DISK "")
-if(EXISTS "${CSLG_LIBBACKTRACE_DWARF_C}")
-    file(READ "${CSLG_LIBBACKTRACE_DWARF_C}" CSLG_DWARF_C_ON_DISK)
-endif()
-if(NOT CSLG_DWARF_C_ON_DISK STREQUAL CSLG_DWARF_C)
-    file(WRITE "${CSLG_LIBBACKTRACE_DWARF_C}" "${CSLG_DWARF_C}")
-endif()
-unset(CSLG_DWARF_C)
-unset(CSLG_DWARF_C_ON_DISK)
+cslg_write_corrected_copy(
+    "${cslg_libbacktrace_SOURCE_DIR}/dwarf.c" "${CSLG_LIBBACKTRACE_DWARF_C}"
+    "read_lnct() leaves a file name that is already a complete path as it is."
+    CSLG_DWARF_LNCT_JOIN)
+
+# elf.c: the last bytes of a zlib stream. The inflater for compressed debug
+# sections (-gz=zlib, and the "ZLIB" sections of older toolchains) keeps a bit
+# buffer that elf_fetch_bits() refills with four bytes whenever fewer than 15
+# bits are left, and the function gave up when fewer than four bytes of input
+# remained. A valid stream gets there: the compressed data is followed by a
+# four-byte checksum, and when the stream ends three bytes past a four-byte
+# boundary of its address while the last code or codes are short (at most six
+# bits with the padding of the last byte; the small tables of a small section),
+# the buffer holds 14 bits or fewer with three bytes still unread. The section
+# then stayed empty, and without a .debug_line_str or .debug_str section none
+# of the file's DWARF data can be read: every call site inside the file lost
+# its file and line. Whether a section meets the condition depends on its
+# content, which includes the name of the build directory, so the same sources
+# were read in one directory and not in another. The corrected copy takes the
+# last one to three bytes one at a time and gives up only when that still
+# leaves fewer than 15 bits, which a valid stream never does: the checksum
+# alone is 32 bits. The zstd reader calls the same function for its table
+# descriptions and gets the same correction.
+#
+# The second change belongs to the first. After a stored block the inflater
+# moves its read pointer on to the next four-byte boundary, one byte at a time,
+# without looking at the end of the input. A stream that is cut off right after
+# such a block (a damaged file) made it read up to three bytes past the input.
+# The refill used to stop some of these streams before they got there, and
+# with the first change it lets them through, so the copy also stops that walk
+# at the end of the input. A valid stream is not affected: its checksum
+# follows the block.
+#
+# The copy has a name of its own, elf_corrected.c, because
+# src/backtraceExtension.c finds it by #include: under the name elf.c, the
+# order of the include directories would decide which of the two files is
+# compiled.
+set(CSLG_ELF_REFILL_WHERE "elf_fetch_bits()")
+string(CONCAT CSLG_ELF_REFILL_UPSTREAM
+    "  if (unlikely (pinend - pin < 4))\n"
+    "    {\n"
+    "      elf_uncompress_failed ();\n"
+    "      return 0;\n"
+    "    }\n"
+    "\n"
+    "#if defined(__BYTE_ORDER__)")
+string(CONCAT CSLG_ELF_REFILL_CORRECTED
+    "  if (unlikely (pinend - pin < 4))\n"
+    "    {\n"
+    "      /* Fewer than four bytes are left, so they cannot be read as one\n"
+    "\t 32-bit word. Take them one at a time: a valid stream can still\n"
+    "\t need them (correction made by call-stack-logger).  */\n"
+    "      while (pin < pinend)\n"
+    "\t{\n"
+    "\t  val |= (uint64_t)*pin << bits;\n"
+    "\t  bits += 8;\n"
+    "\t  ++pin;\n"
+    "\t}\n"
+    "      if (unlikely (bits < 15))\n"
+    "\t{\n"
+    "\t  elf_uncompress_failed ();\n"
+    "\t  return 0;\n"
+    "\t}\n"
+    "      *ppin = pin;\n"
+    "      *pval = val;\n"
+    "      *pbits = bits;\n"
+    "      return 1;\n"
+    "    }\n"
+    "\n"
+    "#if defined(__BYTE_ORDER__)")
+set(CSLG_ELF_ALIGN_WHERE "The alignment after a stored block in elf_zlib_inflate()")
+string(CONCAT CSLG_ELF_ALIGN_UPSTREAM
+    "\t      /* Align PIN.  */\n"
+    "\t      while ((((uintptr_t) pin) & 3) != 0)\n")
+string(CONCAT CSLG_ELF_ALIGN_CORRECTED
+    "\t      /* Align PIN, without reading past the end of the input\n"
+    "\t\t (correction made by call-stack-logger).  */\n"
+    "\t      while ((((uintptr_t) pin) & 3) != 0 && pin < pinend)\n")
+set(CSLG_LIBBACKTRACE_CORRECTED_DIR "${cslg_libbacktrace_BINARY_DIR}/corrected")
+file(MAKE_DIRECTORY "${CSLG_LIBBACKTRACE_CORRECTED_DIR}")
+string(CONCAT CSLG_ELF_CHANGES
+    "elf_fetch_bits() reads the last one to three bytes of its input one at a time,\n"
+    "   and elf_zlib_inflate() does not read past its input after a stored block.")
+cslg_write_corrected_copy(
+    "${cslg_libbacktrace_SOURCE_DIR}/elf.c" "${CSLG_LIBBACKTRACE_CORRECTED_DIR}/elf_corrected.c"
+    "${CSLG_ELF_CHANGES}"
+    CSLG_ELF_REFILL CSLG_ELF_ALIGN)
 
 add_library(cslg_libbacktrace STATIC
     ${cslg_libbacktrace_SOURCE_DIR}/atomic.c
@@ -156,6 +266,8 @@ add_library(cslg_libbacktrace STATIC
 target_include_directories(cslg_libbacktrace PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/config
     ${cslg_libbacktrace_SOURCE_DIR})
+# Where src/backtraceExtension.c finds elf_corrected.c, and nothing else.
+target_include_directories(cslg_libbacktrace PRIVATE ${CSLG_LIBBACKTRACE_CORRECTED_DIR})
 
 # Hidden visibility keeps every backtrace_* symbol out of the dynamic symbol
 # table of the user's executable — another libbacktrace in the same process

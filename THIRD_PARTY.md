@@ -32,18 +32,35 @@ Headers included by the library's own translation units from outside the C++
 standard library and glibc: `backtrace.h` of libbacktrace (private; the public
 header `include/callStack.h` includes no third-party header).
 
-libbacktrace's files are compiled as the pinned commit has them, with one
-exception. `dwarf.c` is compiled from a copy that configure writes into the
-build tree with one correction: `read_lnct()`, the reader of DWARF 5 line
-tables, put a file's directory in front of its path even when the path was
-already complete, which turned the call sites of sources compiled by Clang into
-`<build directory>//<complete source path>` whenever the build directory and
-the source shared no directory but the root. The copy leaves a complete path
-alone, as the same file's reader for DWARF 2 to 4 does. The three lines are
-replaced in `third_party/libbacktrace/CMakeLists.txt`, which stops with an
-error if they are not found exactly once. The downloaded files are not touched,
-and the copy starts with a note that says it is a changed copy. The BSD license
-permits the modification, and its notice obligation is the one in the table.
+libbacktrace's files are compiled as the pinned commit has them, with two
+exceptions. Each is compiled from a corrected copy that configure writes into
+the build tree:
+
+- `dwarf.c`: `read_lnct()`, the reader of DWARF 5 line tables, put a file's
+  directory in front of its path even when the path was already complete, which
+  turned the call sites of sources compiled by Clang into
+  `<build directory>//<complete source path>` whenever the build directory and
+  the source shared no directory but the root. The copy leaves a complete path
+  alone, as the same file's reader for DWARF 2 to 4 does.
+- `elf.c`: `elf_fetch_bits()`, which refills the bit buffer of the zlib
+  inflater four bytes at a time, gave up when fewer than four bytes of input
+  were left. A valid stream can still need them: when it ends three bytes past
+  a four-byte boundary of its address and its last codes are short. The debug
+  section then stayed empty, and call sites inside a file built with `-gz=zlib`
+  lost their file and line, depending on the content of the section and so on
+  the name of the build directory. The copy reads the last one to three bytes
+  one at a time. A second change in the same reader goes with it: after a
+  stored block, `elf_zlib_inflate()` walked on to the next four-byte boundary
+  without looking at the end of the input and read up to three bytes past a
+  stream that was cut off there. The copy stops that walk at the end of the
+  input.
+
+The lines are replaced in `third_party/libbacktrace/CMakeLists.txt`, which
+stops with an error if they are not found exactly once. The downloaded files
+are not touched, and each copy starts with a note that says it is a changed
+copy. The BSD license permits the modification, and its notice obligation is
+the one in the table. On 3 December 2026 libbacktrace's own repository had
+neither correction.
 
 ## Licensing history: releases before v1.0 used libbfd
 

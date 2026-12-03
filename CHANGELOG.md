@@ -50,6 +50,22 @@
   source by its complete path in the DWARF 5 line table, and libbacktrace's
   reader put the compilation directory in front of it all the same. `dwarf.c`
   is compiled from a corrected copy; see `THIRD_PARTY.md`.
+- **Call sites inside a file built with `-gz=zlib` no longer lose their file
+  and line depending on the name of the build directory.** libbacktrace's zlib
+  inflater refills its bit buffer four bytes at a time and gave up when fewer
+  than four bytes of input were left. A valid stream can still need them: when
+  it ends three bytes past a four-byte boundary of its address and its last
+  codes are short. The debug section then stayed empty, and without its
+  `.debug_line_str` or `.debug_str` section none of a file's DWARF data can be
+  read. Whether a section meets the condition depends on its content, which
+  includes the path of the build directory: the suite's own zlib test failed in
+  build directories named `build-asan` and `build-tsan` and passed in the
+  others. Of 20,000 random valid streams, the inflater rejected 2,210 at that
+  one position and none at the other three. `elf.c` is compiled from a
+  corrected copy that reads the last bytes one at a time. The copy also keeps
+  the inflater from reading up to three bytes past a stream that is cut off
+  after a stored block, which a damaged file could cause. See
+  `THIRD_PARTY.md`.
 
 ## v1.0
 

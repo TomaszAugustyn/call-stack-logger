@@ -7,7 +7,8 @@
 # Contact Email: t.augustyn@poczta.fm
 
 # Unit tests — compiled WITHOUT instrumentation flags.
-# Tests pure/deterministic functions from the include/ headers.
+# Tests pure/deterministic functions from the include/ headers, and the zlib
+# inflater of the vendored libbacktrace (test_zlib_inflate.cpp).
 # The cslg_ prefix on the target and ctest name keeps it distinct from a
 # parent project's own "cslg_unit_tests" target.
 
@@ -20,11 +21,20 @@ add_executable(cslg_unit_tests
     test_pretty_time.cpp
     test_std_symbol_filter.cpp
     test_trace_file_path.cpp
+    test_zlib_inflate.cpp
 )
+
+# The inflater is C and internal to libbacktrace. The hook file reaches it
+# through the entry point libbacktrace has for its own tests and needs
+# libbacktrace's internal header for that. It is a library of its own so that
+# libbacktrace's include directories stay out of the C++ tests.
+add_library(cslg_zlib_inflate_hook STATIC zlib_inflate_hook.c)
+target_link_libraries(cslg_zlib_inflate_hook PRIVATE cslg_libbacktrace)
+cslg_apply_sanitizers(cslg_zlib_inflate_hook)
 
 target_include_directories(cslg_unit_tests PRIVATE ${PROJECT_SOURCE_DIR}/include)
 target_compile_features(cslg_unit_tests PRIVATE cxx_std_17)
-target_link_libraries(cslg_unit_tests gtest_main)
+target_link_libraries(cslg_unit_tests gtest_main cslg_zlib_inflate_hook)
 cslg_apply_sanitizers(cslg_unit_tests)
 
 add_test(NAME cslg_unit_tests COMMAND cslg_unit_tests)
