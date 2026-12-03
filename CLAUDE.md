@@ -145,6 +145,31 @@ Address resolution happens in stages (implemented in `src/callStack.cpp`):
    `DamagedObjectTest.DeletedPluginFileIsReportedNotRead`,
    `DamagedObjectTest.FilePlantedUnderTheDeletedMappingsNameIsNotRead` and
    `DamagedObjectTest.VdsoIsNotLookedUpInTheCurrentDirectory`.
+   **The one correction to libbacktrace** (`third_party/libbacktrace/CMakeLists.txt`).
+   `read_lnct()` in `dwarf.c`, the reader of DWARF 5 line tables, joins a file
+   entry's directory and path without looking whether the path is already
+   complete; the reader for DWARF 2 to 4 in the same file checks
+   `IS_ABSOLUTE_PATH`. Clang lists a unit's main source file by its complete
+   path under directory 0, the compilation directory, whenever the two share no
+   directory but the root (its `CGDebugInfo` strips a common prefix otherwise,
+   which is why a build directory inside the source tree never showed it), so
+   every call site in such a `.cpp` file read
+   `<build directory>//<complete source path>`. Configure reads the pinned
+   `dwarf.c`, replaces the three lines of that test (FATAL_ERROR unless they
+   occur exactly once), puts a note in front that says it is a changed copy,
+   writes the copy to `_deps/cslg_libbacktrace-build/dwarf.c` only when its
+   content differs, and compiles the copy in place of the original. The
+   downloaded tree stays untouched and its SHA-256 check stays as it is; the
+   copy lies under `_deps/`, so the coverage filter drops it like the rest.
+   libbacktrace's own repository had the same code on 2 December 2026.
+   NOT corrected: neither reader makes a RELATIVE directory entry absolute, so a
+   source compiled by a relative path keeps a relative call site with GCC and a
+   header found through a relative include directory with both (CMake passes
+   complete paths). Pinned by `RemappedSourcePathTest` (the traced program
+   compiled with `-fdebug-prefix-map`, so that its source shares only the root
+   with any build directory). `IntegrationTest.CallSitesNameTheSourceFileItself`
+   checks the same on the default program, where the defect shows only in a
+   layout whose source and build directories share nothing but the root.
    **The load-bias rule:** the base handed to `elf_add()` is `link_map::l_addr`,
    never `dli_fbase`. The two coincide for PIEs and shared objects and differ
    for a non-PIE executable (bias 0, map start 0x400000), where every lookup
@@ -1702,7 +1727,8 @@ Test pure/deterministic functions from the include headers:
   constructors and the other shapes of the evidence rule) and
   `cslg_inlined_constructor_traced_program_log_exceptions_elapsed` (the same
   driver against the `callstacklogger_log_exceptions_elapsed` variant library),
-  `cslg_global_dtor_traced_program` (instrumented; a global
+  `cslg_traced_test_program_remapped` (the traced program compiled with
+  `-fdebug-prefix-map`), `cslg_global_dtor_traced_program` (instrumented; a global
   object's destructor calls traced code during exit() — both its ctor window,
   pre-trace_begin, and its dtor window, post-trace_shutdown, must be silent no-ops),
   `cslg_dlopen_plugin` (instrumented shared library, not linked) with
@@ -1997,6 +2023,18 @@ Test pure/deterministic functions from the include headers:
   `-fPIE -pie` and with `-fno-pie -no-pie`; both traces must equal the default build's
   line for line (timestamp, duration and address columns aside). Pins the load-bias
   rule (`l_addr`, not `dli_fbase`).
+- `RemappedSourcePathTest.CompletePathInTheLineTableIsTakenAsItIs` —
+  `cslg_traced_test_program_remapped` is the traced program with
+  `-fdebug-prefix-map=<its source directory>=/cslg-remapped-source`, so its source
+  shares only the root with any build directory and Clang lists it in the line table
+  by its complete path. Every call site inside it must read
+  `/cslg-remapped-source/traced_program.cpp`; with the uncorrected reader Clang's read
+  `<build directory>//cslg-remapped-source/traced_program.cpp`. Without the fixture the
+  case shows only when the suite's source and build directories share no directory but
+  the root (a build directory beside the source tree is not enough; CI builds inside
+  it), which `IntegrationTest.CallSitesNameTheSourceFileItself` then catches: every call
+  site inside `traced_program.cpp` must resolve (`realpath`) to that file and contain
+  no `//`.
 - `StrippedExecutableTest` (3 tests) — the traced program after `strip --strip-all`
   with a `.gnu_debuglink` debug file next to it, produced by `cslg_keep_debug_info()`
   before the strip (trace equal to the default build's, no warning); stripped the way
@@ -2393,3 +2431,6 @@ The project evolved through these milestones (earliest first):
     at an enter hook's call is searched for the entering function at two addresses, under
     the name the debug information has for it, instead of being trusted to start there:
     GCC attributes the call to the host in some layouts, which reclaimed live records.
+    `dwarf.c` is compiled from a copy that leaves a complete path in a DWARF 5 line table
+    alone: Clang call sites read `<build directory>//<path>` when source and build
+    directories shared only the root.

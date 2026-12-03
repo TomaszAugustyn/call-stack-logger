@@ -21,6 +21,13 @@
   reclaimed only on what they agree on. Found with yaml-cpp at
   `RelWithDebInfo`: in a trace of 38,404 calls, 168 were drawn under the wrong
   parent.
+- **Call sites of sources compiled by Clang no longer read
+  `<build directory>//<complete source path>`.** That happened whenever the
+  build directory and the source file shared no directory but the root (sources
+  under `/home` built in a directory under `/tmp`, say): Clang then lists the
+  source by its complete path in the DWARF 5 line table, and libbacktrace's
+  reader put the compilation directory in front of it all the same. `dwarf.c`
+  is compiled from a corrected copy; see `THIRD_PARTY.md`.
 
 ## v1.0
 
