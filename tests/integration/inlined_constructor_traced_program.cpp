@@ -22,12 +22,14 @@
  * every call must sit at its depth. Scenario D is the shape the chains are
  * read for. Scenarios E and F are functions that a trace line prints under
  * another name than the debug information has for them, which the search of
- * the chains has to cope with.
+ * the chains has to cope with. Scenarios G to J are two functions of one name
+ * that the debug information cannot tell apart by their names: in G the one
+ * that looks dead is running, in H, I and J it is dead.
  *
- * The functions under test are inlined by the optimizer's own choice in A and
- * B (as in real code) and by always_inline in C, D and F. The empty asm
- * statement after a call keeps that call from becoming a tail call, as in
- * the other drivers.
+ * The functions under test are inlined by the optimizer's own choice in A, B
+ * and G (as in real code) and by always_inline in C, D, F, H, I and J. The
+ * empty asm statement after a call keeps that call from becoming a tail call,
+ * as in the other drivers.
  */
 
 #include <csetjmp>
@@ -239,6 +241,191 @@ NOINLINE void con_marker_f() {
     std::puts("con_marker_f");
 }
 
+// --- G. two types of one name with internal linkage, one a member of the other ---
+// The member's constructor has nothing to do, so its exit hook follows its
+// enter hook at once. GCC schedules the member stores of the outer constructor
+// in front of that enter hook's call, and both chains read there, at the call
+// and after it, then start at the OUTER constructor. GCC's DWARF has the bare
+// name "ConPart" for both constructors, so the outer one was taken for the one
+// that is entering, ConPartState::started for its host, and the record of the
+// outer constructor went although that constructor was running.
+
+namespace {
+
+namespace con_inner {
+struct ConPart {
+    ConPart() {}
+};
+} // namespace con_inner
+
+struct ConPart {
+    explicit ConPart(int type_)
+        : type(type_), flow{}, indent(0), count(0), long_key(false), part{} {}
+    int type;
+    int flow;
+    std::size_t indent;
+    std::size_t count;
+    bool long_key;
+    con_inner::ConPart part;
+};
+
+struct ConPartState {
+    void started(int type);
+    void after();
+    std::vector<std::unique_ptr<ConPart>> parts;
+};
+
+NOINLINE void ConPartState::after() {
+    std::puts("ConPartState::after");
+}
+
+NOINLINE void ConPartState::started(int type) {
+    std::unique_ptr<ConPart> part(new ConPart(type));
+    parts.push_back(std::move(part));
+    after();
+}
+
+} // namespace
+
+NOINLINE void con_marker_g() {
+    std::puts("con_marker_g");
+}
+
+// --- H. a function of the same name that did jump out ---
+// The two con_pace functions have internal linkage and one base name. The
+// first is left by longjmp, then the second is entered in the same physical
+// frame. The chains name con_pace_host as its host, and the record above the
+// host's is dead. It has the entering function's name and belongs to another
+// function, like the running constructor of G. What tells the two apart is
+// where each inlined copy was called from: the chain entry taken for the
+// second function is a copy called on another line than the first, so the
+// first is not what that entry stood for, and its record goes.
+
+NOINLINE void con_pace_child() {
+    std::puts("con_pace_child");
+}
+
+namespace {
+
+namespace con_first {
+ALWAYS_INLINE void con_pace(int value) {
+    if (value >= 0) {
+        longjmp(con_jump_buffer, 1);
+    }
+}
+} // namespace con_first
+
+namespace con_second {
+ALWAYS_INLINE void con_pace() { con_pace_child(); __asm__ volatile(""); }
+} // namespace con_second
+
+} // namespace
+
+NOINLINE void con_pace_after() {
+    std::puts("con_pace_after");
+}
+
+NOINLINE void con_pace_host(int value) {
+    if (setjmp(con_jump_buffer) == 0) {
+        con_first::con_pace(value);
+    }
+    con_second::con_pace();
+    con_pace_after();
+}
+
+NOINLINE void con_marker_h() {
+    std::puts("con_marker_h");
+}
+
+// --- I. a retry loop through two functions of one name ---
+// The outer con_trial calls the inner one, which leaves by longjmp, and the
+// host calls the outer one again from the same place. When it is entered the
+// second time, the two dead records above the host's are its own earlier frame
+// and a frame of its namesake. A function cannot be entered twice in one
+// physical frame without having returned, unless it is inlined into itself,
+// so its earlier frame is dead and the namesake above it with it: the three
+// tries are siblings. Without that exception to the rule of scenario G each
+// try was drawn under the one before.
+
+namespace {
+
+namespace con_deep {
+ALWAYS_INLINE void con_trial(int value) {
+    if (value >= 0) {
+        longjmp(con_retry_buffer, 1);
+    }
+}
+} // namespace con_deep
+
+ALWAYS_INLINE void con_trial(int value) {
+    con_sink = con_sink + value;
+    con_deep::con_trial(value);
+    __asm__ volatile("");
+}
+
+} // namespace
+
+NOINLINE void con_trial_after() {
+    std::puts("con_trial_after");
+}
+
+NOINLINE void con_trial_host(int value) {
+    volatile int attempts = 0;
+    setjmp(con_retry_buffer);
+    if (attempts < 3) {
+        attempts = attempts + 1;
+        con_trial(value);
+    }
+    con_trial_after();
+}
+
+NOINLINE void con_marker_i() {
+    std::puts("con_marker_i");
+}
+
+// --- J. what is left: the two functions are called on one source line ---
+// Scenario H with both calls on one line. The debug information records a
+// file and a line for every inlined copy and no column, so the dead con_lap
+// may be the very copy the second one's chain starts with, as far as anyone
+// can tell, and that is what the running constructor of G looks like. Its
+// record stays: with GCC the second function is drawn under the first. The
+// host's next call reclaims it. Clang's DWARF has a signature for each of the
+// two functions, and the record goes at once.
+
+NOINLINE void con_lap_child() {
+    std::puts("con_lap_child");
+}
+
+namespace {
+
+namespace con_one {
+ALWAYS_INLINE void con_lap(int value) {
+    if (value >= 0) {
+        longjmp(con_jump_buffer, 1);
+    }
+}
+} // namespace con_one
+
+namespace con_two {
+ALWAYS_INLINE void con_lap() { con_lap_child(); __asm__ volatile(""); }
+} // namespace con_two
+
+} // namespace
+
+NOINLINE void con_lap_after() {
+    std::puts("con_lap_after");
+}
+
+NOINLINE void con_lap_host(int value) {
+    // Both calls on one line, on purpose.
+    if (setjmp(con_jump_buffer) == 0) { con_one::con_lap(value); } con_two::con_lap();
+    con_lap_after();
+}
+
+NOINLINE void con_marker_j() {
+    std::puts("con_marker_j");
+}
+
 // clang-format on
 
 int main(int argc, char**) {
@@ -262,5 +449,18 @@ int main(int argc, char**) {
     con_marker_e();
     con_step_host(argc);
     con_marker_f();
+    {
+        ConPartState state;
+        for (int i = 0; i < 2; ++i) {
+            state.started(i);
+        }
+        con_marker_g();
+    }
+    con_pace_host(argc);
+    con_marker_h();
+    con_trial_host(argc);
+    con_marker_i();
+    con_lap_host(argc);
+    con_marker_j();
     return 0;
 }

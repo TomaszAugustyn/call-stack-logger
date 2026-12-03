@@ -15,6 +15,7 @@
 #include "stdSymbolFilter.h"
 #include "tracerScope.h"
 
+#include <algorithm> // for reverse
 #include <backtrace.h>
 #include <cstdio> // for fprintf
 #include <cstdlib> // for strtoull
@@ -23,6 +24,7 @@
 #include <dlfcn.h> // for dladdr1
 #include <execinfo.h> // for backtrace
 #include <fstream>
+#include <functional> // for hash
 #include <link.h> // for link_map
 #include <map>
 #include <memory>
@@ -921,13 +923,48 @@ const std::vector<std::string>* addressResolver::resolve_inline_chain(void* addr
     return &it->second;
 }
 
-std::vector<ChainFunction> addressResolver::read_chain_functions(const ObjectFile& object, void* address) {
+std::vector<ChainFunction> addressResolver::read_chain_functions(const ObjectFile& object, void* address,
+                                                                 std::vector<std::uint64_t>* numbers) {
     std::vector<ChainFunction> chain;
-    for (const DwarfEntry& entry : look_up(object, address).entries) {
+    const std::vector<DwarfEntry> entries = look_up(object, address).entries;
+    if (numbers == nullptr) {
+        for (const DwarfEntry& entry : entries) {
+            if (!entry.function.empty()) {
+                chain.push_back(named_function(entry.function));
+            }
+        }
+        return chain;
+    }
+    numbers->clear();
+    // libbacktrace reports with each entry but the innermost the place where
+    // the entry BEFORE it was called (DW_AT_call_file and DW_AT_call_line of
+    // that inlined copy), which is the same for every address inside the copy.
+    // Walking from the outermost entry inwards, `outward` is a hash of those
+    // places from the current entry's own call site out to the physical
+    // function: what tells this copy from every other one in the frame.
+    std::uint64_t outward = 0;
+    bool known = true;
+    for (std::size_t i = entries.size(); i-- > 0;) {
+        const DwarfEntry& entry = entries[i];
         if (!entry.function.empty()) {
             chain.push_back(named_function(entry.function));
+            const bool is_copy = i + 1 < entries.size();
+            // 0 means "not known", so a hash that happens to be 0 becomes 1.
+            numbers->push_back(!is_copy || !known ? 0 : outward != 0 ? outward : 1);
+        }
+        if (entry.file.empty() || entry.line == 0) {
+            known = false;
+        } else {
+            // The mixing step of boost::hash_combine, widened to 64 bits.
+            const auto mix = [&outward](std::uint64_t value) {
+                outward ^= value + 0x9e3779b97f4a7c15ULL + (outward << 6) + (outward >> 2);
+            };
+            mix(std::hash<std::string>{}(entry.file));
+            mix(entry.line);
         }
     }
+    std::reverse(chain.begin(), chain.end());
+    std::reverse(numbers->begin(), numbers->end());
     return chain;
 }
 
@@ -971,6 +1008,48 @@ const InlineEnterEvidence* addressResolver::resolve_enter_site(void* hook_site, 
             add_inline_reading(evidence, read_chain_functions(*site_object, hook_site), function);
         }
         it = enter_site_cache().emplace(hook_site, std::move(evidence)).first;
+    }
+    return &it->second;
+}
+
+std::unordered_map<void*, InlinedCopies>& addressResolver::inlined_copies_cache() {
+    static auto* instance = new std::unordered_map<void*, InlinedCopies>();
+    return *instance;
+}
+
+const InlinedCopies* addressResolver::resolve_inlined_copies(void* hook_site, void* callee) {
+    // The shape of resolve_enter_site(), and its two chains.
+    {
+        std::lock_guard<std::mutex> lock(s_resolver_mutex);
+        auto it = inlined_copies_cache().find(hook_site);
+        if (it != inlined_copies_cache().end()) {
+            return &it->second;
+        }
+    }
+    void* const inside_call = inside_call_instruction(hook_site);
+    const AddressInfo site_info = query_address(inside_call);
+    const AddressInfo callee_info = query_address(callee);
+    std::lock_guard<std::mutex> lock(s_resolver_mutex);
+    auto it = inlined_copies_cache().find(hook_site);
+    if (it == inlined_copies_cache().end()) {
+        InlinedCopies copies;
+        const ObjectFile* site_object = nullptr;
+        const ObjectFile* callee_object = nullptr;
+        if (site_info.valid && callee_info.valid) {
+            site_object = ensure_object_loaded(site_info.info, site_info.load_bias);
+            callee_object = ensure_object_loaded(callee_info.info, callee_info.load_bias);
+        }
+        if (site_object != nullptr && callee_object != nullptr) {
+            const Lookup at_entry = look_up(*callee_object, callee);
+            const ChainFunction& function = function_at_entry(at_entry);
+            std::vector<std::uint64_t> numbers;
+            for (void* address : { inside_call, hook_site }) {
+                const std::vector<ChainFunction> chain
+                        = read_chain_functions(*site_object, address, &numbers);
+                add_inlined_copies(copies, chain, function, numbers);
+            }
+        }
+        it = inlined_copies_cache().emplace(hook_site, std::move(copies)).first;
     }
     return &it->second;
 }
@@ -1104,6 +1183,11 @@ const InlineEnterEvidence* inline_evidence_at_enter(void* hook_site, void* calle
     // Same guard as the other entry points; the enter hook already holds it.
     TracerScope guard;
     return addressResolver::resolve_enter_site(hook_site, callee);
+}
+
+const InlinedCopies* inlined_copies_at_enter(void* hook_site, void* callee) {
+    TracerScope guard;
+    return addressResolver::resolve_inlined_copies(hook_site, callee);
 }
 
 } // namespace instrumentation

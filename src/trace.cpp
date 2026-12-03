@@ -109,6 +109,12 @@ struct FrameRecord {
     // was not asked (no trace file for the thread) or the enter hook's barrier
     // was left early; an empty string when nothing names the callee.
     const std::string* name_base;
+    // The return address of the enter hook's call for this frame. With the
+    // callee it names the frame's place in the code, which the resolver can
+    // turn into the inlined copy the frame is: that tells a running inline
+    // host from a dead frame of the same name (namesake_may_be_running, asked
+    // only when such a record is about to be reclaimed).
+    const void* hook_site;
 #ifdef LOG_EXCEPTIONS
     // std::uncaught_exceptions() at enter. GCC runs the exit hook of a frame the
     // unwinder passes through while the exception is still in flight, so a
@@ -708,7 +714,10 @@ void reclaim_dead_inlined_records_above_parent(const instrumentation::FrameKey& 
 //   * then every record of the group that lies above the record of the
 //     entering function's inline host is a dead inlined frame. Where the chains
 //     leave more than one candidate for the host, only the records above ALL of
-//     them go (dead_records_above_hosts).
+//     them go (dead_records_above_hosts). And where the function was found in a
+//     chain by its base name alone, none go when one of them belongs to another
+//     function of that name and may be the inlined copy the chain entry really
+//     was: the function's host, which is running (namesake_may_be_running).
 // Runs for every frame, logged or not: under Clang the inlined functions of
 // the standard library run the hooks and push records without writing a line,
 // and a dead record left under one of them would shield itself from every
@@ -730,10 +739,29 @@ void reclaim_dead_inlined_records_on_enter(const instrumentation::FrameKey& key,
            && t_state.frames.back().level == key.level) {
         reclaim_dead_records(1, where);
     }
-    reclaim_dead_records(instrumentation::dead_records_above_hosts(
-                                 t_state.frames.data(), t_state.frames.size(), key.level, evidence->hosts,
-                                 [](const FrameRecord& record) { return record.name_base; }),
-                         where);
+    const auto base_name_of = [](const FrameRecord& record) { return record.name_base; };
+    std::size_t dead = instrumentation::dead_records_above_hosts(
+            t_state.frames.data(), t_state.frames.size(), key.level, evidence->hosts, base_name_of);
+    if (dead > 0 && !evidence->found_by_base.empty()) {
+        // Which inlined copy a frame is costs two more lookups per hook site,
+        // so it is read here, for the records in question, and not at every
+        // enter.
+        const auto copies_at = [](const void* site, const void* callee) {
+            return site == nullptr ? nullptr
+                                   : instrumentation::inlined_copies_at_enter(const_cast<void*>(site),
+                                                                              const_cast<void*>(callee));
+        };
+        const auto may_be_the_entry = [&copies_at, &key, hook_site](const FrameRecord& record) {
+            return instrumentation::may_be_one_inlined_copy(copies_at(hook_site, key.callee),
+                                                            copies_at(record.hook_site, record.callee));
+        };
+        if (instrumentation::namesake_may_be_running(t_state.frames.data(), t_state.frames.size(), dead,
+                                                     evidence->found_by_base, key.callee, base_name_of,
+                                                     may_be_the_entry)) {
+            dead = 0;
+        }
+    }
+    reclaim_dead_records(dead, where);
 }
 
 // Reclaims dead records that share the CATCHER's level: frames inlined into the
@@ -1620,6 +1648,7 @@ void __cyg_profile_func_enter(void *callee, void *caller) {
             // (then the record is an unlogged one whose level nothing will match).
             record.level = key.level;
             record.name_base = frame_base_name;
+            record.hook_site = hook_site;
 #ifdef LOG_EXCEPTIONS
             record.uncaught_at_enter = std::uncaught_exceptions();
 #endif

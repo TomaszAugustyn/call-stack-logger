@@ -3289,13 +3289,23 @@ TEST_F(LogExceptionsInlinedTest, CallsFromInlinedInternalLinkageFunctionsSitUnde
 // then popped the next record instead, and every later line of the thread sat
 // one level too shallow per such call — in every build, since the
 // reconciliation needs no option.
+//
+// The chains are searched for the entering function, and GCC's DWARF knows a
+// function with internal linkage by its bare name only. Where the chain at the
+// call and the chain after it both start at the host and the host has the
+// entering function's name, the host is taken for that function. Its record is
+// kept all the same: a record with that name that belongs to another function
+// and may be the inlined copy the chain entry was (it was called from the same
+// place) is not reclaimed on such evidence, unless an earlier frame of the
+// entering function itself is among the dead records too (scenarios G to J of
+// the driver).
 // ============================================================================
 
 namespace {
 
 class InlinedConstructorRunner : public LogExceptionsRunner {
 protected:
-    // The tree of the six scenarios, the same in every build of the driver.
+    // The tree of the ten scenarios, the same in every build of the driver.
     void expect_every_call_at_its_depth() const {
         // A: three calls of ConState::started from main, each with the inlined
         // constructor, the constructor inlined into that, and a normal call.
@@ -3345,7 +3355,57 @@ protected:
         EXPECT_EQ(depth_of(trace_lines, "con_leaper(int)"), 2) << trace_content;
         EXPECT_EQ(depth_of(trace_lines, "con_step_child()"), 4) << trace_content;
         EXPECT_EQ(depth_of(trace_lines, "con_step_after()"), 2) << trace_content;
-        EXPECT_EQ(depth_of(trace_lines, "con_marker_f()"), 1) << "at the end:\n" << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_marker_f()"), 1) << trace_content;
+        // G: two types of one name with internal linkage. The constructor of
+        // the member sits under the constructor of the type that holds it.
+        EXPECT_EQ(depths_of(trace_lines, "ConPartState::started(int)"), (std::vector<int>{ 1, 1 }))
+                << trace_content;
+        EXPECT_EQ(depths_of(trace_lines, "::ConPart::ConPart(int)"), (std::vector<int>{ 2, 2 }))
+                << trace_content;
+        EXPECT_EQ(depths_of(trace_lines, "con_inner::ConPart::ConPart()"), (std::vector<int>{ 3, 3 }))
+                << "the record of the running outer constructor was reclaimed:\n" << trace_content;
+        EXPECT_EQ(depths_of(trace_lines, "ConPartState::after()"), (std::vector<int>{ 2, 2 }))
+                << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_marker_g()"), 1) << trace_content;
+        // H: the function of the same name that did jump out. Its inlined
+        // copy was called on another line than the copy the second function's
+        // chain starts with, so its record goes and the second function sits
+        // beside the first.
+        EXPECT_EQ(depth_of(trace_lines, "con_pace_host(int)"), 1) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_first::con_pace(int)"), 2) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_second::con_pace()"), 2)
+                << "the record of the function that jumped out was not reclaimed:\n" << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_pace_child()"), 3) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_pace_after()"), 2) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_marker_h()"), 1) << trace_content;
+        // I: a retry loop through two functions of one name. The outer one is
+        // entered again in the frame it was entered in before, so its earlier
+        // frame and the namesake's above it are dead: three siblings.
+        EXPECT_EQ(depth_of(trace_lines, "con_trial_host(int)"), 1) << trace_content;
+        EXPECT_EQ(depths_of(trace_lines, "namespace)::con_trial(int)"), (std::vector<int>{ 2, 2, 2 }))
+                << "a retry was drawn under the try before it:\n" << trace_content;
+        EXPECT_EQ(depths_of(trace_lines, "con_deep::con_trial(int)"), (std::vector<int>{ 3, 3, 3 }))
+                << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_trial_after()"), 2) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_marker_i()"), 1) << trace_content;
+        // J: scenario H with both calls on one source line. GCC's DWARF has one
+        // bare name for the two functions and one line for the two copies, so
+        // the dead one cannot be told from a running host: its record stays
+        // until the host's next call, and the second function is drawn under
+        // the first. That is what the rule of scenario G costs. Clang's DWARF
+        // has a signature for each function.
+        EXPECT_EQ(depth_of(trace_lines, "con_lap_host(int)"), 1) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_one::con_lap(int)"), 2) << trace_content;
+#ifdef CSLG_COMPILER_IS_GNU
+        const int second_lap = 3;
+#else
+        const int second_lap = 2;
+#endif
+        EXPECT_EQ(depth_of(trace_lines, "con_two::con_lap()"), second_lap) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_lap_child()"), second_lap + 1) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_lap_after()"), 2)
+                << "the record of the function that jumped out was still there:\n" << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_marker_j()"), 1) << "at the end:\n" << trace_content;
     }
 };
 
@@ -3369,10 +3429,12 @@ TEST_F(InlinedConstructorMarksTest, EveryCallSitsAtItsDepth) {
     expect_every_call_at_its_depth();
 }
 
-// Only the functions that call longjmp left without their exit hook: con_jumper
-// (D), the three tries of con_leave (E) and con_leaper (F). A mark on any other
-// line means a live record was reclaimed; a placeholder that stayed means an
-// exit hook found another frame's record on top.
+// Only the functions a longjmp left ended without their exit hook: con_jumper
+// (D), the three tries of con_leave (E), con_leaper (F), the first con_pace
+// (H), the three tries of the two con_trial functions (I) and the first
+// con_lap (J). A mark on any other line means a live record was reclaimed; a
+// placeholder that stayed means an exit hook found another frame's record on
+// top.
 TEST_F(InlinedConstructorMarksTest, OnlyTheFramesThatJumpedOutAreMarked) {
     int entries = 0;
     int jumpers = 0;
@@ -3381,7 +3443,10 @@ TEST_F(InlinedConstructorMarksTest, OnlyTheFramesThatJumpedOutAreMarked) {
         ++entries;
         const bool jumper = line.find("con_jumper(int)") != std::string::npos
                          || line.find("con_leave<int>(int)") != std::string::npos
-                         || line.find("con_leaper(int)") != std::string::npos;
+                         || line.find("con_leaper(int)") != std::string::npos
+                         || line.find("con_first::con_pace(int)") != std::string::npos
+                         || line.find("::con_trial(int)") != std::string::npos
+                         || line.find("con_one::con_lap(int)") != std::string::npos;
         jumpers += jumper ? 1 : 0;
         if (count_indentation_depth(line) > 0) {
             EXPECT_EQ(tree_glyph_of(line), jumper ? '~' : '|') << line;
@@ -3390,8 +3455,8 @@ TEST_F(InlinedConstructorMarksTest, OnlyTheFramesThatJumpedOutAreMarked) {
                 << "an exit hook did not patch its line:\n" << line;
         EXPECT_EQ(line.find("unwound") != std::string::npos, jumper) << line;
     }
-    EXPECT_EQ(jumpers, 5) << trace_content;
-    EXPECT_GT(entries, 30) << trace_content;
+    EXPECT_EQ(jumpers, 13) << trace_content;
+    EXPECT_GT(entries, 55) << trace_content;
 }
 
 // Each exit hook patched the line of its own frame: a constructor cannot take

@@ -53,6 +53,7 @@ struct FrontCache; // frontCache.h, included by callStack.cpp only
 // frameReconcile.h, included by callStack.cpp and trace.cpp only
 struct ChainFunction;
 struct InlineEnterEvidence;
+struct InlinedCopies;
 
 struct addressResolver {
 public:
@@ -168,6 +169,15 @@ public:
     /// process lifetime like the other cache entries.
     NO_INSTRUMENT
     static const InlineEnterEvidence* resolve_enter_site(void* hook_site, void* callee);
+
+    /// Which inlined copies the chain entries are that resolve_enter_site()
+    /// takes for `callee` at `hook_site` (InlinedCopies in frameReconcile.h):
+    /// the same two chains, read with the call sites DWARF records for every
+    /// inlined copy. Asked only when a record of the entering function's name
+    /// is about to be reclaimed, so it is not part of resolve_enter_site();
+    /// memoized per hook site like it.
+    NO_INSTRUMENT
+    static const InlinedCopies* resolve_inlined_copies(void* hook_site, void* callee);
 
     /// The dladdr() result for an address plus the containing object's load
     /// bias, both obtained OUTSIDE s_resolver_mutex (dladdr takes glibc's
@@ -328,10 +338,15 @@ private:
     /// The functions containing `address` as DWARF names them, innermost first,
     /// for resolve_enter_site(): the name libbacktrace reports for each level,
     /// demangled, with its base name and whether it was a linkage name. Levels
-    /// DWARF does not name are left out; empty when it names none. Must be
-    /// called with s_resolver_mutex held.
+    /// DWARF does not name are left out; empty when it names none. `numbers`,
+    /// when given, gets one number per function returned that tells which
+    /// inlined copy it is: a hash of the call sites DWARF records for the copy
+    /// and for every copy around it, outward (InlinedCopies::numbers). 0 for
+    /// the outermost function, which is no copy, and where a call site is
+    /// missing. Must be called with s_resolver_mutex held.
     NO_INSTRUMENT
-    static std::vector<ChainFunction> read_chain_functions(const ObjectFile& object, void* address);
+    static std::vector<ChainFunction> read_chain_functions(const ObjectFile& object, void* address,
+                                                           std::vector<std::uint64_t>* numbers = nullptr);
 
     NO_INSTRUMENT
     static std::string get_argv0();
@@ -465,6 +480,12 @@ private:
     NO_INSTRUMENT
     static std::unordered_map<void*, InlineEnterEvidence>& enter_site_cache();
 
+    /// The inlined copies at an enter-hook site (resolve_inlined_copies):
+    /// filled only for sites the namesake rule asks about; leaked and
+    /// protected by s_resolver_mutex like the other caches.
+    NO_INSTRUMENT
+    static std::unordered_map<void*, InlinedCopies>& inlined_copies_cache();
+
     /// The functions named_function() has seen, by the name they were reported
     /// under. Bounded by the number of distinct functions in the inline chains
     /// read at enter-hook sites; leaked and protected by s_resolver_mutex like
@@ -535,5 +556,12 @@ const std::vector<std::string>* inline_chain_at(void* address);
 /// physical frame with the record on top.
 NO_INSTRUMENT
 const InlineEnterEvidence* inline_evidence_at_enter(void* hook_site, void* callee);
+
+/// Which inlined copies the chain entries taken for `callee` at `hook_site`
+/// are (see addressResolver::resolve_inlined_copies), for the frame
+/// reconciliation's question whether a record of the entering function's name
+/// is its running host.
+NO_INSTRUMENT
+const InlinedCopies* inlined_copies_at_enter(void* hook_site, void* callee);
 
 } // namespace instrumentation

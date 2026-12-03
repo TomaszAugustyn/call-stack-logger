@@ -638,8 +638,8 @@ site — useful debugging signal that's hard to get otherwise. See README's
 
 **Per-frame state.** `FrameRecord` (the element type of the per-thread
 `frames` stack) always carries the `logged` flag and the frame's `callee`,
-`caller`, `level` and `name_base` for the reconciliation (40 bytes per record
-in the default build, 72 with every option on; it was one byte before the
+`caller`, `level`, `name_base` and `hook_site` for the reconciliation (48 bytes per record
+in the default build, 80 with every option on; it was one byte before the
 reconciliation ran in every build). With LOG_ELAPSED
 it also carries `std::chrono::steady_clock::time_point enter_time`, and —
 shared with LOG_EXCEPTIONS under `CSLG_LINE_PATCHING` — the line's `off_t
@@ -920,18 +920,91 @@ in `tests/unit/test_frame_reconcile.cpp`):
   against 650 million with the rule it replaces (a first version without the
   memo needed 913 million). Entries are bounded by the distinct functions in
   the chains read.
-  Remaining gap: for GCC functions known by a bare name only (a lambda inlined
-  into a lambda, overloads with internal linkage), when BOTH chains start at
-  the host, the host's own host is the only candidate and the running host's
-  record is reclaimed, as it always was. The evidence is cached per hook site
+  Namesakes (`InlineEnterEvidence::found_by_base`, `InlinedCopies`,
+  `add_inlined_copies`, `may_be_one_inlined_copy`, `namesake_may_be_running`
+  in `frameReconcile.h`; `addressResolver::resolve_inlined_copies` with the
+  leaked `inlined_copies_cache()`, `instrumentation::inlined_copies_at_enter`;
+  `FrameRecord::hook_site`). When BOTH chains start at the host, the
+  entering function is in neither. That is harmless as long as no entry is
+  taken for it, and GCC's bare names make it harmful: a host with the entering
+  function's base name IS taken for it, the host's own host becomes the only
+  candidate, and the running host's record was reclaimed. Both chains start at
+  the host when the first instruction after the hook call is not the entering
+  function's either, which happens when nothing of its own follows: a
+  constructor with nothing to do, whose exit hook comes next (an instruction
+  without a location again). Two types of one name in an anonymous namespace,
+  one a member of the other, reproduce it with GCC 13.3 and 16.2: the outer
+  constructor's line was marked `~_`, lost its duration, and the inner
+  constructor sat beside it. Lambdas in lambdas did not hit it in any probe.
+  What tells the running host from a dead frame of the same name is WHICH
+  inlined copy it is. libbacktrace reports with every chain entry but the
+  innermost the place where the entry before it was called (`DW_AT_call_file`
+  and `DW_AT_call_line` of that inlined copy, the same for every address inside
+  the copy). `read_chain_functions()`, when asked for them, hashes those
+  places, from an entry's own call site outward to the physical function, into
+  one number per entry, and `resolve_inlined_copies(hook_site, callee)` keeps
+  the numbers of the entries the evidence takes for the entering function
+  (`InlinedCopies::numbers`; `incomplete` when an occurrence had none).
+  Every record keeps the return address of its own enter hook's call
+  (`hook_site`), which with its callee is all the resolver needs to answer the
+  same question for the record's frame. The rule: when the function was found
+  in a chain by its base name alone (one side had no signature), and one of
+  the records about to be reclaimed has that base name, ANOTHER callee, and
+  may be one of those copies (the two lists share a number, or one of them is
+  not known in full), nothing is reclaimed. The running host shares the
+  number because the entry taken for the entering function is the host's own
+  copy; a dead namesake was called from another place. The copies are read
+  LAZILY, only when records are about to be reclaimed, the function was found
+  by its name alone and a record has that name: read at every enter (a first
+  cut of this) they cost 1.7 % more instructions on a traced yaml-cpp parse
+  under Clang, and 4.8 % when the places were joined into a text before
+  hashing. A first version without
+  the copies kept every namesake, and a review showed what that cost: three
+  lambdas of one function that each leave by longjmp became a staircase, and
+  under Clang a function with C linkage entered after a C++ function of its
+  name had thrown sat under it. The exception keeps retry loops right: when a
+  record of the entering function itself (the same callee) is among the
+  records, the function was entered before in this physical frame and did not
+  return, so that frame and what was entered inside it are dead, the namesake
+  above it included (a retry calls from the same place, so the copies cannot
+  tell there). The price that is left: two different functions of one name
+  with internal linkage, inlined into one function and called on the SAME
+  source line there (DWARF records no column for an inlined call that
+  libbacktrace reports), the first left without its exit hook and the second
+  entered right after it. The second is drawn under the first until the host
+  makes its next traced call or returns. Clang's DWARF has a signature for
+  every C++ function, so there it takes a function with C linkage among the
+  two. Cost: one pointer per record and one store per push; everything else
+  runs only when a record of the entering function's name is about to be
+  reclaimed. Counted with callgrind on the traced yaml-cpp parse: 572.6 against
+  571.3 million instructions under Clang, 530.8 against 530.7 million under GCC.
+  Still open: (a) a function GCC inlines into ITSELF, entered where both chains
+  start at its outer copy. The chains then show it once, and the outer copy's
+  record has the entering frame's callee, caller and level, which is what a
+  dead retry frame looks like. Not reproduced: in the recursive probe every
+  chain showed the function twice. (b) The retry exception would give up a
+  running host if an earlier frame of the entering function, dead before the
+  host was entered, were still among the records when the function is entered
+  inside the host where both chains start at the host. The dead frame has to
+  survive the host's own enter for that, which takes the same-line coincidence
+  of the price on top. A probe of the review showed it with the first version
+  of the rule and `-gno-statement-frontiers`; with the copies it is drawn
+  right, where the code before the rule marks the running host.
+  (c) The older limit of bare names: a retry loop in which one
+  overload does nothing but call another of the same name is drawn as a
+  staircase, because the chain after the call starts inside the callee and
+  reads as if the function were inlined into itself. The evidence is cached per hook site
   like every other answer of the resolver, so `dlclose` + `dlopen` at the same
   addresses serves stale evidence. Pinned by
   `InlinedConstructorTest` and `InlinedConstructorMarksTest` (driver
   `inlined_constructor_traced_program.cpp` at -O2: the constructor shape, a
   delegating constructor, a forwarding overload with internal linkage, an
   inlined function entered right after an inlined one jumped out — the case the
-  rule exists for —, a retry loop whose leaf is a static function template and
-  a template called with a lambda; the first shape fails on the unfixed code
+  rule exists for —, a retry loop whose leaf is a static function template,
+  a template called with a lambda, and the four namesake shapes: the running
+  host, the dead namesake called from another line, the retry loop through two
+  functions of one name, and the dead namesake called on the same line; the
+  first shape and the running host fail on the unfixed code
   with GCC, not with Clang) and by the unit tests of the evidence functions.
 - **The names on the records** (`CachedName::base`, `FrameRecord::name_base`,
   `ResolvedFrameView::callee_base_name`). The rules above find a record by its
@@ -1314,7 +1387,7 @@ call-stack-logger/
 |       |-- uncaught_traced_program.cpp # Instrumented, LOG_EXCEPTIONS + LOG_ELAPSED; every path to std::terminate, one per mode (terminate line), incl. a std::thread
 |       |-- inlined_traced_program.cpp # Instrumented at -O2, LOG_EXCEPTIONS; always_inline thrower chain and retry leaf (inline chains)
 |       |-- inlined_c_part.c    # C part of the inlined driver: a C function (no DWARF linkage name) inlined into its host
-|       |-- inlined_constructor_traced_program.cpp # Instrumented at -O2; inlined constructors, a delegating one, a forwarding overload, an inlined enter after a jump, templates with internal linkage
+|       |-- inlined_constructor_traced_program.cpp # Instrumented at -O2; inlined constructors, a delegating one, a forwarding overload, an inlined enter after a jump, templates with internal linkage, functions of one name
 |       |-- inlined_std_host_traced_program.cpp # Instrumented at -O2; std functions as inline hosts (unlogged under Clang): same-named user function, unlogged frame above a dead record
 |       |-- crash_traced_program.cpp # Instrumented, LOG_ELAPSED; abort()s mid-chain (pending-placeholder crash diagnostics)
 |       |-- global_dtor_traced_program.cpp # Instrumented; global object dtor calls traced code during exit()
@@ -1451,7 +1524,9 @@ any record type with `callee`, `caller` and `level` fields: `FrameKey`, `StackBo
 `exiting_record_index()`, and for inlined frames `function_base_name()`,
 `dead_records_above_match()` and the evidence at an enter: `ChainFunction`,
 `chain_names_function()`, `InlineEnterEvidence`, `add_inline_reading()`,
-`dead_records_above_hosts()`. `exiting_record_index()` answers "no record" with the
+`dead_records_above_hosts()`, and for functions of one name `InlinedCopies`,
+`add_inlined_copies()`, `may_be_one_inlined_copy()` and
+`namesake_may_be_running()`. `exiting_record_index()` answers "no record" with the
 record count when not even the callee alone finds one. No globals, no I/O — see "Frame
 Reconciliation After Non-Local Exits" for the rules and `test_frame_reconcile.cpp` for
 the shapes covered.
@@ -1575,7 +1650,12 @@ The core implementation. Key functions:
   chains around an enter hook's call say about the entering function (`InlineEnterEvidence`),
   memoized per hook site; `function_at_entry()` names that function as the debug
   information does at its entry address, `read_chain_functions()` gives each chain with
-  full names, and `named_function()` memoizes the demangled form of every name the two see
+  full names and, when asked, per entry the number that tells which inlined copy it is (a
+  hash of the call sites DWARF records for the copy and for every copy around it),
+  and `named_function()` memoizes the demangled form of every name the two see;
+  `inlined_copies_at_enter()` / `addressResolver::resolve_inlined_copies()` - which inlined
+  copies the entries taken for the entering function are, read only when the namesake rule
+  asks and memoized per hook site
 - The location cache stores `CachedLocation { file, line, function_base }`: the base
   name of the innermost function containing each call site rides along with the
   location and reaches the enter hook as `ResolvedFrameView::caller_function_base`
@@ -1815,7 +1895,20 @@ Test pure/deterministic functions from the include headers:
   no chain names the function; a function that is not inlined; recursion; a
   delegating constructor; same-named functions without signatures) and
   `dead_records_above_hosts` (one host, the minimum over several, zero when a
-  candidate has no record or there is none)
+  candidate has no record or there is none); the namesake rule:
+  `InlineEnterEvidence::found_by_base` (set when either side lacks a signature,
+  empty when both have one or nothing was found), `add_inlined_copies` (one
+  number however often the chains name the same copy, two for a function inside a
+  namesake, the overload of a function with a signature left out, `incomplete`
+  for an occurrence without a number and for the physical function),
+  `may_be_one_inlined_copy` (a shared number, or a list that is not known) and
+  `namesake_may_be_running` (a record of that base name and another callee among
+  the dead ones that may be the same copy; only those are looked at, and only
+  namesakes are asked which copy they are; a record without a name is nobody's
+  namesake; another copy does not count; an earlier frame of the entering
+  function among them makes the namesake dead), plus the shapes end to end: the
+  host taken for the entering function keeps its record, a dead namesake called
+  from another place goes, and so does a dead record of another name
 
 - `test_front_cache.cpp` — `instrumentation::FrontCache` with integers as values and
   made-up addresses as keys: an empty cache misses every key, a null key included;
@@ -1967,12 +2060,23 @@ Test pure/deterministic functions from the include headers:
   entered right after an inlined one jumped out. E and F are functions whose printed
   name is not the one DWARF has: a retry loop whose leaf is a static function
   template (three siblings, not a staircase), and scenario D with a template called
-  with a lambda. Both fixtures assert the depth of every call and marker; the marks
-  fixture also that only the five frames that called `longjmp` are marked (`~_`,
+  with a lambda. G to J are two functions of one name with internal linkage,
+  which GCC's DWARF cannot tell apart by name: in G one is a member's constructor
+  with nothing to do, inlined into the constructor of the type that holds it, and
+  the outer one must keep its record; in H a namesake that did jump out is told from
+  a running host by the line its inlined copy was called on (a sibling); I is a
+  retry loop through both, three siblings; J is H with both calls on one source
+  line, the price that is left (the second function one level too deep with GCC
+  until the host's next call, which the test expects, and at its depth with
+  Clang). Both fixtures assert the depth of every call and
+  marker; the marks
+  fixture also that only the thirteen frames a `longjmp` left are marked (`~_`,
   `[~ unwound ]`), that no placeholder stayed `[  pending ]`, and that the durations
   of the three nested frames of A are ordered. On the unfixed code all four fail
   with GCC 13.3 and 16.2 (depths `{1, 0, 0}` for the three `started` calls) and pass
-  with Clang.
+  with Clang. Without the namesake rule three of the four fail with GCC on scenario
+  G; without its retry exception two fail on scenario I (depths `{2, 4, 6}`); without
+  the comparison of the inlined copies two fail on scenario H.
 - `InlinedStdHostTest` (1 test, default library) and `InlinedStdHostMarksTest` (2 tests,
   LOG_EXCEPTIONS + LOG_ELAPSED variant) — drive `inlined_std_host_traced_program.cpp`,
   compiled at -O2. Scenario A: `StdHostQueue::empty()` inlines `std::queue::empty()`
@@ -2636,3 +2740,7 @@ The project evolved through these milestones (earliest first):
     `elf.c` is compiled from a copy whose zlib inflater reads the last bytes of a stream
     one at a time: a valid stream that ended three bytes past a four-byte boundary could
     be rejected, which made a test depend on the name of the build directory.
+    A record with the entering function's base name and another callee is kept when the
+    function was found in a chain by that name alone and the record may be the inlined
+    copy the chain entry was: with GCC's bare names a running host of the same name was
+    taken for the entering function.
