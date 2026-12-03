@@ -340,6 +340,33 @@ TEST(FrameReconcileTest, BaseNameOfLocalEntitiesIsTheirOwn) {
     EXPECT_EQ(function_base_name("{lambda"), "{lambda"); // unbalanced: returned as is
 }
 
+// The demangled name of a function template starts with its return type. With
+// a scope in front of the name the last "::" already cuts it off; without one
+// it used to stay ("void leave<int>"), and the name then matched nothing DWARF
+// calls "leave<int>".
+TEST(FrameReconcileTest, BaseNameDropsTheReturnTypeOfATemplate) {
+    using instrumentation::function_base_name;
+    EXPECT_EQ(function_base_name("void leave<int>(int)"), "leave<int>");
+    EXPECT_EQ(function_base_name("unsigned long get<int>()"), "get<int>");
+    EXPECT_EQ(function_base_name("std::vector<int, std::allocator<int> > make<int>(int)"), "make<int>");
+    EXPECT_EQ(function_base_name("std::__cxx11::basic_string<char> ns::join<char>(char)"), "join<char>");
+    EXPECT_EQ(function_base_name("void (anonymous namespace)::helper<int>(int)"), "helper<int>");
+    EXPECT_EQ(function_base_name("void run_step<host(int)::{lambda()#1}>(host(int)::{lambda()#1})"),
+              "run_step<host(int)::{lambda()#1}>");
+    // An operator's own name keeps its spaces and starts at the keyword.
+    EXPECT_EQ(function_base_name("bool operator==<int>(Box<int> const&, Box<int> const&)"),
+              "operator==<int>");
+    EXPECT_EQ(function_base_name("operator new(unsigned long)"), "operator new");
+    EXPECT_EQ(function_base_name("A::operator unsigned long() const"), "operator unsigned long");
+    EXPECT_EQ(function_base_name("std::ostream& operator<< <char>(std::ostream&, Box<char> const&)"),
+              "operator<< <char>");
+    // Names as DWARF has them for GCC's internal-linkage functions: no
+    // parameter list, spaces only inside the template brackets.
+    EXPECT_EQ(function_base_name("leave<int>"), "leave<int>");
+    EXPECT_EQ(function_base_name("run_step<host(int)::<lambda()> >"), "run_step<host(int)::<lambda()> >");
+    EXPECT_EQ(function_base_name("operator()"), "operator()");
+}
+
 TEST(FrameReconcileTest, DeadRecordsAboveMatchPopsOnlyAboveTheMatch) {
     // [A(0), H(1), X(1), Y(1)]: H is the live host at level 1, X and Y inlined
     // callees that never exited.

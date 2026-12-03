@@ -258,7 +258,9 @@ through C frames). A cached `nullopt` name records "filtered / not
 loggable", which also turns Clang's runtime std-library filter into a hash hit on
 repeat calls — permanently-filtered callees (internal-linkage `static` functions
 on both compilers, std-library instantiations on Clang) cost one hash lookup and
-return before the caller-location lookup. Cache growth is bounded by the program
+return before the caller-location lookup. The entry of a filtered callee carries
+its base name all the same, and `resolve()` hands it to the hook together with
+its `false`, for the frame's record. Cache growth is bounded by the program
 text (distinct instrumented functions + call sites), not by runtime input;
 `dlclose`+`dlopen` address reuse serves stale entries — the same accepted
 trade-off as the `objects()` cache.
@@ -341,6 +343,11 @@ resolution entirely. It is applied a second time to the name the symbol table / 
 lookup returns — `dli_sname` can be null (no dynamic symbol) or a different,
 nearest-exported symbol, so a std frame could otherwise slip past the first check
 (internal-linkage std instantiations have no dynamic symbol at all).
+A filtered callee writes no line, but its base name still goes into the name cache
+(one demangling of the name the filter looked at, once per callee): its frame has a
+record, and the frame reconciliation finds records by name — under Clang an inlined
+std function is the inline host of whatever is inlined into it (see "The names on
+the records" under "Frame Reconciliation After Non-Local Exits").
 
 ### The NO_INSTRUMENT Macro
 
@@ -844,6 +851,44 @@ in `tests/unit/test_frame_reconcile.cpp`):
   rule exists for —, a retry loop whose leaf is a static function template and
   a template called with a lambda; the first shape fails on the unfixed code
   with GCC, not with Clang) and by the unit tests of the evidence functions.
+- **The names on the records** (`CachedName::base`, `FrameRecord::name_base`,
+  `ResolvedFrameView::callee_base_name`). The rules above find a record by its
+  function's base name and compare it with names from the debug information:
+  chain entries, the function a call site lies in. Two things follow.
+  (1) The record's name is the debug information's too.
+  `resolve_function_name()` takes the base of the outermost DWARF function at
+  the callee's entry address whenever that name differs from the printed one,
+  which it does for GCC's internal-linkage functions (printed from the symbol
+  table, which has the parameter list). Function templates make the difference
+  matter: the symbol table has "void leave<int>(int)" and, for a template
+  called with a lambda, "run<host(int)::{lambda()#1}>", DWARF "leave<int>" and
+  "run<host(int)::<lambda()> >". `function_base_name` also drops a return type
+  that the last "::" did not cut off: "void leave<int>" used to be the base
+  name of a template at global scope.
+  (2) A frame that is NOT LOGGED has a name as well. Under Clang the std
+  functions inlined into user code run the hooks and push records, the name
+  filter drops their lines, and each is the inline host of whatever is inlined
+  into it. Their records had no name, so the search for such a host went past
+  it and stopped at the next record of that base name below — a user function
+  named like the std function it calls. `YAML::Scanner::empty()` inlines
+  `std::queue::empty()`, which inlines `std::deque::empty()`: at the enter of
+  the last, the host "empty" was taken to be `Scanner::empty()`, the live
+  record of `std::queue::empty()` above it was reclaimed, that function's exit
+  popped the record of `Scanner::empty()`, and every exit after it the record
+  of the frame below (yaml-cpp at RelWithDebInfo with Clang: 818 of 58,357
+  calls of one trace under the wrong parent, 764 lines with no indentation
+  left). The name cache therefore keeps a base name for a filtered callee as
+  well (from the dynamic symbol or the looked-up name: one demangling per
+  callee, once; 571 million instructions instead of 551 million on the
+  yaml-cpp run above), `resolve()` hands it out together with its `false`,
+  and the enter hook stores it in the record of every frame it asked the
+  resolver about. A record has no name only when the resolver was not asked
+  (no trace file for the thread) or nothing names the callee. Pinned by
+  `InlinedStdHostTest` and `InlinedStdHostMarksTest` (driver
+  `inlined_std_host_traced_program.cpp` at -O2; scenario A fails on the unfixed
+  code with Clang; scenario B is a frame that is not logged, entered above a
+  dead record, which needs the rule at an enter to run for every frame) and by
+  the `function_base_name` unit tests.
 - **Naming the innermost function for the reconciliation**
   (`addressResolver::innermost_base_name`, used for `CachedLocation::function_base`
   and for the innermost entry of an inline chain): the DWARF name whenever DWARF
@@ -1184,6 +1229,7 @@ call-stack-logger/
 |       |-- inlined_traced_program.cpp # Instrumented at -O2, LOG_EXCEPTIONS; always_inline thrower chain and retry leaf (inline chains)
 |       |-- inlined_c_part.c    # C part of the inlined driver: a C function (no DWARF linkage name) inlined into its host
 |       |-- inlined_constructor_traced_program.cpp # Instrumented at -O2; inlined constructors, a delegating one, a forwarding overload, an inlined enter after a jump, templates with internal linkage
+|       |-- inlined_std_host_traced_program.cpp # Instrumented at -O2; std functions as inline hosts (unlogged under Clang): same-named user function, unlogged frame above a dead record
 |       |-- crash_traced_program.cpp # Instrumented, LOG_ELAPSED; abort()s mid-chain (pending-placeholder crash diagnostics)
 |       |-- global_dtor_traced_program.cpp # Instrumented; global object dtor calls traced code during exit()
 |       |-- cancel_traced_program.cpp # Instrumented; worker thread is pthread_cancel()ed while tracing
@@ -1386,7 +1432,9 @@ The core implementation. Key functions:
 - `addressResolver::query_address()` - `dladdr1(RTLD_DL_LINKMAP)`: the `Dl_info` plus `link_map::l_addr`, outside the mutex
 - `addressResolver::look_up()` - `backtrace_pcinfo` (innermost first) + `backtrace_syminfo` for one address
 - `addressResolver::function_name_of()` - BFD's name rule: DWARF linkage name, else the symbol table's name unless it only repeats the DWARF name or adds a clone suffix
-- `addressResolver::resolve_function_name()` - Resolves callee address to demangled function name
+- `addressResolver::resolve_function_name()` - Resolves callee address to demangled function name,
+  and gives the base name the frame's record carries where that is not the printed name's: the
+  debug information's name for the function, and the name of a callee the std filter drops
 - `addressResolver::resolve_filename_and_line()` - Resolves caller address to source file and line.
   A DWARF position needs a file and a non-zero line (libbacktrace reports a
   compilation unit's file with line 0 for an address no line row covers); anything
@@ -1664,7 +1712,8 @@ Test pure/deterministic functions from the include headers:
   closest-below, dead records above the match, recursion runs before and after
   longjmp, positional fallback without a matching record or on a foreign stack;
   `function_base_name` (scopes, templates, parameter lists, anonymous namespaces,
-  `operator()` and `operator<`) and `dead_records_above_match` (pops only above the
+  `operator()` and `operator<`, the return type of a template dropped, names as
+  DWARF has them) and `dead_records_above_match` (pops only above the
   first match within the equal-level group, nothing without a match or when the
   match is on top); the evidence at an enter: `chain_names_function` (base name,
   signature where both sides have one, bare names, a template under the name DWARF
@@ -1727,6 +1776,9 @@ Test pure/deterministic functions from the include headers:
   constructors and the other shapes of the evidence rule) and
   `cslg_inlined_constructor_traced_program_log_exceptions_elapsed` (the same
   driver against the `callstacklogger_log_exceptions_elapsed` variant library),
+  `cslg_inlined_std_host_traced_program` and
+  `cslg_inlined_std_host_traced_program_log_exceptions_elapsed` (instrumented at -O2;
+  std functions as inline hosts, against the same two libraries),
   `cslg_traced_test_program_remapped` (the traced program compiled with
   `-fdebug-prefix-map`), `cslg_global_dtor_traced_program` (instrumented; a global
   object's destructor calls traced code during exit() — both its ctor window,
@@ -1790,6 +1842,17 @@ Test pure/deterministic functions from the include headers:
   of the three nested frames of A are ordered. On the unfixed code all four fail
   with GCC 13.3 and 16.2 (depths `{1, 0, 0}` for the three `started` calls) and pass
   with Clang.
+- `InlinedStdHostTest` (1 test, default library) and `InlinedStdHostMarksTest` (2 tests,
+  LOG_EXCEPTIONS + LOG_ELAPSED variant) — drive `inlined_std_host_traced_program.cpp`,
+  compiled at -O2. Scenario A: `StdHostQueue::empty()` inlines `std::queue::empty()`
+  and `std::deque::empty()`; the call after it must sit under its caller and the
+  marker at main's level. On the unfixed code with Clang every line after `empty()`
+  lost its indentation. Scenario B: an inlined function is left by an exception, then
+  `std::make_unique` (not logged under Clang) is entered in the same physical frame
+  and calls a constructor, which must sit under the catcher and not under the frame
+  the exception left. The marks fixture asserts that only the two frames the
+  exception left are marked (`!`) and that no placeholder stayed. With GCC the
+  standard library has no hooks and both scenarios are plain.
 - `CallStackApiTest.GetCallStackResolvesAncestors` — runs `cslg_callstack_api_program`,
   captures stdout, verifies the on-demand stack contains the expected ancestor
   functions (`print_stack_from_leaf → callstack_mid → callstack_top → main`) in
@@ -2434,3 +2497,6 @@ The project evolved through these milestones (earliest first):
     `dwarf.c` is compiled from a copy that leaves a complete path in a DWARF 5 line table
     alone: Clang call sites read `<build directory>//<path>` when source and build
     directories shared only the root.
+    Records of frames that are not logged keep a name, and all record names come from the
+    debug information: under Clang an inlined std function is an inline host, and the
+    search for it stopped at a user function of the same name further down.

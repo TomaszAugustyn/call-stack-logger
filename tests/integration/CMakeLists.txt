@@ -350,6 +350,27 @@ target_link_libraries(cslg_inlined_constructor_traced_program_log_exceptions_ela
     callstacklogger_log_exceptions_elapsed)
 cslg_apply_sanitizers(cslg_inlined_constructor_traced_program_log_exceptions_elapsed)
 
+# Std-host driver: user functions that inline functions of the standard
+# library, which under Clang run the hooks without being logged. Their records
+# need names to be found as inline hosts, and the rule for a frame that shares
+# its physical frame with the record on top has to run for them too (see
+# InlinedStdHostTest). At -O2 and built twice for the same reasons as the
+# driver above.
+add_executable(cslg_inlined_std_host_traced_program inlined_std_host_traced_program.cpp)
+target_compile_features(cslg_inlined_std_host_traced_program PRIVATE cxx_std_17)
+target_compile_options(cslg_inlined_std_host_traced_program PRIVATE -O2)
+target_link_libraries(cslg_inlined_std_host_traced_program PRIVATE callstacklogger_instrumented)
+cslg_apply_sanitizers(cslg_inlined_std_host_traced_program)
+
+add_executable(cslg_inlined_std_host_traced_program_log_exceptions_elapsed
+    inlined_std_host_traced_program.cpp)
+target_compile_features(cslg_inlined_std_host_traced_program_log_exceptions_elapsed PRIVATE cxx_std_17)
+target_compile_options(cslg_inlined_std_host_traced_program_log_exceptions_elapsed PRIVATE
+    ${INSTRUMENT_FLAGS} -O2)
+target_link_libraries(cslg_inlined_std_host_traced_program_log_exceptions_elapsed PRIVATE
+    callstacklogger_log_exceptions_elapsed)
+cslg_apply_sanitizers(cslg_inlined_std_host_traced_program_log_exceptions_elapsed)
+
 # Combined-flags variant: both output-content macros defined simultaneously.
 # Exercises LOG_ELAPSED's byte-offset math under the line-layout changes
 # introduced by LOG_ADDR (prepends "addr: [0x...]" after the tree), proving the
@@ -581,6 +602,8 @@ target_compile_definitions(cslg_integration_tests PRIVATE
     TRACED_PROGRAM_LOG_EXCEPTIONS_INLINED_PATH="$<TARGET_FILE:cslg_traced_test_program_log_exceptions_inlined>"
     INLINED_CONSTRUCTOR_PROGRAM_PATH="$<TARGET_FILE:cslg_inlined_constructor_traced_program>"
     INLINED_CONSTRUCTOR_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH="$<TARGET_FILE:cslg_inlined_constructor_traced_program_log_exceptions_elapsed>"
+    INLINED_STD_HOST_PROGRAM_PATH="$<TARGET_FILE:cslg_inlined_std_host_traced_program>"
+    INLINED_STD_HOST_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH="$<TARGET_FILE:cslg_inlined_std_host_traced_program_log_exceptions_elapsed>"
     DEBUG_OBJECTS_PROGRAM_PATH="$<TARGET_FILE:cslg_debug_objects_traced_program>"
     SEPARATE_DEBUG_LIB_PATH="$<TARGET_FILE:cslg_separate_debug_lib>"
     ZLIB_DEBUG_LIB_PATH="$<TARGET_FILE:cslg_zlib_debug_lib>"

@@ -99,10 +99,15 @@ struct FrameRecord {
     const void* callee;
     const void* caller;
     const void* level;
-    // Base name (function_base_name) of the frame's demangled name — a pointer
-    // into the resolver's leaked name cache, null for an unlogged frame.
+    // Base name (function_base_name) of the frame's function as the debug
+    // information names it — a pointer into the resolver's leaked name cache.
     // Compared with the base names DWARF gives for inlined functions when
-    // records share a physical frame (see reclaim_dead_inlined_records_*).
+    // records share a physical frame (see reclaim_dead_inlined_records_*). A
+    // frame that wrote no line keeps its name as well: under Clang an inlined
+    // std function is filtered but is the inline host of what is inlined into
+    // it, and a host's record is found by this name. Null when the resolver
+    // was not asked (no trace file for the thread) or the enter hook's barrier
+    // was left early; an empty string when nothing names the callee.
     const std::string* name_base;
 #ifdef LOG_EXCEPTIONS
     // std::uncaught_exceptions() at enter. GCC runs the exit hook of a frame the
@@ -650,8 +655,9 @@ void reclaim_dead_records(std::size_t count, Reclaim where) {
     }
 }
 
-// True when `record` is a logged frame whose base name equals `base` (see
-// function_base_name in frameReconcile.h).
+// True when `record` belongs to a frame whose base name is `base` (see
+// function_base_name in frameReconcile.h). A frame that wrote no line has a
+// name too when the resolver could give it one (FrameRecord::name_base).
 NO_INSTRUMENT
 bool record_has_base_name(const FrameRecord& record, const std::string& base) {
     return record.name_base != nullptr && !record.name_base->empty() && *record.name_base == base;
@@ -1528,9 +1534,12 @@ void __cyg_profile_func_enter(void *callee, void *caller) {
             FILE* fp = get_thread_fp();
             if (fp != nullptr) {
                 instrumentation::ResolvedFrameView frame;
-                if (instrumentation::resolve(callee, caller, frame)) {
-                    // Pointer into the leaked name cache: valid for the process lifetime.
-                    frame_base_name = frame.callee_base_name;
+                const bool loggable = instrumentation::resolve(callee, caller, frame);
+                // The frame's base name for its record: a pointer into the leaked
+                // name cache, valid for the process lifetime. A callee that is
+                // filtered has one too (see FrameRecord::name_base).
+                frame_base_name = frame.callee_base_name;
+                if (loggable) {
                     // The call site names this frame's direct parent; dead inlined
                     // frames above the parent's record are reclaimed before this
                     // line's depth is fixed.
@@ -1610,7 +1619,7 @@ void __cyg_profile_func_enter(void *callee, void *caller) {
             // Null only if the barrier above was left before the level was derived
             // (then the record is an unlogged one whose level nothing will match).
             record.level = key.level;
-            record.name_base = logged ? frame_base_name : nullptr;
+            record.name_base = frame_base_name;
 #ifdef LOG_EXCEPTIONS
             record.uncaught_at_enter = std::uncaught_exceptions();
 #endif

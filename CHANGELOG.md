@@ -21,6 +21,21 @@
   reclaimed only on what they agree on. Found with yaml-cpp at
   `RelWithDebInfo`: in a trace of 38,404 calls, 168 were drawn under the wrong
   parent.
+- **A wrong call tree in optimized builds with Clang.** The functions of the
+  standard library that Clang inlines into a program run the hooks. The name
+  filter drops their lines, but each has a record on the tracer's frame stack
+  and is the inline host of whatever is inlined into it. The tracer finds a
+  host's record by its name, and the record of a frame that is not logged had
+  none. The search for such a host went past it and stopped at the next record
+  of that name below: a function of the program named like the std function it
+  calls (`Scanner::empty()` calling `std::queue::empty()`, which calls
+  `std::deque::empty()`). The std function's record was removed while the
+  function ran, its exit hook popped its caller's record instead, and from
+  there on every exit popped the record of the frame below, so the lines that
+  followed sat too shallow. Every record now carries its function's name, taken
+  from the debug information like the names it is compared with. Found with
+  yaml-cpp at `RelWithDebInfo`: in a trace of 58,357 calls, 818 were drawn under
+  the wrong parent and 764 lines had lost their indentation altogether.
 - **Call sites of sources compiled by Clang no longer read
   `<build directory>//<complete source path>`.** That happened whenever the
   build directory and the source file shared no directory but the root (sources

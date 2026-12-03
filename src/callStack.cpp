@@ -462,7 +462,7 @@ const ChainFunction& addressResolver::function_at_entry(const Lookup& lookup) {
 }
 
 std::optional<std::string> addressResolver::resolve_function_name(void* address, const AddressInfo& address_info,
-                                                                  NameOf name_of) {
+                                                                  NameOf name_of, std::string& base) {
     // An invalid address_info means dladdr() failed for this address (its
     // Dl_info contents are undefined then).
     if (!address_info.valid) {
@@ -482,6 +482,11 @@ std::optional<std::string> addressResolver::resolve_function_name(void* address,
     // compile time via -finstrument-functions-exclude-file-list, so this is not needed.
     // See is_std_library_symbol() docstring for full explanation.
     if (info.dli_sname != nullptr && is_std_library_symbol(info.dli_sname)) {
+        // No line for this frame, but its record keeps a name: an inlined std
+        // function is the inline host of whatever is inlined into it, and the
+        // frame reconciliation finds a host's record by its base name. The
+        // dynamic symbol is the linkage name Clang's DWARF has as well.
+        base = std::string(function_base_name(demangle_cxa(info.dli_sname)));
         return std::nullopt;
     }
 #endif
@@ -491,7 +496,22 @@ std::optional<std::string> addressResolver::resolve_function_name(void* address,
         return UNREADABLE_CALLEE_OBJECT;
     }
 
-    const std::string name = function_name_of(look_up(*object, address), name_of);
+    const Lookup lookup = look_up(*object, address);
+    const std::string name = function_name_of(lookup, name_of);
+    // The base name for the frame reconciliation is that of the name the
+    // debug information gives the function whose code starts here (the
+    // outermost one it reports at the entry address), because inline chains
+    // and call sites are named from the debug information too. It differs
+    // from the printed name's for a GCC function with internal linkage, whose
+    // printed name comes from the symbol table: "void run<int>(int)" there,
+    // "run<int>" in DWARF, and for a template called with a lambda the two
+    // spell the lambda differently. Only the hooks' frames are reconciled.
+    if (name_of == NameOf::innermost_function && !lookup.entries.empty()) {
+        const std::string& dwarf = lookup.entries.back().function;
+        if (!dwarf.empty() && dwarf != name) {
+            base = std::string(function_base_name(demangle_cxa(dwarf.c_str())));
+        }
+    }
     if (name.empty()) {
         // Neither the debug information nor the symbol table of the file
         // names this address. With a dynamic symbol we can still name the
@@ -511,6 +531,11 @@ std::optional<std::string> addressResolver::resolve_function_name(void* address,
     // check and get logged. Cold path only: this runs once per address, after
     // which the cached nullopt makes repeats a hash hit.
     if (is_std_library_symbol(name.c_str())) {
+        // Not logged, but named for the frame reconciliation, like the frames
+        // the first check filters.
+        if (base.empty()) {
+            base = std::string(function_base_name(demangle_cxa(name.c_str())));
+        }
         return std::nullopt;
     }
 #endif
@@ -600,6 +625,7 @@ bool addressResolver::resolve_no_unwind(void* callee_address, void* caller_addre
     const CachedName* name = hooks ? t_name_front.find(callee_address) : nullptr;
     const CachedLocation* location = hooks ? t_location_front.find(caller_address) : nullptr;
     if (name != nullptr && !name->name) {
+        out.callee_base_name = &name->base;
         return false;
     }
     if (name == nullptr || location == nullptr) {
@@ -626,6 +652,7 @@ bool addressResolver::resolve_no_unwind(void* callee_address, void* caller_addre
                     t_name_front.store(callee_address, name);
                 }
                 if (!name->name) {
+                    out.callee_base_name = &name->base;
                     return false;
                 }
             }
@@ -674,8 +701,10 @@ bool addressResolver::resolve_no_unwind(void* callee_address, void* caller_addre
         if (name == nullptr) {
             auto name_it = names.find(callee_address);
             if (name_it == names.end()) {
-                name_it = names.emplace(callee_address,
-                                        cache_name(resolve_function_name(callee_address, callee_info, name_of)))
+                std::string base;
+                std::optional<std::string> resolved =
+                        resolve_function_name(callee_address, callee_info, name_of, base);
+                name_it = names.emplace(callee_address, cache_name(std::move(resolved), std::move(base)))
                                   .first;
             }
             name = &name_it->second;
@@ -683,6 +712,7 @@ bool addressResolver::resolve_no_unwind(void* callee_address, void* caller_addre
                 t_name_front.store(callee_address, name);
             }
             if (!name->name) {
+                out.callee_base_name = &name->base;
                 return false;
             }
         }
@@ -712,9 +742,11 @@ bool addressResolver::resolve_no_unwind(void* callee_address, void* caller_addre
     return true;
 }
 
-addressResolver::CachedName addressResolver::cache_name(std::optional<std::string> name) {
+addressResolver::CachedName addressResolver::cache_name(std::optional<std::string> name, std::string base) {
     CachedName cached;
-    if (name) {
+    if (!base.empty()) {
+        cached.base = std::move(base);
+    } else if (name) {
         cached.base = std::string(function_base_name(*name));
     }
     cached.name = std::move(name);
