@@ -702,6 +702,23 @@ sets a few members and then constructs one — the chain at the call starts at
 the host. A record is reclaimed only on what the chains that name the entering
 function agree on, and when none names it, nothing is reclaimed there.
 
+One more case needs care. GCC's debug information knows a function with
+internal linkage (`static`, anonymous namespace, a lambda) by its bare name
+only, so two such functions of one name look the same in a chain. When one is
+inlined into the other and both chains start at the outer one, the outer
+function is taken for the one that is entering, and its own record would be
+reclaimed while it runs. An inner constructor with nothing to do, behind an
+outer one that sets a few members, is enough for that. What tells the outer
+function's record from a dead one of the same name is which inlined copy it
+is: the debug information records for every copy the file and line it was
+called from. So when the entering function was found by its name alone, a
+record that has this name, belongs to another function and was called from
+the very place the chain entry was called from is kept, and the records
+around it with it. A dead frame of the same name was called from somewhere
+else and goes. The exception is a retry loop: when an earlier frame of the
+entering function itself is among the records to reclaim, all of them are
+dead, and all go.
+
 A record is found by its function's name, so a frame that writes no line keeps
 one too. Under Clang the functions of the standard library that are inlined
 into your code run the hooks without being logged, and each is the host of
@@ -815,6 +832,21 @@ What this does not cover, and what happens instead:
   dead). Where the site has no DWARF location, or no chain read there names the
   function, the record is kept until the frame containing the loop returns, with
   one extra indentation level per iteration meanwhile.
+- **Two functions of one name with internal linkage, compiled by GCC**, both
+  inlined into the same function and **called on the same source line**
+  there: when the first is left by `longjmp` and the second is entered right
+  after it, the second is drawn under the first until the function they are
+  inlined into makes its next traced call or returns. GCC's debug information
+  has one bare name for both and records no column for an inlined call, and a
+  running host of that name, which must be kept, looks the same. On different
+  lines the two are told apart. Clang's debug information has a signature for
+  every C++ function, so there it takes a function with C linkage among the
+  two.
+- **A retry loop in which one overload does nothing but call another of the
+  same name**, both with internal linkage and compiled by GCC, is drawn as a
+  staircase, each try under the one before: the chain read after the hook call
+  starts inside the callee and reads as if the function were inlined into
+  itself.
 - **Fibers and stackful coroutines** switch stacks within one thread. The
   tracer's frame stack interleaves their frames, and the level rules never
   touch them: they only ever compare frames on the thread's own stack (found

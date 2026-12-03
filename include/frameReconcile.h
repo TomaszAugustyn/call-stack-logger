@@ -487,6 +487,14 @@ struct InlineEnterEvidence {
     // same-named function is involved (an overload known by its base name
     // only); see dead_records_above_hosts for how that is settled.
     std::vector<std::string> hosts;
+    // The entering function's base name when some chain entry was taken for it
+    // on the strength of that name alone, because one of the two had no
+    // signature to compare (GCC's functions with internal linkage, C
+    // functions). Such an entry may be ANOTHER function of that name, and the
+    // chain then says nothing about the entering one; see
+    // namesake_may_be_running. Empty when every occurrence was found by its
+    // signature.
+    std::string found_by_base;
 };
 
 // Adds what one inline chain (innermost first) says about `function`, the
@@ -500,6 +508,9 @@ inline void add_inline_reading(InlineEnterEvidence& evidence, const std::vector<
             continue;
         }
         ++occurrences;
+        if (!(chain[i].mangled && function.mangled)) {
+            evidence.found_by_base = function.base;
+        }
         if (i + 1 < chain.size()) {
             const std::string& host = chain[i + 1].base;
             if (std::find(evidence.hosts.begin(), evidence.hosts.end(), host) == evidence.hosts.end()) {
@@ -537,6 +548,116 @@ NO_INSTRUMENT inline std::size_t dead_records_above_hosts(const Record* records,
         dead = std::min(dead, above);
     }
     return dead;
+}
+
+// Which inlined copies the chain entries taken for an entering function are.
+// It is read only where the rule below needs it, not at every enter.
+struct InlinedCopies {
+    // One number per distinct copy, each standing for where that copy was
+    // called from: the call site the debug information records for it, for
+    // the copy around it, and so on outward to the physical function (the
+    // resolver hashes them into one value). Two frames of one physical frame
+    // with the same number are the same inlined copy, or two calls on one
+    // source line. Usually one entry. Several when the function was found
+    // more than once, which a function of the same name around it is enough
+    // for.
+    std::vector<std::uint64_t> numbers;
+    // An occurrence came without its number (a call site is missing in the
+    // debug information, or the entry is the physical function, which is no
+    // copy), so `numbers` is not the whole list and nothing follows from a
+    // number that is not in it.
+    bool incomplete = false;
+};
+
+// Adds the copies that one inline chain (innermost first) has for `function`,
+// the function that is being entered, to `copies`. `numbers` has one number
+// per chain entry that tells which inlined copy the entry is, 0 where that is
+// not known. The entries are found the way add_inline_reading finds them.
+NO_INSTRUMENT
+inline void add_inlined_copies(InlinedCopies& copies, const std::vector<ChainFunction>& chain,
+                               const ChainFunction& function, const std::vector<std::uint64_t>& numbers) {
+    for (std::size_t i = 0; i < chain.size(); ++i) {
+        if (!chain_names_function(chain[i], function)) {
+            continue;
+        }
+        const std::uint64_t number = i < numbers.size() ? numbers[i] : 0;
+        const std::vector<std::uint64_t>& known = copies.numbers;
+        if (number == 0) {
+            copies.incomplete = true;
+        } else if (std::find(known.begin(), known.end(), number) == known.end()) {
+            copies.numbers.push_back(number);
+        }
+    }
+}
+
+// True when the chain entries taken for two entering functions may be one and
+// the same inlined copy: their lists share a number, or one of the lists is
+// not known in full (nothing was read, no number, or an occurrence without
+// one).
+NO_INSTRUMENT
+inline bool may_be_one_inlined_copy(const InlinedCopies* first, const InlinedCopies* second) {
+    if (first == nullptr || second == nullptr || first->incomplete || second->incomplete
+        || first->numbers.empty() || second->numbers.empty()) {
+        return true;
+    }
+    for (const std::uint64_t number : first->numbers) {
+        if (std::find(second->numbers.begin(), second->numbers.end(), number) != second->numbers.end()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// True when the `dead` records at the top of the stack must stay after all,
+// because one of them belongs to a NAMESAKE of the entering function that may
+// be running: a function with the same base name, `base`, that is not the
+// entering one (`callee`).
+//
+// It matters where the entering function was found in a chain by its base name
+// alone (InlineEnterEvidence::found_by_base): the entry may be such a namesake
+// instead, and the likeliest one is the function the entering one was inlined
+// into. GCC attributes a hook call to that host in some layouts, and the first
+// instruction after the call too when the entering function's own code does
+// not follow it (a constructor with nothing to do, whose exit hook comes
+// next). Both chains then start at the host. The entry after the host is the
+// host's own host, and the records above that one include the host's, which is
+// running. Two types of one name in an anonymous namespace, one a member of
+// the other, are enough for that.
+//
+// A namesake's record may also be what the rule is for, a dead frame (two
+// lambdas of one function, the first left by longjmp). Two things tell the
+// cases apart:
+//   * WHICH inlined copy the chain entry is. `may_be_the_entry(record)` says
+//     whether the record's frame may be the copy that was taken for the
+//     entering function (the caller compares their InlinedCopies with
+//     may_be_one_inlined_copy; it is asked for namesakes only). The running
+//     host is that very copy. A dead namesake is another copy, called from
+//     another place, unless it was called on the same source line.
+//   * An earlier frame of the entering function itself among the dead
+//     records. A function that is entered again in the physical frame it was
+//     entered in before did not return in between, so that frame and the
+//     frames entered inside it are dead (a retry loop). Then the function
+//     returns false.
+// When this returns true the caller reclaims nothing. A dead record that
+// stays is reclaimed at the host's next call or return; a running one that
+// goes loses its line's duration, gets the mark of a frame that was jumped out
+// of, and its exit hook finds no record.
+template <class Record, class BaseNameOf, class MayBeTheEntry>
+NO_INSTRUMENT inline bool namesake_may_be_running(const Record* records, std::size_t count,
+                                                  std::size_t dead, const std::string& base,
+                                                  const void* callee, BaseNameOf base_name_of,
+                                                  MayBeTheEntry may_be_the_entry) {
+    bool may_be_running = false;
+    for (std::size_t i = count - std::min(dead, count); i < count; ++i) {
+        if (records[i].callee == callee) {
+            return false;
+        }
+        const std::string* name = base_name_of(records[i]);
+        if (!may_be_running && name != nullptr && !name->empty() && *name == base) {
+            may_be_running = may_be_the_entry(records[i]);
+        }
+    }
+    return may_be_running;
 }
 
 } // namespace instrumentation

@@ -66,6 +66,24 @@
   the inflater from reading up to three bytes past a stream that is cut off
   after a stored block, which a damaged file could cause. See
   `THIRD_PARTY.md`.
+- **A running frame is no longer reclaimed because a function of the same name
+  is entered inside it.** GCC's debug information knows a function with
+  internal linkage by its bare name only. When such a function is inlined into
+  another one of the same name, and the inline chains read at its enter hook
+  both start at the outer one (an inner constructor with nothing to do, behind
+  an outer one that sets a few members), the outer function was taken for the
+  one that is entering and its record was reclaimed while it ran: with
+  `LOG_EXCEPTIONS` its line was marked `~_`, with `LOG_ELAPSED` it lost its
+  duration, and the calls it made afterwards sat one level too shallow. The
+  tracer now looks at which inlined copy a record is, by the file and line the
+  debug information says the copy was called from. A record that has the
+  entering function's name, belongs to another function and is the copy the
+  chain entry was is kept; a dead frame of that name, called from another
+  place, is reclaimed as before, and so is a retry loop. The price: two such
+  functions called on the same source line of the function they are inlined
+  into, the first left by `longjmp` and the second entered right after it.
+  The second is then drawn under the first until that function's next traced
+  call.
 
 ## v1.0
 
