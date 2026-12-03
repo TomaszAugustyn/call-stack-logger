@@ -36,6 +36,13 @@
   from the debug information like the names it is compared with. Found with
   yaml-cpp at `RelWithDebInfo`: in a trace of 58,357 calls, 818 were drawn under
   the wrong parent and 764 lines had lost their indentation altogether.
+- **An exit hook that finds no record of its frame pops nothing.** It used to
+  pop the record on top, which belongs to another frame; that frame's exit then
+  found none either, so one record reclaimed by mistake shifted the rest of the
+  thread's tree. Now the damage stays with the one frame. The frame's record is
+  looked for by its callee and caller and, when no record carries both, by the
+  callee alone: GCC splits some functions at `-O2` in a way that makes the two
+  hooks of one frame pass different callers.
 - **Call sites of sources compiled by Clang no longer read
   `<build directory>//<complete source path>`.** That happened whenever the
   build directory and the source file shared no directory but the root (sources

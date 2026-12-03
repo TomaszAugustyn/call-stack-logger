@@ -722,8 +722,32 @@ in `tests/unit/test_frame_reconcile.cpp`):
   level, a TAIL-CALLED hook (both compilers emit `jmp __cyg_profile_func_exit`
   at -O2 for void functions; detected as `__builtin_return_address(0) ==
   caller`) resolves to the CALLER's level and takes the closest candidate below
-  it; otherwise the topmost candidate; no candidate at all → the positional
-  pop of the default build. Records above the match are dead and popped.
+  it; otherwise the topmost candidate. Records above the match are dead and
+  popped. No candidate at all → the topmost record with the same CALLEE whose
+  level lies at or above the exit's. One frame can pass two callers: GCC's
+  partial inlining (pass `fnsplit`, on at -O2) splits a function that starts
+  with an early return, copies the start with the enter hook into the caller
+  and leaves the body with the exit hook in `name.part.0`. The enter hook then
+  passes the caller's own return address, the exit hook an address inside the
+  caller. The record has the level of the function the start was copied into,
+  which is above the part's own level and equal to what a tail-called hook
+  resolves to. GCC splits where it sees that the body cannot throw (C code,
+  `noexcept` functions, `-fno-exceptions`, bodies that call only functions it
+  can see); Clang does not split. A record of the callee BELOW the exit's
+  level is a deeper, dead activation and is not taken. None of those either →
+  NO record: the function returns `count` and the exit hook pops nothing. Every
+  enter pushes a record, so such a frame lost its record while it was running
+  (a rule misjudged it, or the hook was called by hand), and its depth was
+  given back then. The positional pop that used to stand here took the record
+  on top, which belongs to another frame, whose exit then found none either:
+  one wrong reclaim shifted every later line of the thread. A frame on a
+  foreign stack, or under a foreign record, keeps the positional pop. Limit:
+  when the function whose record is gone is active further out as well
+  (recursion), that outer activation's record is taken. Pinned by
+  `StrayExitTest` (driver `stray_exit_traced_program.cpp`, which calls the exit
+  hook for a function that never entered), by `SplitFunctionTest` and
+  `SplitFunctionMarksTest` (driver `split_function_traced_program.cpp` at -O2)
+  and by the unit tests.
 - **Inline chains** (`function_base_name`, `dead_records_above_match` in
   `frameReconcile.h`; `addressResolver::resolve_inline_chain` / `read_inline_chain`
   with the leaked `inline_chain_cache()`; `reclaim_dead_inlined_records_on_enter`
@@ -1223,6 +1247,8 @@ call-stack-logger/
 |       |-- filtered_overflow_program.cpp # Instrumented; same recursion with an unlogged frame at every level
 |       |-- exception_traced_program.cpp # Instrumented; throw/catch through instrumented frames (both compilers)
 |       |-- longjmp_traced_program.cpp # Instrumented; longjmp over two frames and out of a retry loop (reconciliation)
+|       |-- stray_exit_traced_program.cpp # Instrumented; calls the exit hook for a function that never entered
+|       |-- split_function_traced_program.cpp # Instrumented at -O2; a function GCC splits, whose two hooks pass different callers
 |       |-- exceptions_traced_program.cpp # Instrumented LOG_EXCEPTIONS driver: every kind of non-local exit + markers
 |       |-- throwing_lib.cpp      # Shared lib built without instrumentation whose only function throws
 |       |-- uncaught_traced_program.cpp # Instrumented, LOG_EXCEPTIONS + LOG_ELAPSED; every path to std::terminate, one per mode (terminate line), incl. a std::thread
@@ -1365,8 +1391,10 @@ any record type with `callee`, `caller` and `level` fields: `FrameKey`, `StackBo
 `exiting_record_index()`, and for inlined frames `function_base_name()`,
 `dead_records_above_match()` and the evidence at an enter: `ChainFunction`,
 `chain_names_function()`, `InlineEnterEvidence`, `add_inline_reading()`,
-`dead_records_above_hosts()`. No globals, no I/O — see "Frame Reconciliation After
-Non-Local Exits" for the rules and `test_frame_reconcile.cpp` for the shapes covered.
+`dead_records_above_hosts()`. `exiting_record_index()` answers "no record" with the
+record count when not even the callee alone finds one. No globals, no I/O — see "Frame
+Reconciliation After Non-Local Exits" for the rules and `test_frame_reconcile.cpp` for
+the shapes covered.
 `trace.cpp` supplies the levels (`frame_level()`) and applies the results.
 
 ### `include/frontCache.h`
@@ -1710,7 +1738,10 @@ Test pure/deterministic functions from the include headers:
   left alone, unknown bounds treated as one stack; catch reclaiming everything below
   the catcher and nothing at its level; exit matching exact level, tail-called
   closest-below, dead records above the match, recursion runs before and after
-  longjmp, positional fallback without a matching record or on a foreign stack;
+  longjmp, the callee's record at or above the exit's level when none carries the
+  caller too (a split function, its innermost activation, never a deeper record,
+  never in place of a record with the caller), "no record" when no record carries
+  the callee, the positional fallback on a foreign stack;
   `function_base_name` (scopes, templates, parameter lists, anonymous namespaces,
   `operator()` and `operator<`, the return type of a template dropped, names as
   DWARF has them) and `dead_records_above_match` (pops only above the
@@ -1771,7 +1802,12 @@ Test pure/deterministic functions from the include headers:
   (instrumented; the same recursion calling into that helper at every level),
   `cslg_exception_traced_program` (instrumented; throws and catches through
   instrumented frames), `cslg_longjmp_traced_program` (instrumented; `longjmp`s
-  over two frames and out of a retry loop),
+  over two frames and out of a retry loop), `cslg_stray_exit_traced_program`
+  (instrumented; calls the exit hook for a function that never entered),
+  `cslg_split_function_traced_program` and
+  `cslg_split_function_traced_program_log_exceptions_elapsed` (instrumented at -O2; a
+  function GCC splits, against the default library and the
+  `callstacklogger_log_exceptions_elapsed` variant library),
   `cslg_inlined_constructor_traced_program` (instrumented at -O2; inlined
   constructors and the other shapes of the evidence rule) and
   `cslg_inlined_constructor_traced_program_log_exceptions_elapsed` (the same
@@ -1827,6 +1863,24 @@ Test pure/deterministic functions from the include headers:
   records are reclaimed at the next hook on both compilers, in the default build.
   (`CSLG_COMPILER_IS_GNU` still exists for the LOG_EXCEPTIONS tests that expect
   GCC's measured, marked durations on unwound frames.)
+- `StrayExitTest.ExitHookWithoutARecordLeavesTheOtherFramesAlone` — runs
+  `cslg_stray_exit_traced_program`: `stray_host()` calls `__cyg_profile_func_exit` by
+  hand for a function that never entered, then calls `stray_child()`. The child must
+  sit under `stray_host` and the marker at main's level, both times. With the
+  positional pop the stray exit took the record of `stray_host`, whose own exit then
+  took main's, and the rest of the trace was flat.
+- `SplitFunctionTest` (1 test, default library) and `SplitFunctionMarksTest` (2 tests,
+  LOG_EXCEPTIONS + LOG_ELAPSED variant) — drive `split_function_traced_program.cpp`,
+  compiled at -O2. `split_prepare()` returns at once when there is nothing to do and
+  otherwise runs a long body of calls GCC can see into, so GCC splits it (`nm` shows
+  `split_prepare(SplitState&) [clone .part.0]`) and its exit hook passes another
+  caller than its enter hook. A lambda run by `std::for_each` and a constructor
+  called by `std::make_unique` follow, which no other rule can place. The fixtures
+  assert the depth of every call; the marks fixture also that no line is marked, none
+  stayed `[  pending ]` and each has its duration. With an exit rule that insists on
+  the caller (a first version of the "no record" answer) the lambda and the
+  constructor sat under `split_prepare`, whose line read `[~ unwound ] ~_`; the
+  positional pop got this driver right. Clang does not split.
 - `InlinedConstructorTest` (1 test, default library) and `InlinedConstructorMarksTest`
   (3 tests, LOG_EXCEPTIONS + LOG_ELAPSED variant) — drive
   `inlined_constructor_traced_program.cpp`, compiled at -O2. Scenario A is the shape
@@ -2500,3 +2554,5 @@ The project evolved through these milestones (earliest first):
     Records of frames that are not logged keep a name, and all record names come from the
     debug information: under Clang an inlined std function is an inline host, and the
     search for it stopped at a user function of the same name further down.
+    An exit hook without a record pops nothing, after looking for its frame by the callee
+    alone, since GCC splits functions so that the two hooks pass different callers.

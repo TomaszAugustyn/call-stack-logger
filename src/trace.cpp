@@ -1695,12 +1695,20 @@ void __cyg_profile_func_exit(void *callee, void *caller) {
         const bool tail_called = hook_site == caller;
         const std::size_t index = instrumentation::exiting_record_index(
                 t_state.frames.data(), t_state.frames.size(), key, tail_called, t_state.stack_bounds);
-        reclaim_dead_records(t_state.frames.size() - 1 - index, Reclaim::at_exit);
-        // Copy the record out BEFORE popping so LOG_ELAPSED patches the very line
-        // the enter handler wrote for this frame. pop_back() never shrinks the
-        // vector's capacity, so the hot path stays allocation-free.
-        const FrameRecord record = t_state.frames.back();
-        t_state.frames.pop_back();
+        // An index past the top means that no record of this frame is left (see
+        // exiting_record_index): no record carries its callee at a level the
+        // frame can have. The frame's depth was given back when its record
+        // went. The records on the stack belong to other frames and stay;
+        // `record` stays an unlogged one.
+        FrameRecord record{};
+        if (index < t_state.frames.size()) {
+            reclaim_dead_records(t_state.frames.size() - 1 - index, Reclaim::at_exit);
+            // Copy the record out BEFORE popping so LOG_ELAPSED patches the very
+            // line the enter handler wrote for this frame. pop_back() never
+            // shrinks the vector's capacity, so the hot path stays allocation-free.
+            record = t_state.frames.back();
+            t_state.frames.pop_back();
+        }
         if (record.logged) {
             t_state.current_stack_depth--;
 #ifdef LOG_EXCEPTIONS

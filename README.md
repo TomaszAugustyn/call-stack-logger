@@ -656,7 +656,13 @@ running shallower one. The hooks use that to reclaim what is gone:
   written, so the line lands at its true depth.
 - **At every exit**, the hook looks for the record carrying its own callee,
   caller and level instead of blindly taking the top one; whatever sits above it
-  is dead and is popped along.
+  is dead and is popped along. When no record carries the callee and the
+  caller, the record of the callee at or above the hook's level is the frame:
+  GCC splits some functions at `-O2`, and the two hooks of such a frame pass
+  different callers. When there is none of those either, the frame has no
+  record left, and the hook pops nothing: the record on top belongs to another
+  frame, and taking it would pass the mistake on to that frame and to every
+  frame below it.
 
 The level is the canonical frame address and not the hook's own frame address on
 purpose: the latter also depends on the callee's frame size, so two functions

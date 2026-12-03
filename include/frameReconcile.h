@@ -159,12 +159,11 @@ NO_INSTRUMENT inline std::size_t dead_records_on_catch(const Record* records, st
 // Index of the record that belongs to the frame identified by `key` when that
 // frame EXITS. Every record above the returned index is dead: a frame that
 // exits is the innermost live one, so anything entered after it and still
-// recorded left without its exit hook. Returns count - 1 (the plain positional
-// pop the tracer always did) when no record carries the frame's callee and
-// caller, which keeps today's behavior for frames whose enter was never
-// recorded and for frames on a foreign stack. Among the records that do carry
-// them (recursion produces a contiguous run, one per level, all called from
-// the same site) the frame's own record is found as follows:
+// recorded left without its exit hook.
+//
+// Among the records that carry the frame's callee and caller (recursion
+// produces a contiguous run, one per level, all called from the same site) the
+// frame's own record is found as follows:
 //   * a normally CALLED exit hook resolves to the frame's own level, so the
 //     record with the identical level is the one (only the frame itself can
 //     have exactly that level, dead deeper levels are lower);
@@ -176,6 +175,32 @@ NO_INSTRUMENT inline std::size_t dead_records_on_catch(const Record* records, st
 //   * when neither applies (the level could not be resolved for that hook
 //     site, see frame_level() in trace.cpp), the topmost record of the run is
 //     the frame, as the innermost live level.
+//
+// When NO record carries the callee and the caller, the topmost record with
+// the same CALLEE whose level lies at or above the exit's is the frame. One
+// frame can pass two different callers to its two hooks: GCC splits a function
+// whose body starts with an early return (partial inlining, on at -O2), copies
+// the start with the enter hook into the caller, and leaves the rest, with the
+// exit hook, in a function of its own ("name.part.0"). The enter hook then
+// reads the return address of the function it was copied into, the exit hook
+// that of the split-off part, which points into that function. The record
+// carries the level of the function the start was copied into: above the
+// level of the split-off part, and equal to what a tail-called hook resolves
+// to. A record of the callee BELOW the exit's level belongs to a deeper, dead
+// activation and is not taken.
+//
+// Returns `count` — no record, nothing to pop — when that finds none either.
+// Every enter pushes a record, so the frame's record is gone: it was reclaimed
+// while the frame was still running (a rule misjudged it), or the hook was
+// called by hand without its counterpart. The frame's depth was given back at
+// that moment. Popping the record on top instead, as the positional pairing
+// did, would take a record that belongs to another frame, and that frame's
+// exit would then find none either: one wrong reclaim would shift every later
+// line of the thread. Popping nothing keeps the damage to the one frame.
+//
+// Returns count - 1 (the plain positional pop) for a frame on a foreign stack
+// or under a foreign record: levels cannot be compared across stacks, so the
+// pairing there stays what it always was.
 // `count` must be non-zero.
 template <class Record>
 NO_INSTRUMENT inline std::size_t exiting_record_index(const Record* records, std::size_t count,
@@ -185,10 +210,18 @@ NO_INSTRUMENT inline std::size_t exiting_record_index(const Record* records, std
     if (!on_thread_stack(bounds, key.level) || !on_thread_stack(bounds, records[top].level)) {
         return top;
     }
+    // The topmost record of the callee at or above the exit's level, for the
+    // case that no record carries the caller as well; `count` while none.
+    std::size_t same_callee = count;
     std::size_t first = top;
     while (!same_activation_site(records[first], key)) {
+        const Record& record = records[first];
+        if (same_callee == count && record.callee == key.callee && on_thread_stack(bounds, record.level)
+            && !(stack_address(record.level) < stack_address(key.level))) {
+            same_callee = first;
+        }
         if (first == 0) {
-            return top;
+            return same_callee;
         }
         --first;
     }
