@@ -118,6 +118,15 @@
 #ifndef TRACED_PROGRAM_SOURCE_PATH
     #error "TRACED_PROGRAM_SOURCE_PATH must be defined by CMake"
 #endif
+#ifndef STRAY_EXIT_PROGRAM_PATH
+    #error "STRAY_EXIT_PROGRAM_PATH must be defined by CMake"
+#endif
+#ifndef SPLIT_FUNCTION_PROGRAM_PATH
+    #error "SPLIT_FUNCTION_PROGRAM_PATH must be defined by CMake"
+#endif
+#ifndef SPLIT_FUNCTION_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH
+    #error "SPLIT_FUNCTION_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH must be defined by CMake"
+#endif
 #ifndef INLINED_CONSTRUCTOR_PROGRAM_PATH
     #error "INLINED_CONSTRUCTOR_PROGRAM_PATH must be defined by CMake"
 #endif
@@ -1160,6 +1169,55 @@ TEST(LongjmpTest, CallsAfterAJumpSitAtTheirTrueDepth) {
     EXPECT_EQ(first_depth_of(lines, "loop_marker"), 2) << "the call after the loop sits under jump_loop:\n"
                                                         << content;
     EXPECT_EQ(first_depth_of(lines, "final_marker"), 1) << content;
+}
+
+// ============================================================================
+// An exit hook for a frame that has no record (stray_exit_traced_program.cpp):
+// it pops nothing. Every enter pushes a record, so a frame without one lost it
+// to a rule that reclaimed it too early — or, as in the driver, the hook was
+// called by hand. Taking the record on top instead would hand the mistake on
+// to that record's frame and from there to every frame below it.
+// ============================================================================
+
+TEST(StrayExitTest, ExitHookWithoutARecordLeavesTheOtherFramesAlone) {
+    char tmp_path[] = "/tmp/cslg_stray_exit_XXXXXX";
+    int fd = mkstemp(tmp_path);
+    ASSERT_GE(fd, 0) << "mkstemp failed";
+    close(fd);
+
+    std::string cmd = "CSLG_OUTPUT_FILE=\"" + std::string(tmp_path) + "\" \""
+                    + STRAY_EXIT_PROGRAM_PATH + "\" > /dev/null 2>&1";
+    int ret = system(cmd.c_str());
+    ASSERT_EQ(ret, 0) << "stray_exit_traced_program failed, exit=" << ret;
+
+    std::string content = read_file(tmp_path);
+    unlink(tmp_path);
+    std::vector<std::string> lines = split_lines(content);
+
+    // main(0) -> stray_host(1) -> stray_child(2), then stray_marker(1), twice.
+    // The function named in the stray exit never ran, so it has no line.
+    EXPECT_EQ(content.find("stray_never_entered"), std::string::npos) << content;
+    int hosts = 0;
+    int children = 0;
+    int markers = 0;
+    for (const auto& line : lines) {
+        if (line.find("stray_host") != std::string::npos) {
+            ++hosts;
+            EXPECT_EQ(count_indentation_depth(line), 1) << line << "\n" << content;
+        }
+        if (line.find("stray_child") != std::string::npos) {
+            ++children;
+            EXPECT_EQ(count_indentation_depth(line), 2)
+                    << "the call after the stray exit must stay under stray_host:\n" << content;
+        }
+        if (line.find("stray_marker") != std::string::npos) {
+            ++markers;
+            EXPECT_EQ(count_indentation_depth(line), 1) << line << "\n" << content;
+        }
+    }
+    EXPECT_EQ(hosts, 2) << content;
+    EXPECT_EQ(children, 2) << content;
+    EXPECT_EQ(markers, 2) << content;
 }
 
 // ============================================================================
@@ -3434,6 +3492,99 @@ TEST_F(InlinedStdHostMarksTest, OnlyTheFramesTheExceptionLeftAreMarked) {
     }
     EXPECT_EQ(unwound, 2) << trace_content;
     EXPECT_GT(entries, 10) << trace_content;
+}
+
+// ============================================================================
+// A function whose two hooks pass different callers
+// (split_function_traced_program.cpp, compiled at -O2).
+//
+// GCC splits a function that starts with an early return: the start, with the
+// enter hook, is copied into the caller, the body, with the exit hook, becomes
+// "name [clone .part.0]". The exit hook then passes a return address inside
+// the caller where the enter hook passed the caller's own. The exit rule finds
+// the frame's record by its callee when no record carries the caller as well;
+// without that the record stayed, and the frames entered next were drawn
+// under a function that had returned.
+// ============================================================================
+
+namespace {
+
+// Runs the split-function driver and returns its trace.
+std::string run_split_function_driver(const char* program_path) {
+    char tmp_path[] = "/tmp/cslg_split_function_XXXXXX";
+    int fd = mkstemp(tmp_path);
+    EXPECT_GE(fd, 0) << "mkstemp failed";
+    if (fd < 0) return std::string();
+    close(fd);
+    std::string cmd = "CSLG_OUTPUT_FILE=\"" + std::string(tmp_path) + "\" \"" + program_path
+                    + "\" > /dev/null 2>&1";
+    int ret = system(cmd.c_str());
+    EXPECT_EQ(ret, 0) << "split_function_traced_program failed, exit=" << ret;
+    std::string content = read_file(tmp_path);
+    unlink(tmp_path);
+    return content;
+}
+
+// Depths of the entry lines of the function `name` itself (a name followed by
+// the call site, so that a lambda defined inside the function does not count).
+std::vector<int> depths_of_function(const std::vector<std::string>& lines, const std::string& name) {
+    std::vector<int> depths;
+    for (const auto& line : lines) {
+        if (line.find(" " + name + "  (called from:") != std::string::npos) {
+            depths.push_back(count_indentation_depth(line));
+        }
+    }
+    return depths;
+}
+
+// The tree of the driver: split_process() twice, each with split_prepare(),
+// the lambda for each of the two items and the report's constructor.
+void expect_split_function_tree(const std::string& content) {
+    const std::vector<std::string> lines = split_lines(content);
+    EXPECT_EQ(depths_of_function(lines, "split_process(SplitState&)"), (std::vector<int>{ 1, 1 })) << content;
+    EXPECT_EQ(depths_of_function(lines, "split_prepare(SplitState&)"), (std::vector<int>{ 2, 2 })) << content;
+    std::vector<int> lambdas;
+    for (const auto& line : lines) {
+        if (line.find("::operator()(int) const  (called from:") != std::string::npos) {
+            lambdas.push_back(count_indentation_depth(line));
+        }
+    }
+    EXPECT_EQ(lambdas, (std::vector<int>{ 2, 2, 2, 2 }))
+            << "the lambda was drawn under split_prepare, which had returned:\n" << content;
+    EXPECT_EQ(depths_of_function(lines, "SplitReport::SplitReport(int)"), (std::vector<int>{ 2, 2 }))
+            << content;
+    EXPECT_EQ(depths_of_function(lines, "split_visit(int)"), (std::vector<int>{ 3, 3, 3, 3, 3, 3 }))
+            << content;
+    EXPECT_EQ(depths_of_function(lines, "split_marker()"), (std::vector<int>{ 1, 1 })) << content;
+}
+
+} // namespace
+
+TEST(SplitFunctionTest, EveryCallSitsAtItsDepthInTheDefaultBuild) {
+    expect_split_function_tree(run_split_function_driver(SPLIT_FUNCTION_PROGRAM_PATH));
+}
+
+TEST(SplitFunctionMarksTest, EveryCallSitsAtItsDepth) {
+    expect_split_function_tree(run_split_function_driver(SPLIT_FUNCTION_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH));
+}
+
+// Nothing jumps or throws in the driver: no line may be marked, and every line
+// carries the duration its own exit hook measured.
+TEST(SplitFunctionMarksTest, EveryLineHasItsDurationAndNoMark) {
+    const std::string content = run_split_function_driver(SPLIT_FUNCTION_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH);
+    int entries = 0;
+    for (const auto& line : split_lines(content)) {
+        if (line.find("(called from:") == std::string::npos) continue;
+        ++entries;
+        if (count_indentation_depth(line) > 0) {
+            EXPECT_EQ(tree_glyph_of(line), '|') << "a frame that returned was marked:\n" << line;
+        }
+        EXPECT_EQ(line.find("pending"), std::string::npos)
+                << "an exit hook did not patch its line:\n" << line;
+        EXPECT_EQ(line.find("unwound"), std::string::npos) << line;
+        EXPECT_GE(parse_duration_ns(line), 0) << line;
+    }
+    EXPECT_GT(entries, 15) << content;
 }
 
 // ============================================================================

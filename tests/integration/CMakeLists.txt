@@ -165,6 +165,27 @@ target_compile_features(cslg_longjmp_traced_program PRIVATE cxx_std_17)
 target_link_libraries(cslg_longjmp_traced_program PRIVATE callstacklogger_instrumented)
 cslg_apply_sanitizers(cslg_longjmp_traced_program)
 
+# Stray-exit driver: calls the exit hook by hand for a function that was never
+# entered. An exit that finds no record of its frame must leave the other
+# frames' records alone (see StrayExitTest).
+add_executable(cslg_stray_exit_traced_program stray_exit_traced_program.cpp)
+target_compile_features(cslg_stray_exit_traced_program PRIVATE cxx_std_17)
+target_link_libraries(cslg_stray_exit_traced_program PRIVATE callstacklogger_instrumented)
+cslg_apply_sanitizers(cslg_stray_exit_traced_program)
+
+# Split-function driver: a function GCC splits at -O2 (partial inlining), whose
+# two hooks then pass different callers. The exit hook must still find the
+# frame's record (see SplitFunctionTest). At -O2 in every build type, since the
+# split happens only there; built against the default library and against the
+# LOG_EXCEPTIONS + LOG_ELAPSED variant, where a record left behind also shows
+# as a mark and a missing duration. The variant libraries are defined further
+# down, so the second executable follows them.
+add_executable(cslg_split_function_traced_program split_function_traced_program.cpp)
+target_compile_features(cslg_split_function_traced_program PRIVATE cxx_std_17)
+target_compile_options(cslg_split_function_traced_program PRIVATE -O2)
+target_link_libraries(cslg_split_function_traced_program PRIVATE callstacklogger_instrumented)
+cslg_apply_sanitizers(cslg_split_function_traced_program)
+
 # Throwing-library fixture for the LOG_EXCEPTIONS driver: a shared library built
 # WITHOUT instrumentation whose only function throws. The exception is born in
 # code the tracer never instrumented and is caught by an instrumented frame —
@@ -370,6 +391,17 @@ target_compile_options(cslg_inlined_std_host_traced_program_log_exceptions_elaps
 target_link_libraries(cslg_inlined_std_host_traced_program_log_exceptions_elapsed PRIVATE
     callstacklogger_log_exceptions_elapsed)
 cslg_apply_sanitizers(cslg_inlined_std_host_traced_program_log_exceptions_elapsed)
+
+# The split-function driver (see above) against the LOG_EXCEPTIONS +
+# LOG_ELAPSED variant.
+add_executable(cslg_split_function_traced_program_log_exceptions_elapsed
+    split_function_traced_program.cpp)
+target_compile_features(cslg_split_function_traced_program_log_exceptions_elapsed PRIVATE cxx_std_17)
+target_compile_options(cslg_split_function_traced_program_log_exceptions_elapsed PRIVATE
+    ${INSTRUMENT_FLAGS} -O2)
+target_link_libraries(cslg_split_function_traced_program_log_exceptions_elapsed PRIVATE
+    callstacklogger_log_exceptions_elapsed)
+cslg_apply_sanitizers(cslg_split_function_traced_program_log_exceptions_elapsed)
 
 # Combined-flags variant: both output-content macros defined simultaneously.
 # Exercises LOG_ELAPSED's byte-offset math under the line-layout changes
@@ -586,6 +618,9 @@ target_compile_definitions(cslg_integration_tests PRIVATE
     FILTERED_OVERFLOW_PROGRAM_PATH="$<TARGET_FILE:cslg_filtered_overflow_program>"
     EXCEPTION_TRACED_PROGRAM_PATH="$<TARGET_FILE:cslg_exception_traced_program>"
     LONGJMP_TRACED_PROGRAM_PATH="$<TARGET_FILE:cslg_longjmp_traced_program>"
+    STRAY_EXIT_PROGRAM_PATH="$<TARGET_FILE:cslg_stray_exit_traced_program>"
+    SPLIT_FUNCTION_PROGRAM_PATH="$<TARGET_FILE:cslg_split_function_traced_program>"
+    SPLIT_FUNCTION_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH="$<TARGET_FILE:cslg_split_function_traced_program_log_exceptions_elapsed>"
     GLOBAL_DTOR_PROGRAM_PATH="$<TARGET_FILE:cslg_global_dtor_traced_program>"
     CANCEL_TRACED_PROGRAM_PATH="$<TARGET_FILE:cslg_cancel_traced_program>"
     CANCEL_PROGRAM_LOG_ELAPSED_PATH="$<TARGET_FILE:cslg_cancel_traced_program_log_elapsed>"

@@ -202,10 +202,82 @@ TEST(FrameReconcileTest, ExitSkipsDeadRecordsAboveTheExitingFrame) {
               1u);
 }
 
-TEST(FrameReconcileTest, ExitWithoutAnyRecordOfTheFrameIsPositional) {
+TEST(FrameReconcileTest, ExitWithoutAnyRecordOfTheFramePopsNothing) {
+    // No record carries the exiting frame's callee: its record was reclaimed
+    // while it was still running, or the hook was called by hand. The answer
+    // is "none" (the record count), not the top record, which belongs to
+    // another frame.
     std::vector<Rec> records = { { FN_A, SITE_1, frame(0) }, { FN_B, SITE_2, frame(1) } };
     EXPECT_EQ(instrumentation::exiting_record_index(records.data(), records.size(),
                                                     key(FN_C, SITE_3, frame(2)), false, whole_stack()),
+              records.size());
+    // The same for a tail-called exit hook, for a frame at the level of a
+    // record that is there, and with unknown stack bounds.
+    EXPECT_EQ(instrumentation::exiting_record_index(records.data(), records.size(),
+                                                    key(FN_C, SITE_3, frame(1)), true, whole_stack()),
+              records.size());
+    EXPECT_EQ(instrumentation::exiting_record_index(records.data(), records.size(),
+                                                    key(FN_C, SITE_2, frame(1)), false, unknown_stack()),
+              records.size());
+}
+
+TEST(FrameReconcileTest, ExitWithAnotherCallerTakesTheCalleesRecordAboveItsLevel) {
+    // GCC split C: its start, with the enter hook, was copied into B (level 1),
+    // so C's record has B's caller and B's level. The rest of C is a function
+    // of its own at level 2, whose exit hook passes a return address inside B.
+    const void* const inside_b = ptr(0x2040);
+    std::vector<Rec> records = { { FN_A, SITE_1, frame(0) }, { FN_B, SITE_2, frame(1) },
+                                 { FN_C, SITE_2, frame(1) } };
+    EXPECT_EQ(instrumentation::exiting_record_index(records.data(), records.size(),
+                                                    key(FN_C, inside_b, frame(2)), false, whole_stack()),
+              2u);
+    // A tail-called exit hook resolves to the level of B, the record's own.
+    EXPECT_EQ(instrumentation::exiting_record_index(records.data(), records.size(),
+                                                    key(FN_C, inside_b, frame(1)), true, whole_stack()),
+              2u);
+    // Records above it are dead, as for any exit: a frame the split-off part
+    // called left by longjmp.
+    records.push_back({ FN_A, inside_b, frame(3) });
+    EXPECT_EQ(instrumentation::exiting_record_index(records.data(), records.size(),
+                                                    key(FN_C, inside_b, frame(2)), false, whole_stack()),
+              2u);
+}
+
+TEST(FrameReconcileTest, ExitWithAnotherCallerTakesTheInnermostActivationOfTheCallee) {
+    // The split function is active twice (it calls itself through B): the
+    // exit belongs to the activation entered last.
+    const void* const inside_b = ptr(0x2040);
+    std::vector<Rec> records = { { FN_B, SITE_1, frame(1) }, { FN_C, SITE_1, frame(1) },
+                                 { FN_B, SITE_3, frame(3) }, { FN_C, SITE_3, frame(3) } };
+    EXPECT_EQ(instrumentation::exiting_record_index(records.data(), records.size(),
+                                                    key(FN_C, inside_b, frame(4)), false, whole_stack()),
+              3u);
+}
+
+TEST(FrameReconcileTest, ExitWithAnotherCallerNeverTakesADeeperRecordOfTheCallee) {
+    // The only record of the callee lies BELOW the exit's level: a deeper
+    // activation that left without its exit hook, not the frame that exits.
+    const void* const other_site = ptr(0x2040);
+    std::vector<Rec> records = { { FN_A, SITE_1, frame(0) }, { FN_B, SITE_2, frame(1) },
+                                 { FN_C, SITE_3, frame(3) } };
+    EXPECT_EQ(instrumentation::exiting_record_index(records.data(), records.size(),
+                                                    key(FN_C, other_site, frame(2)), false, whole_stack()),
+              records.size());
+    // With a live activation further out, that one is the frame.
+    records.insert(records.begin() + 1, { FN_C, SITE_1, frame(1) });
+    EXPECT_EQ(instrumentation::exiting_record_index(records.data(), records.size(),
+                                                    key(FN_C, other_site, frame(2)), false, whole_stack()),
+              1u);
+}
+
+TEST(FrameReconcileTest, ExitPrefersTheRecordWithItsOwnCaller) {
+    // A record with the callee AND the caller is the frame, also when a
+    // record with the callee alone lies above it (that one is dead then).
+    const void* const other_site = ptr(0x2040);
+    std::vector<Rec> records = { { FN_A, SITE_1, frame(0) }, { FN_C, SITE_3, frame(1) },
+                                 { FN_C, other_site, frame(1) } };
+    EXPECT_EQ(instrumentation::exiting_record_index(records.data(), records.size(),
+                                                    key(FN_C, SITE_3, frame(1)), false, whole_stack()),
               1u);
 }
 
