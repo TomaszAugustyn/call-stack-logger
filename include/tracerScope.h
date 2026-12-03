@@ -29,8 +29,9 @@ NO_INSTRUMENT void exit_no_instrument_scope(bool previous);
 // RAII: while alive, the calling thread counts as inside the tracer, so
 // __cyg_profile_func_enter/exit return at once. Held by
 //   * the public API entry points (get_call_stack(), instrumentation::resolve(),
-//     resolve_site(), inline_chain_at()) for their whole duration: the resolver
-//     holds s_resolver_mutex while running std container/string template code, and
+//     resolve_site(), inline_chain_at(), inline_evidence_at_enter()) for their
+//     whole duration: the resolver holds s_resolver_mutex while running std
+//     container/string template code, and
 //     under Clang the linker may pick those templates' COMDAT instantiations
 //     from the USER's instrumented TU — a hook firing there would re-lock
 //     s_resolver_mutex on the same thread (a self-deadlock, observed via

@@ -361,3 +361,247 @@ TEST(FrameReconcileTest, DeadRecordsAboveMatchIsZeroWithoutAMatchOrWhenTheMatchI
     const auto only_a = [](const Rec& r) { return r.callee == FN_A; };
     EXPECT_EQ(instrumentation::dead_records_above_match(records.data(), records.size(), frame(1), only_a), 0u);
 }
+
+// -------- the inline chains around an enter hook's call --------
+
+namespace {
+
+using instrumentation::ChainFunction;
+using instrumentation::InlineEnterEvidence;
+
+// A function DWARF names with a linkage name: the full signature is known.
+ChainFunction with_signature(const std::string& name) {
+    ChainFunction function;
+    function.name = name;
+    function.base = std::string(instrumentation::function_base_name(name));
+    function.mangled = true;
+    return function;
+}
+
+// A function DWARF names with a bare DW_AT_name (GCC's internal-linkage
+// functions, C functions): only the base name is known.
+ChainFunction bare(const std::string& name) {
+    ChainFunction function;
+    function.name = name;
+    function.base = name;
+    function.mangled = false;
+    return function;
+}
+
+// The evidence two chains give about `function`, the function that is being
+// entered as the debug information names it at its entry address: the chain
+// inside the hook's call instruction and the chain at the first instruction
+// after it.
+InlineEnterEvidence evidence_for(const ChainFunction& function, const std::vector<ChainFunction>& at_call,
+                                 const std::vector<ChainFunction>& after_call) {
+    InlineEnterEvidence evidence;
+    instrumentation::add_inline_reading(evidence, at_call, function);
+    instrumentation::add_inline_reading(evidence, after_call, function);
+    return evidence;
+}
+
+// A record that also has a base name, as the tracer's FrameRecord does.
+struct NamedRec {
+    const void* level;
+    const std::string* name;
+};
+
+const std::string* name_of(const NamedRec& record) {
+    return record.name;
+}
+
+const std::string NAME_STARTED = "started";
+const std::string NAME_GROUP = "Group";
+const std::string NAME_CHANGES = "Changes";
+const std::string NAME_OTHER = "other";
+
+} // namespace
+
+TEST(FrameReconcileTest, ChainEntryNamesAFunctionByBaseNameAndSignature) {
+    using instrumentation::chain_names_function;
+    const ChainFunction group = with_signature("Group::Group(int)");
+    EXPECT_TRUE(chain_names_function(with_signature("Group::Group(int)"), group));
+    // An overload: same base name, another signature.
+    EXPECT_FALSE(chain_names_function(with_signature("Group::Group(int, int)"), group));
+    EXPECT_FALSE(chain_names_function(with_signature("State::started(int)"), group));
+    // Bare DWARF names have no signature to compare: the base name decides.
+    EXPECT_TRUE(chain_names_function(bare("helper"), bare("helper")));
+    EXPECT_FALSE(chain_names_function(bare("other"), bare("helper")));
+    // One side with a signature, one without (a function the debug information
+    // does not name at its entry address is known by its symbol): base names.
+    EXPECT_TRUE(chain_names_function(bare("helper"), with_signature("(anonymous namespace)::helper(int)")));
+    EXPECT_TRUE(chain_names_function(with_signature("ns::helper(int)"), bare("helper")));
+    // Nothing matches a function without a name.
+    EXPECT_FALSE(chain_names_function(bare(""), bare("")));
+    EXPECT_FALSE(chain_names_function(with_signature("Group::Group(int)"), ChainFunction{}));
+}
+
+TEST(FrameReconcileTest, ChainEntryNamesATemplateByTheNameDwarfHasForIt) {
+    using instrumentation::chain_names_function;
+    // GCC gives a function template with internal linkage a bare name with its
+    // template arguments, at its entry address and in a chain alike. The
+    // symbol table spells the two below "void leave<int>(int)" and
+    // "void run_step<host(int)::{lambda()#1}>(host(int)::{lambda()#1})", which
+    // is why the function is not searched for by the name a trace line prints.
+    EXPECT_TRUE(chain_names_function(bare("leave<int>"), bare("leave<int>")));
+    EXPECT_FALSE(chain_names_function(bare("leave<long>"), bare("leave<int>")));
+    EXPECT_TRUE(chain_names_function(bare("run_step<host(int)::<lambda()> >"),
+                                     bare("run_step<host(int)::<lambda()> >")));
+}
+
+TEST(FrameReconcileTest, ChainsThatStartAtTheFunctionNameItsHost) {
+    // Both chains start at the entering function (Clang; GCC when nothing was
+    // scheduled between the inline-entry marker and the hook call).
+    const std::vector<ChainFunction> chain = { with_signature("Changes::Changes()"),
+                                               with_signature("Group::Group(int)"),
+                                               with_signature("State::started(int)") };
+    const InlineEnterEvidence evidence = evidence_for(with_signature("Changes::Changes()"), chain, chain);
+    EXPECT_TRUE(evidence.names_function);
+    EXPECT_FALSE(evidence.nested_in_itself);
+    EXPECT_EQ(evidence.hosts, std::vector<std::string>({ "Group" }));
+}
+
+TEST(FrameReconcileTest, ChainAtTheCallThatStartsAtTheHostIsNotTakenForTheFunction) {
+    // GCC, a constructor that sets members and then constructs one: the hook
+    // call of the inner constructor counts as code of the outer one, so the
+    // chain at the call lacks the entering function, and its second entry is
+    // the host's host. Only the chain after the call names the function.
+    const std::vector<ChainFunction> at_call = { with_signature("Group::Group(int)"),
+                                                 with_signature("State::started(int)") };
+    const std::vector<ChainFunction> after_call = { with_signature("Changes::Changes()"),
+                                                    with_signature("Group::Group(int)"),
+                                                    with_signature("State::started(int)") };
+    const InlineEnterEvidence evidence =
+            evidence_for(with_signature("Changes::Changes()"), at_call, after_call);
+    EXPECT_TRUE(evidence.names_function);
+    EXPECT_FALSE(evidence.nested_in_itself);
+    EXPECT_EQ(evidence.hosts, std::vector<std::string>({ "Group" }));
+}
+
+TEST(FrameReconcileTest, ChainThatStartsInsideAnInlinedCalleeStillNamesTheHost) {
+    // The first instruction after the hook call already belongs to a function
+    // inlined into the entering one.
+    const std::vector<ChainFunction> at_call = { with_signature("Changes::Changes()"),
+                                                 with_signature("Group::Group(int)") };
+    const std::vector<ChainFunction> after_call = { with_signature("std::vector<int>::vector()"),
+                                                    with_signature("Changes::Changes()"),
+                                                    with_signature("Group::Group(int)") };
+    const InlineEnterEvidence evidence =
+            evidence_for(with_signature("Changes::Changes()"), at_call, after_call);
+    EXPECT_TRUE(evidence.names_function);
+    EXPECT_FALSE(evidence.nested_in_itself);
+    EXPECT_EQ(evidence.hosts, std::vector<std::string>({ "Group" }));
+}
+
+TEST(FrameReconcileTest, ChainsThatDoNotNameTheFunctionSayNothing) {
+    const std::vector<ChainFunction> chain = { with_signature("Group::Group(int)"),
+                                               with_signature("State::started(int)") };
+    const InlineEnterEvidence evidence = evidence_for(with_signature("Changes::Changes()"), chain, chain);
+    EXPECT_FALSE(evidence.names_function);
+    EXPECT_FALSE(evidence.nested_in_itself);
+    EXPECT_TRUE(evidence.hosts.empty());
+    EXPECT_FALSE(evidence_for(with_signature("Changes::Changes()"), {}, {}).names_function);
+}
+
+TEST(FrameReconcileTest, FunctionThatIsNotInlinedHasNoHost) {
+    const std::vector<ChainFunction> chain = { with_signature("State::started(int)") };
+    const InlineEnterEvidence evidence = evidence_for(with_signature("State::started(int)"), chain, chain);
+    EXPECT_TRUE(evidence.names_function);
+    EXPECT_FALSE(evidence.nested_in_itself);
+    EXPECT_TRUE(evidence.hosts.empty());
+}
+
+TEST(FrameReconcileTest, FunctionInlinedIntoItselfIsRecognized) {
+    // GCC inlines recursion: the function follows itself in the chain.
+    const std::vector<ChainFunction> chain = { with_signature("countdown(int)"),
+                                               with_signature("countdown(int)"),
+                                               with_signature("host()") };
+    const InlineEnterEvidence evidence = evidence_for(with_signature("countdown(int)"), chain, chain);
+    EXPECT_TRUE(evidence.names_function);
+    EXPECT_TRUE(evidence.nested_in_itself);
+    EXPECT_EQ(evidence.hosts, std::vector<std::string>({ "countdown", "host" }));
+}
+
+TEST(FrameReconcileTest, DelegatingConstructorIsToldFromItsTargetBySignature) {
+    // Deleg(int) delegates to Deleg(int, int); the target is being entered and
+    // the chain at its hook call starts at the delegating constructor (GCC).
+    const std::vector<ChainFunction> at_call = { with_signature("Deleg::Deleg(int)"),
+                                                 with_signature("host(int)") };
+    const std::vector<ChainFunction> after_call = { with_signature("Deleg::Deleg(int, int)"),
+                                                    with_signature("Deleg::Deleg(int)"),
+                                                    with_signature("host(int)") };
+    const InlineEnterEvidence evidence =
+            evidence_for(with_signature("Deleg::Deleg(int, int)"), at_call, after_call);
+    EXPECT_TRUE(evidence.names_function);
+    EXPECT_FALSE(evidence.nested_in_itself);
+    EXPECT_EQ(evidence.hosts, std::vector<std::string>({ "Deleg" }));
+}
+
+TEST(FrameReconcileTest, SameNamedFunctionsWithoutSignaturesLeaveSeveralCandidates) {
+    // Two overloads with internal linkage under GCC: DWARF has the bare name
+    // "twice" for both, so the chain at the call (which starts at the host)
+    // looks as if it started at the entering function.
+    const std::vector<ChainFunction> at_call = { bare("twice"), bare("host") };
+    const std::vector<ChainFunction> after_call = { bare("twice"), bare("twice"), bare("host") };
+    const InlineEnterEvidence evidence = evidence_for(bare("twice"), at_call, after_call);
+    EXPECT_TRUE(evidence.names_function);
+    EXPECT_TRUE(evidence.nested_in_itself);
+    EXPECT_EQ(evidence.hosts, std::vector<std::string>({ "host", "twice" }));
+}
+
+TEST(FrameReconcileTest, DeadRecordsAboveHostsCountsAboveTheOneHost) {
+    // [started(1), Group(1), dead(1), dead(1)]: Group is the host.
+    std::vector<NamedRec> records = { { frame(0), &NAME_OTHER },
+                                      { frame(1), &NAME_STARTED },
+                                      { frame(1), &NAME_GROUP },
+                                      { frame(1), &NAME_CHANGES },
+                                      { frame(1), &NAME_CHANGES } };
+    EXPECT_EQ(instrumentation::dead_records_above_hosts(records.data(), records.size(), frame(1),
+                                                        std::vector<std::string>({ "Group" }), name_of),
+              2u);
+    // The host is on top: nothing above it.
+    records.resize(3);
+    EXPECT_EQ(instrumentation::dead_records_above_hosts(records.data(), records.size(), frame(1),
+                                                        std::vector<std::string>({ "Group" }), name_of),
+              0u);
+}
+
+TEST(FrameReconcileTest, DeadRecordsAboveHostsTakesWhatEveryCandidateAgreesOn) {
+    // [started(1), Group(1), Changes(1)]: "started" as the host would reclaim
+    // Group and Changes, "Group" only Changes. Group may be alive, so one goes.
+    std::vector<NamedRec> records = { { frame(1), &NAME_STARTED },
+                                      { frame(1), &NAME_GROUP },
+                                      { frame(1), &NAME_CHANGES } };
+    EXPECT_EQ(instrumentation::dead_records_above_hosts(records.data(), records.size(), frame(1),
+                                                        std::vector<std::string>({ "started", "Group" }),
+                                                        name_of),
+              1u);
+    EXPECT_EQ(instrumentation::dead_records_above_hosts(records.data(), records.size(), frame(1),
+                                                        std::vector<std::string>({ "Group", "started" }),
+                                                        name_of),
+              1u);
+}
+
+TEST(FrameReconcileTest, DeadRecordsAboveHostsIsZeroWhenACandidateHasNoRecordOrNoneExists) {
+    const std::string* const no_name = nullptr;
+    std::vector<NamedRec> records = { { frame(1), &NAME_STARTED },
+                                      { frame(1), no_name }, // an unlogged frame: no name
+                                      { frame(1), &NAME_CHANGES } };
+    // No candidate: nothing is known.
+    EXPECT_EQ(instrumentation::dead_records_above_hosts(records.data(), records.size(), frame(1),
+                                                        std::vector<std::string>(), name_of),
+              0u);
+    // One candidate has no record in the group: nothing is known either, even
+    // though the other one would reclaim two records.
+    EXPECT_EQ(instrumentation::dead_records_above_hosts(records.data(), records.size(), frame(1),
+                                                        std::vector<std::string>({ "started", "Group" }),
+                                                        name_of),
+              0u);
+    EXPECT_EQ(instrumentation::dead_records_above_hosts(records.data(), records.size(), frame(1),
+                                                        std::vector<std::string>({ "started" }), name_of),
+              2u);
+    // The search stays inside the group of the level.
+    EXPECT_EQ(instrumentation::dead_records_above_hosts(records.data(), records.size(), frame(2),
+                                                        std::vector<std::string>({ "started" }), name_of),
+              0u);
+}

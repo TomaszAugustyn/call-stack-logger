@@ -687,44 +687,47 @@ void reclaim_dead_inlined_records_above_parent(const instrumentation::FrameKey& 
                          where);
 }
 
-// Reclaims dead records that share the level of the frame ENTERING at `site`
-// (the enter hook's return address, minus one) — frames inlined into the same
-// physical frame that an exception unwound or a longjmp skipped, which the
-// level rules alone cannot tell from live inline hosts. With `chain` the inline
-// chain at that site (innermost first; empty when the site has no DWARF
-// location, in which case nothing is touched):
+// Reclaims dead records that share the level of the frame ENTERING through the
+// hook call that returns to `hook_site` — frames inlined into the same physical
+// frame that an exception unwound or a longjmp skipped, which the level rules
+// alone cannot tell from live inline hosts. What DWARF says about the entering
+// function at that site is the evidence (InlineEnterEvidence in
+// frameReconcile.h, cached per site); when no inline chain there names the
+// function, nothing is known and nothing is touched. Otherwise:
 //   * a top record with the entering frame's own callee, caller and level is a
 //     dead frame that was re-called from the same site after leaving without an
-//     exit hook (a setjmp/longjmp retry loop) — unless the chain shows the
+//     exit hook (a setjmp/longjmp retry loop) — unless a chain shows the
 //     entering function inlined into itself, a recursive inlined copy whose
-//     outer activation that record is;
-//   * then, if the chain names the entering frame's inline host, every record
-//     of the group above the host's record is a dead inlined frame.
+//     outer activation that record may be;
+//   * then every record of the group that lies above the record of the
+//     entering function's inline host is a dead inlined frame. Where the chains
+//     leave more than one candidate for the host, only the records above ALL of
+//     them go (dead_records_above_hosts).
+// Runs for every frame, logged or not: under Clang the inlined functions of
+// the standard library run the hooks and push records without writing a line,
+// and a dead record left under one of them would shield itself from every
+// later rule (and, in a loop that only calls such functions, pile up).
 NO_INSTRUMENT
-void reclaim_dead_inlined_records_on_enter(const instrumentation::FrameKey& key, const void* site, Reclaim where) {
+void reclaim_dead_inlined_records_on_enter(const instrumentation::FrameKey& key, const void* hook_site,
+                                           Reclaim where) {
     if (t_state.frames.empty() || t_state.frames.back().level != key.level
         || !instrumentation::on_thread_stack(t_state.stack_bounds, key.level)) {
         return;
     }
-    const std::vector<std::string>* chain = instrumentation::inline_chain_at(const_cast<void*>(site));
-    if (chain == nullptr || chain->empty()) {
+    const instrumentation::InlineEnterEvidence* evidence = instrumentation::inline_evidence_at_enter(
+            const_cast<void*>(hook_site), const_cast<void*>(key.callee));
+    if (evidence == nullptr || !evidence->names_function) {
         return;
     }
-    const bool recursive_inline = chain->size() >= 2 && (*chain)[0] == (*chain)[1];
-    while (!recursive_inline && !t_state.frames.empty()
+    while (!evidence->nested_in_itself && !t_state.frames.empty()
            && instrumentation::same_activation_site(t_state.frames.back(), key)
            && t_state.frames.back().level == key.level) {
         reclaim_dead_records(1, where);
     }
-    if (chain->size() >= 2) {
-        const std::string& host = (*chain)[1];
-        reclaim_dead_records(instrumentation::dead_records_above_match(
-                                     t_state.frames.data(), t_state.frames.size(), key.level,
-                                     [&host](const FrameRecord& record) {
-                                         return record_has_base_name(record, host);
-                                     }),
-                             where);
-    }
+    reclaim_dead_records(instrumentation::dead_records_above_hosts(
+                                 t_state.frames.data(), t_state.frames.size(), key.level, evidence->hosts,
+                                 [](const FrameRecord& record) { return record.name_base; }),
+                         where);
 }
 
 // Reclaims dead records that share the CATCHER's level: frames inlined into the
@@ -1518,9 +1521,9 @@ void __cyg_profile_func_enter(void *callee, void *caller) {
                                          t_state.stack_bounds),
                                  Reclaim::at_enter);
             // Records at this frame's own level (inlined activations, retry loops)
-            // need the DWARF inline chain to be told apart — cold, cached per site.
-            reclaim_dead_inlined_records_on_enter(key, static_cast<const char*>(hook_site) - 1,
-                                                  Reclaim::at_enter);
+            // need the DWARF inline chains around the hook call to be told apart —
+            // cold, cached per hook site.
+            reclaim_dead_inlined_records_on_enter(key, hook_site, Reclaim::at_enter);
 
             FILE* fp = get_thread_fp();
             if (fp != nullptr) {

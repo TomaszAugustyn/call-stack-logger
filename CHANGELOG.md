@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- **A wrong call tree in optimized builds with GCC.** A function inlined into
+  another shares its physical frame, and the tracer reads the debug
+  information's inline chain at the function's enter hook to find the function
+  it was inlined into. GCC does not always count the hook's call as part of the
+  function it belongs to: when the optimizer moves an instruction of the host
+  between the function's entry and that call (a constructor that sets a few
+  members and then constructs one), the chain there starts at the host. The
+  tracer took the host's own host for the host and removed the record of a
+  frame that was still running. With `LOG_EXCEPTIONS` that frame's line was
+  marked `~_` although nothing had jumped; in every build, each such call left
+  all later lines of the thread one level too shallow, and with `LOG_ELAPSED`
+  durations landed on the wrong lines. The chain is now read at the call and
+  at the first instruction after it, both are searched for the entering
+  function under the name the debug information has for it, and a record is
+  reclaimed only on what they agree on. Found with yaml-cpp at
+  `RelWithDebInfo`: in a trace of 38,404 calls, 168 were drawn under the wrong
+  parent.
+
 ## v1.0
 
 The first numbered release. The library's behavior is the one documented in

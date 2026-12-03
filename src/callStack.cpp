@@ -431,6 +431,36 @@ std::string addressResolver::innermost_base_name(const Lookup& lookup) {
     return std::string(function_base_name(demangle_cxa(name.c_str())));
 }
 
+std::unordered_map<std::string, ChainFunction>& addressResolver::named_function_cache() {
+    static auto* instance = new std::unordered_map<std::string, ChainFunction>();
+    return *instance;
+}
+
+const ChainFunction& addressResolver::named_function(const std::string& name) {
+    auto it = named_function_cache().find(name);
+    if (it == named_function_cache().end()) {
+        ChainFunction function;
+        if (!name.empty()) {
+            function.mangled = name.compare(0, MANGLED_NAME_PREFIX.size(), MANGLED_NAME_PREFIX) == 0;
+            function.name = demangle_cxa(name.c_str());
+            function.base = std::string(function_base_name(function.name));
+        }
+        it = named_function_cache().emplace(name, std::move(function)).first;
+    }
+    return it->second;
+}
+
+const ChainFunction& addressResolver::function_at_entry(const Lookup& lookup) {
+    // The function whose code starts at an address is the OUTERMOST one the
+    // debug information reports there. The name is the one an inline chain
+    // has for a copy of the same function (both lead to one DWARF entry), so
+    // the two compare without any knowledge of how the symbol table spells it.
+    if (!lookup.entries.empty() && !lookup.entries.back().function.empty()) {
+        return named_function(lookup.entries.back().function);
+    }
+    return named_function(lookup.symbol);
+}
+
 std::optional<std::string> addressResolver::resolve_function_name(void* address, const AddressInfo& address_info,
                                                                   NameOf name_of) {
     // An invalid address_info means dladdr() failed for this address (its
@@ -859,6 +889,60 @@ const std::vector<std::string>* addressResolver::resolve_inline_chain(void* addr
     return &it->second;
 }
 
+std::vector<ChainFunction> addressResolver::read_chain_functions(const ObjectFile& object, void* address) {
+    std::vector<ChainFunction> chain;
+    for (const DwarfEntry& entry : look_up(object, address).entries) {
+        if (!entry.function.empty()) {
+            chain.push_back(named_function(entry.function));
+        }
+    }
+    return chain;
+}
+
+std::unordered_map<void*, InlineEnterEvidence>& addressResolver::enter_site_cache() {
+    static auto* instance = new std::unordered_map<void*, InlineEnterEvidence>();
+    return *instance;
+}
+
+const InlineEnterEvidence* addressResolver::resolve_enter_site(void* hook_site, void* callee) {
+    // Same two-phase shape as resolve_no_unwind(): cache under s_resolver_mutex,
+    // dladdr() with the mutex released, lookups and insertion under it again.
+    {
+        std::lock_guard<std::mutex> lock(s_resolver_mutex);
+        auto it = enter_site_cache().find(hook_site);
+        if (it != enter_site_cache().end()) {
+            return &it->second;
+        }
+    }
+    // The site's object comes from the address inside the call: the first
+    // instruction after it is the next byte and lies in the same function. The
+    // callee may live in another object (an inline function whose address
+    // resolves to the executable's copy while a plugin's copy is running).
+    void* const inside_call = inside_call_instruction(hook_site);
+    const AddressInfo site_info = query_address(inside_call);
+    const AddressInfo callee_info = query_address(callee);
+    std::lock_guard<std::mutex> lock(s_resolver_mutex);
+    auto it = enter_site_cache().find(hook_site);
+    if (it == enter_site_cache().end()) {
+        InlineEnterEvidence evidence;
+        // objects() never moves or erases an entry, so both pointers stay valid.
+        const ObjectFile* site_object = nullptr;
+        const ObjectFile* callee_object = nullptr;
+        if (site_info.valid && callee_info.valid) {
+            site_object = ensure_object_loaded(site_info.info, site_info.load_bias);
+            callee_object = ensure_object_loaded(callee_info.info, callee_info.load_bias);
+        }
+        if (site_object != nullptr && callee_object != nullptr) {
+            const Lookup at_entry = look_up(*callee_object, callee);
+            const ChainFunction& function = function_at_entry(at_entry);
+            add_inline_reading(evidence, read_chain_functions(*site_object, inside_call), function);
+            add_inline_reading(evidence, read_chain_functions(*site_object, hook_site), function);
+        }
+        it = enter_site_cache().emplace(hook_site, std::move(evidence)).first;
+    }
+    return &it->second;
+}
+
 std::optional<ResolvedFrame> addressResolver::resolve_no_unwind(void* callee_address, void* caller_address) {
     ResolvedFrameView view;
     if (!resolve_no_unwind(callee_address, caller_address, view)) {
@@ -982,6 +1066,12 @@ const std::vector<std::string>* inline_chain_at(void* address) {
     // Same guard as the other entry points; the hooks already hold it.
     TracerScope guard;
     return addressResolver::resolve_inline_chain(address);
+}
+
+const InlineEnterEvidence* inline_evidence_at_enter(void* hook_site, void* callee) {
+    // Same guard as the other entry points; the enter hook already holds it.
+    TracerScope guard;
+    return addressResolver::resolve_enter_site(hook_site, callee);
 }
 
 } // namespace instrumentation

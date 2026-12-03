@@ -111,6 +111,12 @@
 #ifndef TRACED_PROGRAM_LOG_EXCEPTIONS_INLINED_PATH
     #error "TRACED_PROGRAM_LOG_EXCEPTIONS_INLINED_PATH must be defined by CMake"
 #endif
+#ifndef INLINED_CONSTRUCTOR_PROGRAM_PATH
+    #error "INLINED_CONSTRUCTOR_PROGRAM_PATH must be defined by CMake"
+#endif
+#ifndef INLINED_CONSTRUCTOR_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH
+    #error "INLINED_CONSTRUCTOR_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH must be defined by CMake"
+#endif
 
 namespace {
 
@@ -3156,6 +3162,145 @@ TEST_F(LogExceptionsInlinedTest, CallsFromInlinedInternalLinkageFunctionsSitUnde
         for (const auto& line : lines_of(trace_lines, name)) {
             EXPECT_EQ(tree_glyph_of(line), '|') << "a live frame was reclaimed:\n" << line;
         }
+    }
+}
+
+// ============================================================================
+// Functions inlined into each other where nothing jumps or throws
+// (inlined_constructor_traced_program.cpp, compiled at -O2).
+//
+// A function inlined into another shares its physical frame, so the tracer
+// reads the inline chains around the enter hook's call to find the entering
+// function's inline host, and reclaims what lies above the host's record. The
+// chain at the call does not always start at the entering function: GCC counts
+// the call as code of the HOST as soon as it schedules one of the host's
+// instructions before it (a constructor that sets members and then constructs
+// one). Taking the second entry of such a chain for the host reclaimed the
+// host's own live record. Its line was marked as left by a jump, its exit hook
+// then popped the next record instead, and every later line of the thread sat
+// one level too shallow per such call — in every build, since the
+// reconciliation needs no option.
+// ============================================================================
+
+namespace {
+
+class InlinedConstructorRunner : public LogExceptionsRunner {
+protected:
+    // The tree of the six scenarios, the same in every build of the driver.
+    void expect_every_call_at_its_depth() const {
+        // A: three calls of ConState::started from main, each with the inlined
+        // constructor, the constructor inlined into that, and a normal call.
+        EXPECT_EQ(depths_of(trace_lines, "ConState::started(int)"), (std::vector<int>{ 1, 1, 1 }))
+                << trace_content;
+        EXPECT_EQ(depths_of(trace_lines, "ConGroup::ConGroup(int)"), (std::vector<int>{ 2, 2, 2 }))
+                << trace_content;
+        EXPECT_EQ(depths_of(trace_lines, "ConChanges::ConChanges()"), (std::vector<int>{ 3, 3, 3 }))
+                << "the inner constructor sits under the outer one:\n" << trace_content;
+        EXPECT_EQ(depths_of(trace_lines, "ConState::after()"), (std::vector<int>{ 2, 2, 2 }))
+                << "the call after the constructors sits under ConState::started:\n" << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_marker_a()"), 1) << trace_content;
+        // B: the delegating constructor and its target.
+        EXPECT_EQ(depth_of(trace_lines, "con_deleg_host("), 1) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "ConDeleg::ConDeleg(int)"), 2) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "ConDeleg::ConDeleg(int, int)"), 3) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_deleg_after()"), 2) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_marker_b()"), 1) << trace_content;
+        // C: the forwarding overload and its target.
+        EXPECT_EQ(depth_of(trace_lines, "con_overload_host(int)"), 1) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_twice(int)"), 2) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_twice(long)"), 3) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_overload_after()"), 2) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_marker_c()"), 1) << trace_content;
+        // D: the inlined function entered after the jump sits beside the one that
+        // jumped out, and its own call under it.
+        EXPECT_EQ(depth_of(trace_lines, "con_jump_host(int)"), 1) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_jumper(int)"), 2) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_next()"), 2)
+                << "the record of the function that jumped out was not reclaimed:\n" << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_child()"), 3) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_jump_after()"), 2) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_marker_d()"), 1) << trace_content;
+        // E: three tries of a function template with internal linkage, called
+        // from one place: siblings, not a staircase.
+        EXPECT_EQ(depth_of(trace_lines, "con_retry_host()"), 1) << trace_content;
+        EXPECT_EQ(depths_of(trace_lines, "con_leave<int>(int)"), (std::vector<int>{ 2, 2, 2 }))
+                << "a retry was drawn under the try before it:\n" << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_retry_after()"), 2) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_marker_e()"), 1) << trace_content;
+        // F: scenario D with a template called with a lambda. The host's name
+        // is part of the template's and of the lambda's, so the three lines
+        // are counted together: the host, the template beside the function
+        // that jumped out, the lambda under the template.
+        EXPECT_EQ(depths_of(trace_lines, "con_step_host(int)"), (std::vector<int>{ 1, 2, 3 }))
+                << "the record of the function that jumped out was not reclaimed:\n" << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_leaper(int)"), 2) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_step_child()"), 4) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_step_after()"), 2) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_marker_f()"), 1) << "at the end:\n" << trace_content;
+    }
+};
+
+class InlinedConstructorTest : public InlinedConstructorRunner {
+protected:
+    void SetUp() override { run_driver(INLINED_CONSTRUCTOR_PROGRAM_PATH); }
+};
+
+class InlinedConstructorMarksTest : public InlinedConstructorRunner {
+protected:
+    void SetUp() override { run_driver(INLINED_CONSTRUCTOR_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH); }
+};
+
+} // namespace
+
+TEST_F(InlinedConstructorTest, EveryCallSitsAtItsDepthInTheDefaultBuild) {
+    expect_every_call_at_its_depth();
+}
+
+TEST_F(InlinedConstructorMarksTest, EveryCallSitsAtItsDepth) {
+    expect_every_call_at_its_depth();
+}
+
+// Only the functions that call longjmp left without their exit hook: con_jumper
+// (D), the three tries of con_leave (E) and con_leaper (F). A mark on any other
+// line means a live record was reclaimed; a placeholder that stayed means an
+// exit hook found another frame's record on top.
+TEST_F(InlinedConstructorMarksTest, OnlyTheFramesThatJumpedOutAreMarked) {
+    int entries = 0;
+    int jumpers = 0;
+    for (const auto& line : trace_lines) {
+        if (line.find("(called from:") == std::string::npos) continue;
+        ++entries;
+        const bool jumper = line.find("con_jumper(int)") != std::string::npos
+                         || line.find("con_leave<int>(int)") != std::string::npos
+                         || line.find("con_leaper(int)") != std::string::npos;
+        jumpers += jumper ? 1 : 0;
+        if (count_indentation_depth(line) > 0) {
+            EXPECT_EQ(tree_glyph_of(line), jumper ? '~' : '|') << line;
+        }
+        EXPECT_EQ(line.find("pending"), std::string::npos)
+                << "an exit hook did not patch its line:\n" << line;
+        EXPECT_EQ(line.find("unwound") != std::string::npos, jumper) << line;
+    }
+    EXPECT_EQ(jumpers, 5) << trace_content;
+    EXPECT_GT(entries, 30) << trace_content;
+}
+
+// Each exit hook patched the line of its own frame: a constructor cannot take
+// longer than the function it is inlined into.
+TEST_F(InlinedConstructorMarksTest, DurationsOfTheNestedConstructorsAreOrdered) {
+    const std::vector<std::string> started = lines_of(trace_lines, "ConState::started(int)");
+    const std::vector<std::string> group = lines_of(trace_lines, "ConGroup::ConGroup(int)");
+    const std::vector<std::string> changes = lines_of(trace_lines, "ConChanges::ConChanges()");
+    ASSERT_EQ(started.size(), 3u) << trace_content;
+    ASSERT_EQ(group.size(), 3u) << trace_content;
+    ASSERT_EQ(changes.size(), 3u) << trace_content;
+    for (size_t i = 0; i < started.size(); ++i) {
+        const long long outer = parse_duration_ns(started[i]);
+        const long long middle = parse_duration_ns(group[i]);
+        const long long inner = parse_duration_ns(changes[i]);
+        EXPECT_GE(inner, 0) << changes[i];
+        EXPECT_GE(middle, inner) << group[i] << "\n" << changes[i];
+        EXPECT_GE(outer, middle) << started[i] << "\n" << group[i];
     }
 }
 

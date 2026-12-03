@@ -50,6 +50,10 @@ namespace instrumentation {
 template <typename Value, std::size_t SLOTS>
 struct FrontCache; // frontCache.h, included by callStack.cpp only
 
+// frameReconcile.h, included by callStack.cpp and trace.cpp only
+struct ChainFunction;
+struct InlineEnterEvidence;
+
 struct addressResolver {
 public:
     /// What the resolver knows about one registered object file (an entry of
@@ -153,6 +157,18 @@ public:
     NO_INSTRUMENT
     static const std::vector<std::string>* resolve_inline_chain(void* address);
 
+    /// What DWARF says about the function `callee` being entered through the
+    /// hook call that returns to `hook_site`: which chains name it, whether it
+    /// may be inlined into itself, and the candidates for its inline host (see
+    /// InlineEnterEvidence in frameReconcile.h for why one chain is not
+    /// enough). Two chains are read, inside the hook's call instruction and at
+    /// the first instruction after it, and searched for the function as the
+    /// debug information names it at its entry address (function_at_entry).
+    /// Memoized per hook site — a site passes one callee — and valid for the
+    /// process lifetime like the other cache entries.
+    NO_INSTRUMENT
+    static const InlineEnterEvidence* resolve_enter_site(void* hook_site, void* callee);
+
     /// The dladdr() result for an address plus the containing object's load
     /// bias, both obtained OUTSIDE s_resolver_mutex (dladdr takes glibc's
     /// loader lock — see the lock-order note in resolve_no_unwind()). `valid`
@@ -224,6 +240,25 @@ private:
     NO_INSTRUMENT
     static std::string innermost_base_name(const Lookup& lookup);
 
+    /// A function by the name the debug information (or, failing that, the
+    /// symbol table) reports for it: demangled, with its base name and whether
+    /// it was a linkage name; all empty for an empty name. Memoized by that
+    /// name in named_function_cache(), because the same few functions appear
+    /// in the inline chains of thousands of hook sites and demangling a
+    /// template-heavy name costs more than the lookup that produced it. Must
+    /// be called with s_resolver_mutex held; the reference stays valid for the
+    /// process lifetime.
+    NO_INSTRUMENT
+    static const ChainFunction& named_function(const std::string& name);
+
+    /// The function whose code starts at the address `lookup` was made for,
+    /// as the debug information names it: the outermost DWARF function there
+    /// (a linkage name where it has one, else the bare name), the symbol
+    /// table's name where DWARF has none. An empty name when nothing names it.
+    /// Must be called with s_resolver_mutex held.
+    NO_INSTRUMENT
+    static const ChainFunction& function_at_entry(const Lookup& lookup);
+
     /// Names the callee from `address_info`, the dladdr() result for
     /// callee_address (`valid` false when dladdr() failed). Must be called
     /// with s_resolver_mutex held; the dladdr() call itself is made by
@@ -279,6 +314,14 @@ private:
     /// result obtained outside the mutex.
     NO_INSTRUMENT
     static std::vector<std::string> read_inline_chain(void* address, const AddressInfo& address_info);
+
+    /// The functions containing `address` as DWARF names them, innermost first,
+    /// for resolve_enter_site(): the name libbacktrace reports for each level,
+    /// demangled, with its base name and whether it was a linkage name. Levels
+    /// DWARF does not name are left out; empty when it names none. Must be
+    /// called with s_resolver_mutex held.
+    NO_INSTRUMENT
+    static std::vector<ChainFunction> read_chain_functions(const ObjectFile& object, void* address);
 
     NO_INSTRUMENT
     static std::string get_argv0();
@@ -393,14 +436,31 @@ private:
     }
 
     /// Inline chains per address (resolve_inline_chain). Consulted only when
-    /// the frame reconciliation meets records at the current frame's own level
-    /// (inlined activations, catches), so it stays small. Leaked and protected
-    /// by s_resolver_mutex like the other caches.
+    /// an exception is caught in a frame that has records at its own level
+    /// (LOG_EXCEPTIONS), so it stays small. Leaked and protected by
+    /// s_resolver_mutex like the other caches.
     NO_INSTRUMENT
     static std::unordered_map<void*, std::vector<std::string>>& inline_chain_cache() {
         static auto* instance = new std::unordered_map<void*, std::vector<std::string>>();
         return *instance;
     }
+
+    /// What DWARF says at each enter-hook site (resolve_enter_site). Consulted
+    /// when a frame is entered whose level equals that of the record on top
+    /// (an inlined function, a retry loop), so it is bounded by the hook call
+    /// sites of such functions; leaked and protected by s_resolver_mutex like
+    /// the other caches. Defined in callStack.cpp, where the value type is
+    /// complete.
+    NO_INSTRUMENT
+    static std::unordered_map<void*, InlineEnterEvidence>& enter_site_cache();
+
+    /// The functions named_function() has seen, by the name they were reported
+    /// under. Bounded by the number of distinct functions in the inline chains
+    /// read at enter-hook sites; leaked and protected by s_resolver_mutex like
+    /// the other caches. Defined in callStack.cpp, where the value type is
+    /// complete.
+    NO_INSTRUMENT
+    static std::unordered_map<std::string, ChainFunction>& named_function_cache();
 
     /// argv[0] as read from /proc/self/cmdline. Lazily initialized on first
     /// resolve (programs that never resolve don't read the file at all).
@@ -454,8 +514,15 @@ NO_INSTRUMENT
 std::string demangle_symbol(const char* mangled);
 
 /// The inline chain at `address` (see addressResolver::resolve_inline_chain), for
-/// the frame reconciliation of frames that share a physical frame.
+/// the frame reconciliation at a catch: the frames inlined into the catcher.
 NO_INSTRUMENT
 const std::vector<std::string>* inline_chain_at(void* address);
+
+/// What DWARF says about the function `callee` entered through the hook call
+/// that returns to `hook_site` (see addressResolver::resolve_enter_site), for
+/// the frame reconciliation at the enter of a function that shares its
+/// physical frame with the record on top.
+NO_INSTRUMENT
+const InlineEnterEvidence* inline_evidence_at_enter(void* hook_site, void* callee);
 
 } // namespace instrumentation

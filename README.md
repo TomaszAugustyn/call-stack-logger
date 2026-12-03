@@ -678,11 +678,21 @@ The inline chain at a site, the list of functions inlined into each other
 there, comes from the same debug information the resolver already reads for line
 numbers: at a catch, its innermost entry is the function that caught, and every
 record above that function's record at the same level is dead; at an enter,
-the entry after the innermost is the entering function's host, with the same
-rule; and the function containing a call site names a normal call's parent, so
-dead inlined frames above the parent's record are reclaimed before the call's
+the function that follows the entering one in the chain is its host, with the
+same rule; and the function containing a call site names a normal call's parent,
+so dead inlined frames above the parent's record are reclaimed before the call's
 line is written. The chains are resolved once per site and cached, from DWARF 4
 and DWARF 5 alike, so Clang's default debug format needs no option.
+
+At an enter the chain is read twice, inside the hook's call instruction and at
+the first instruction after it, and both are searched for the entering function
+under the name the debug information has for it at its own address.
+A hook call is not always counted as part of the function it belongs to: GCC
+gives the call no scope of its own, so when the optimizer moves an instruction
+of the host between the function's entry and its hook call — a constructor that
+sets a few members and then constructs one — the chain at the call starts at
+the host. A record is reclaimed only on what the chains that name the entering
+function agree on, and when none names it, nothing is reclaimed there.
 
 ### Marking the frames that did not return ###
 
@@ -784,9 +794,9 @@ What this does not cover, and what happens instead:
   site** at the same level is reclaimed on re-entry, DWARF permitting: the
   inline chain shows whether the re-entered function is a recursive inlined
   copy of the stale record (kept) or a fresh activation (the stale record is
-  dead). Where the site has no DWARF location the record is kept until the
-  frame containing the loop returns, with one extra indentation level per
-  iteration meanwhile.
+  dead). Where the site has no DWARF location, or no chain read there names the
+  function, the record is kept until the frame containing the loop returns, with
+  one extra indentation level per iteration meanwhile.
 - **Fibers and stackful coroutines** switch stacks within one thread. The
   tracer's frame stack interleaves their frames, and the level rules never
   touch them: they only ever compare frames on the thread's own stack (found
