@@ -73,7 +73,8 @@ Address resolution happens in stages (implemented in `src/callStack.cpp`):
    away from cannot be re-opened by that name (`DlopenPluginTest`), a library
    `dlopen()`ed after the first lookup is unknown to the state, and a PIE or a
    plugin given as `filename` is not registered at its own base. The extension
-   therefore includes libbacktrace's `elf.c` (unmodified, compiled in its place)
+   therefore includes libbacktrace's `elf.c` (compiled in its place; what it
+   includes is the corrected copy `elf_corrected.c`, see "The corrections")
    to call the internal `elf_add()` — the per-file registration behind both the
    executable path and the `dl_iterate_phdr` callback — with `exe = 0` and the
    given base, then installs the chain walkers (`elf_syminfo`, the DWARF
@@ -145,8 +146,17 @@ Address resolution happens in stages (implemented in `src/callStack.cpp`):
    `DamagedObjectTest.DeletedPluginFileIsReportedNotRead`,
    `DamagedObjectTest.FilePlantedUnderTheDeletedMappingsNameIsNotRead` and
    `DamagedObjectTest.VdsoIsNotLookedUpInTheCurrentDirectory`.
-   **The one correction to libbacktrace** (`third_party/libbacktrace/CMakeLists.txt`).
-   `read_lnct()` in `dwarf.c`, the reader of DWARF 5 line tables, joins a file
+   **The corrections to libbacktrace** (`third_party/libbacktrace/CMakeLists.txt`).
+   Two files are compiled from copies that configure writes into the build tree
+   (`cslg_write_corrected_copy()`: reads the pinned file, replaces each text,
+   FATAL_ERROR unless it occurs exactly once, puts a note in front that says it
+   is a changed copy, writes the copy only when its content differs; the texts
+   are passed by variable name, since C code has `;` in it). The
+   downloaded tree stays untouched and its SHA-256 check stays as it is; the
+   copies lie under `_deps/`, so the coverage filter drops them like the rest.
+   libbacktrace's own repository had none of the corrections on 3 December 2026
+   (its `dwarf.c` and `elf.c` were identical to the pinned ones).
+   (1) `read_lnct()` in `dwarf.c`, the reader of DWARF 5 line tables, joins a file
    entry's directory and path without looking whether the path is already
    complete; the reader for DWARF 2 to 4 in the same file checks
    `IS_ABSOLUTE_PATH`. Clang lists a unit's main source file by its complete
@@ -154,22 +164,70 @@ Address resolution happens in stages (implemented in `src/callStack.cpp`):
    directory but the root (its `CGDebugInfo` strips a common prefix otherwise,
    which is why a build directory inside the source tree never showed it), so
    every call site in such a `.cpp` file read
-   `<build directory>//<complete source path>`. Configure reads the pinned
-   `dwarf.c`, replaces the three lines of that test (FATAL_ERROR unless they
-   occur exactly once), puts a note in front that says it is a changed copy,
-   writes the copy to `_deps/cslg_libbacktrace-build/dwarf.c` only when its
-   content differs, and compiles the copy in place of the original. The
-   downloaded tree stays untouched and its SHA-256 check stays as it is; the
-   copy lies under `_deps/`, so the coverage filter drops it like the rest.
-   libbacktrace's own repository had the same code on 2 December 2026.
+   `<build directory>//<complete source path>`. The copy,
+   `_deps/cslg_libbacktrace-build/dwarf.c`, is compiled in place of the
+   original.
    NOT corrected: neither reader makes a RELATIVE directory entry absolute, so a
    source compiled by a relative path keeps a relative call site with GCC and a
    header found through a relative include directory with both (CMake passes
-   complete paths). Pinned by `RemappedSourcePathTest` (the traced program
+   complete paths). libbfd made such paths complete (`addr2line` 2.46 on the
+   same binary), so a program compiled by relative paths, with a hand-written
+   Makefile say, printed complete call sites with the releases before v1.0 and
+   prints relative ones since. Pinned by `RemappedSourcePathTest` (the traced program
    compiled with `-fdebug-prefix-map`, so that its source shares only the root
    with any build directory). `IntegrationTest.CallSitesNameTheSourceFileItself`
    checks the same on the default program, where the defect shows only in a
    layout whose source and build directories share nothing but the root.
+   (2) `elf_fetch_bits()` in `elf.c` refills the bit buffer of the zlib inflater
+   (and of the zstd reader's table descriptions) with four bytes whenever fewer
+   than 15 bits are left, and gave up when fewer than four bytes of input
+   remained. A valid zlib stream gets there. The packed data is followed by a
+   four-byte Adler-32 checksum, and the inflater reads at four-byte boundaries
+   of the stream's ADDRESS. When the stream ends three bytes past such a
+   boundary, the buffer holds one byte of the checksum plus what is left of the
+   data; when the next code is due and that is 14 bits or fewer (the remaining
+   codes and the padding of the last byte take 6 bits or fewer: the short codes
+   of a small section's small tables), the refill failed with three bytes
+   unread. `elf_uncompress_chdr()` then leaves the section empty, and without
+   `.debug_line_str` or `.debug_str` none of the file's DWARF data can be read
+   ("DW_FORM_line_strp out of range"): every call site inside the file read
+   `function:???`. Whether a section meets the condition depends on its content,
+   which includes the build directory's path:
+   `CompressedDebugSectionsTest.ZlibCompressedLinesResolve` failed in the
+   compose services `sanitize-asan` and `sanitize-tsan` (build directories
+   `build-asan` and `build-tsan`) and passed in the other eight that run it.
+   Of 20,000 random
+   valid streams, compared with zlib under ASan and UBSan, the pinned inflater
+   rejected 2,210 at that one position and none at the other three, and the
+   corrected one none. The copy takes the last one to three bytes one at a time
+   and fails only when that still leaves fewer than 15 bits, which a valid
+   stream never does (the checksum alone is 32 bits). The function's contract,
+   15 bits on success, is unchanged.
+   (3) A second change in the same reader, which the first one made necessary.
+   After a stored block `elf_zlib_inflate()` walks its read pointer on to the
+   next four-byte boundary without looking at the end of the input, so a stream
+   that is cut off right after such a block (what zlib writes at a flush: a
+   damaged file) made it read up to three bytes past the input. The pinned
+   refill stopped such a stream before the walk when it ended three bytes past
+   a boundary, and let it through at one and two bytes past; with (2) all three
+   got through. The copy stops the walk at the end of the input. A valid stream
+   is not affected, its checksum follows the block. Inside the library the read
+   could not fault (it stays inside the four-byte word, and the input is a view
+   of a mapped file), but a sanitizer build of the unit tests reports it.
+   The copy is written as
+   `_deps/cslg_libbacktrace-build/corrected/elf_corrected.c`, under a name of
+   its own: `src/backtraceExtension.c` finds it by `#include`, and under the
+   name `elf.c` the order of the include directories would decide which of the
+   two files is compiled. That directory is a PRIVATE include directory of
+   `cslg_libbacktrace`. Pinned by `ZlibInflateTest` (unit tests, through
+   libbacktrace's own test entry point `backtrace_uncompress_zdebug()`).
+   Seen by an independent review on the way and NOT corrected, all in the
+   pinned code as much as in the copy: the zstd reader mis-reads some valid
+   frames with very few distinct byte values at some alignments (wrong output,
+   a rejection or a write out of bounds; none among 10,038 frames made from
+   real debug sections), two damaged zstd frames out of 49,490 kept it busy for
+   more than 15 seconds, and a three-byte zlib stream with an unpacked size of
+   zero makes the checksum test read one byte before the input.
    **The load-bias rule:** the base handed to `elf_add()` is `link_map::l_addr`,
    never `dli_fbase`. The two coincide for PIEs and shared objects and differ
    for a non-PIE executable (bias 0, map start 0x400000), where every lookup
@@ -1209,7 +1267,7 @@ call-stack-logger/
 |   |-- main.cpp                # Demo program exercising various C++ features
 |-- third_party/
 |   |-- libbacktrace/
-|       |-- CMakeLists.txt      # FetchContent download of the pinned commit (SHA-256 checked), static library cslg_libbacktrace
+|       |-- CMakeLists.txt      # FetchContent download of the pinned commit (SHA-256 checked), the corrected copies of dwarf.c and elf.c, static library cslg_libbacktrace
 |       |-- LICENSE             # libbacktrace's BSD-3-Clause license text
 |       |-- config/config.h     # Hand-written configuration (replaces the configure script's output)
 |       |-- config/backtrace-supported.h
@@ -1236,6 +1294,8 @@ call-stack-logger/
 |   |   |-- test_pretty_time.cpp # Tests for utils::pretty_time() and to_ms()
 |   |   |-- test_std_symbol_filter.cpp # Tests for is_std_library_symbol() mangled-name parsing
 |   |   |-- test_trace_file_path.cpp # Tests for resolve_base_trace_path + make_absolute_trace_path + build_trace_filename
+|   |   |-- test_zlib_inflate.cpp # Tests for the zlib inflater of the vendored libbacktrace (the corrected copy of elf.c)
+|   |   |-- zlib_inflate_hook.c # C file that hands a compressed section to that inflater through libbacktrace's test entry point
 |   |-- integration/
 |       |-- CMakeLists.txt      # Traced programs + integration test runner
 |       |-- traced_program.cpp  # Instrumented single-threaded program for testing
@@ -1436,7 +1496,8 @@ symbolizer's name in `resolve_function_name()` — the latter catches
 symbols with no (or a different, nearest-exported) dynamic symbol.
 
 ### `src/backtraceExtension.c`
-The extension of libbacktrace: includes the pinned `elf.c` and exports
+The extension of libbacktrace: includes `elf_corrected.c`, the copy of the pinned
+`elf.c` with the corrected zlib inflater that configure writes into the build tree, and exports
 `cslg_backtrace_create_state()` (a THREADED state with the lazy executable
 discovery disabled, one per object file) and
 `cslg_backtrace_add_file(state, path, load_bias, …)` (registers one ELF file
@@ -1762,6 +1823,22 @@ Test pure/deterministic functions from the include headers:
   coexist; two keys of one slot (found by searching for a collision) evict each
   other; slots stay in range; 256 addresses 8 bytes apart occupy at least 200 of
   the 1024 slots (a plain modulus would pile them up).
+- `test_zlib_inflate.cpp` (`ZlibInflateTest`, 4 tests) — the zlib inflater of the
+  vendored libbacktrace, reached through `zlib_inflate_hook.c`, a C file in a static
+  library of its own (`cslg_zlib_inflate_hook`, so that libbacktrace's include
+  directories stay out of the C++ tests) that calls libbacktrace's test entry point
+  `backtrace_uncompress_zdebug()`. Four streams the uncorrected inflater rejects when
+  they end three bytes past a four-byte boundary (the `.debug_line_str` section that
+  was found unreadable, a string table in one block, the same in two blocks with a
+  stored block between them, and 17 letters packed without matches) are placed at
+  all four positions, each in a heap block that ends with the stream's last byte, so
+  that a sanitizer build also reports a read past the input. Every one must unpack to
+  its text; cut at every length, and with one byte changed, every one must be
+  rejected; and a stream that stops after the empty stored block of a flush, with up
+  to three bytes behind it, must be rejected at every position. Against the pinned
+  `elf.c` the first test fails for each of the four streams at exactly that position,
+  and a build with the address sanitizer reports the read past the input in the cut
+  test, as it does with the first of the two changes alone.
 
 ### Integration Tests (`tests/integration/`)
 
@@ -2556,3 +2633,6 @@ The project evolved through these milestones (earliest first):
     search for it stopped at a user function of the same name further down.
     An exit hook without a record pops nothing, after looking for its frame by the callee
     alone, since GCC splits functions so that the two hooks pass different callers.
+    `elf.c` is compiled from a copy whose zlib inflater reads the last bytes of a stream
+    one at a time: a valid stream that ended three bytes past a four-byte boundary could
+    be rejected, which made a test depend on the name of the build directory.

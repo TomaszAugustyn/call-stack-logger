@@ -31,8 +31,9 @@ without network access, unpack that commit somewhere and pass
 `0b9b49cf4a2c9229fc052d6716e1528b2f23e91a`; its archive is
 `https://github.com/ianlancetaylor/libbacktrace/archive/0b9b49cf4a2c9229fc052d6716e1528b2f23e91a.tar.gz`.
 Configure checks that the files it compiles are that commit's, however they
-arrived. One of them, `dwarf.c`, is compiled from a copy with one correction
-(complete paths in DWARF 5 line tables; `THIRD_PARTY.md` has the details).
+arrived. Two of them, `dwarf.c` and `elf.c`, are compiled from corrected copies
+(complete paths in DWARF 5 line tables, and the last bytes of a zlib-compressed
+debug section; `THIRD_PARTY.md` has the details).
 
 Optional: the debug symbols of the C library (`libc6-dbg` on Debian and Ubuntu,
 `glibc-debuginfo` on Fedora) give the frames inside libc — the caller of `main`, for
