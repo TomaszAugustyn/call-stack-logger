@@ -81,16 +81,18 @@ def trace_digest(
     """A shortened call tree of the most recent run of a call-stack-logger trace, within a size limit.
 
     One tree per thread, main thread first, at most `budget` characters (default 8000).
-    Adjacent identical calls are folded into one line marked xN; below `depth` levels a
-    subtree becomes one summary line; `focus` keeps only the paths to calls whose name
+    Adjacent identical calls are folded into one line marked xN; a subtree more than
+    `depth` levels below the root line becomes one summary line; `focus` keeps only the
+    paths to calls whose name
     contains that text, with their subtrees, and hides those calls last when the budget
     is tight (a summary line that stands for some of them says how many). When `focus`
     matches several functions, the header lists them with their counts: choose the
     narrowest name, a name with its class works. `flat`, with `focus`, returns the
     matching calls as a list and no tree: one line per call in the order they were
     made, with the function each was made in and which call from its line that was.
-    `thread` shows one thread (the thread ID from the file's header). Frames still pending, exception events and frames an
-    exception or longjmp left are never hidden. The last line says what was hidden. Use
+    `thread` shows one thread (the thread ID from the file's header). Frames still
+    pending, exception events and frames an exception or longjmp left are never hidden.
+    The last line says what was hidden. Use
     it to see what a run did instead of reading the whole trace file. For a directory
     it lists the trace files and asks for one. Standard-library type names are printed
     in short form and call sites relative to the project's directory; `full_names`

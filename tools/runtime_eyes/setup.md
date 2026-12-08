@@ -15,35 +15,54 @@ Start at the first step that is not done yet. A project that is traced
 already starts at step 4, a trace file that exists already at step 6.
 
 1. If the user has a build of the program, reproduce the problem with it
-   once. Note the command, its exit status and what it prints on standard
-   error. Make the input as small as it can be and still show the problem: a
-   trace grows fast. Look into that build's `CMakeCache.txt` for options the
-   user set, and give the trace build the same ones. The traced run of step 5
-   must end the same way; if it does not, see "When the traced run ends
-   differently".
+   once. Note the command, its exit status and what it prints, on standard
+   output and on standard error. Make the input as small as it can be and
+   still show the problem: a trace grows fast. Look into that build's
+   `CMakeCache.txt` for what the user set: the project's own options (entries
+   whose names do not start with `CMAKE_`), the compiler, `CMAKE_CXX_FLAGS`, a
+   toolchain file. Give the trace build the same, except the build type,
+   which step 4 chooses. Note the user's build type all the same: a `Release`
+   build has the program's asserts off. The traced run of step 5 must end the
+   same way; if it does not, see "When the traced run ends differently".
 2. Ask the user ("Ask the user first"), and say in the same message what a
    trace holds and where it goes ("Privacy"). Without a yes, stop here. A yes
    that the request already holds counts: do not ask again, and put the points
    of both sections into your answer.
-3. Decide how the project gets traced ("Trace the project"): without editing
-   it, or with a block in its CMake file.
+3. If the project is a git repository, run `git status --short --ignored`
+   in it and keep what it prints: step 8 compares with it. Then decide how
+   the project gets traced ("Trace the project"): without editing it, or with
+   a block in its CMake file.
 4. Configure and build in a build directory of its own, with `Debug`,
    `LOG_ELAPSED=ON` and `LOG_EXCEPTIONS=ON` ("Configure and build").
 5. Run the program the way that shows the problem, with the trace written
    into that build directory ("Where the trace appears"). Run it directly, not
-   through a pipe. Note its exit status and keep what it prints on standard
-   error: the trace holds neither, and the crash tail says how to read the
-   status.
+   through a pipe: after `program | tail` the shell reports the exit status
+   of `tail`. Sending its output into files is fine. Note its exit status and
+   keep what it prints: the trace holds neither, and the crash tail says how
+   to read the status.
 6. Read the trace: the crash tail when the program ended unexpectedly, the
-   digest for the flow of a run. The runtime-eyes skill has the commands and
-   how to read their output in its sections 3 and 4; with the MCP server the
-   two are the tools `trace_crash_tail` and `trace_digest`. If no trace
-   appeared, or it has no call lines, see "No trace, or an empty one".
+   digest for the flow of a run. The runtime-eyes skill has the commands, how
+   to read their output and three ways to find the place in its sections 3 to
+   5; with the MCP server the two are the tools `trace_crash_tail` and
+   `trace_digest`. If no trace appeared, or it has no call lines, see "No
+   trace, or an empty one".
 7. Only if the user asked for a fix: change the code, build and run again,
    and read the new trace to confirm.
 8. When the question is answered, remove what you added and check that
    nothing is left ("Removing the instrumentation afterwards"). Tell the user
    what you added and what you removed.
+
+Apart from the finding itself, your answer to the user holds:
+
+- what you added and what you removed;
+- the license, that the traced build was a diagnostic build, and the privacy
+  notice, when the request already held the yes and you asked nothing
+  (step 2);
+- which copy of the library you used, when it was not the pinned release;
+- that the traced run ended another way than the user's, when it did;
+- "frames active when the process ended" where you might write "crash",
+  unless the exit status or the user confirms a crash;
+- that a position such as "the fourth entry" comes from a count of calls.
 
 ## Ask the user first
 
@@ -153,8 +172,13 @@ cmake -S <project> -B <work>/build-trace -DCMAKE_PROJECT_<name>_INCLUDE=<work>/t
 cmake --build <work>/build-trace --parallel
 ```
 
-Give the file's complete path. With the block, in the project's root folder,
-where its top `CMakeLists.txt` is:
+Give the file's complete path. If the configure step ends with `CMake
+Warning: Manually-specified variables were not used by the project` and the
+list names `CMAKE_PROJECT_<name>_INCLUDE`, the file was not read: `<name>` is
+not spelled as in `project()`. The step exits with status 0 all the same.
+
+With the block, in the project's root folder, where its top `CMakeLists.txt`
+is:
 
 ```bash
 cmake -B build-trace -DMY_APP_TRACE=ON -DCMAKE_BUILD_TYPE=Debug -DLOG_ELAPSED=ON -DLOG_EXCEPTIONS=ON
@@ -164,7 +188,9 @@ cmake --build build-trace --parallel
 Either way the build directory is one of its own, so that the project's
 normal build stays as it is. Add the options the user's own build was
 configured with (step 1). In a project with many targets,
-`--target <program>` builds only what the program needs.
+`--target <target>` builds only what the program needs. `<target>` is the
+name the project gives to `add_executable()`, which can differ from the name
+of the program's file.
 
 - `LOG_ELAPSED=ON` writes every call's duration and leaves `[  pending ]` on
   the calls that had not returned when the program ended. The crash tail needs
@@ -207,12 +233,18 @@ thread writes its own file, `trace.out_tid_<thread id>`. Every run appends to
 these files, after a header line with the run's time, so one file can hold
 many runs; the tools read the most recent run.
 
-To choose the file, set `CSLG_OUTPUT_FILE`, for example to keep the trace out
-of the source tree:
+To choose the file, set `CSLG_OUTPUT_FILE` to a complete path. Run the traced
+program in the directory where the user runs theirs, so that relative file
+names in its arguments still fit, and write the trace into the trace build
+directory. The program usually lies there under the same path as in the
+user's own build:
 
 ```bash
-CSLG_OUTPUT_FILE="$PWD/build-trace/trace.out" ./build-trace/my_app
+CSLG_OUTPUT_FILE=<work>/build-trace/trace.out <work>/build-trace/<program> <arguments>
 ```
+
+With the block, the build directory is `build-trace` in the project's root
+folder: `CSLG_OUTPUT_FILE="$PWD/build-trace/trace.out" ./build-trace/my_app`.
 
 The directory must exist. If the file cannot be opened, the program prints
 `[call-stack-logger] WARNING: Could not open <path> for writing` and runs
@@ -239,6 +271,11 @@ To follow the user's flow past the assert, trace a `RelWithDebInfo` build
 instead. It has the asserts off, as a release build has. Or keep `Debug`, for
 the exact call sites, and add `-DCMAKE_CXX_FLAGS=-DNDEBUG` to the configure
 line; that replaces compiler flags the user set through the environment.
+Either way, run the configure line again on the same build directory with
+the changed option, and build again. Write the new run to a trace file of
+its own (another name in `CSLG_OUTPUT_FILE`) if you want to read the first
+run again: runs are appended to one file, and the tools read only the last
+one.
 
 If the traced run still ends another way than the user's, say so in your
 answer.
@@ -289,9 +326,11 @@ put the notice into your answer. Keep traces out of version control.
 Without an edit there is little to remove: delete the build directory and
 `trace-inject.cmake`, both outside the project, the trace files if they went
 elsewhere (`trace.out`, `trace.out_tid_*`) and any exported
-`*.perfetto.json`. `git status --short --ignored` in the project shows what
+`*.perfetto.json`. Delete the notes you kept as well (the program's output,
+logs), once your answer holds what you need from them, and the directory you
+made for all of it. `git status --short --ignored` in the project shows what
 is left, also what an ignore rule such as `build*/` hides. It should print
-what it printed before you started.
+what it printed before you started (step 3).
 
 With the block: delete the block you added (the FetchContent lines and the
 `target_link_libraries` lines), or switch off the option that guards it

@@ -56,7 +56,8 @@ types. A traced call takes a few instructions less.
   The header lists the functions the word matched, with the number of calls
   of each, so a word that matches more than was meant shows at once. When no
   matching call fits with the path that leads to it, the first ones are
-  listed without their paths.
+  listed without their paths. A focus that matches no call says what that
+  means: no function with that text in its name ran.
 - `--focus FUNCTION --flat` prints the matching calls as a list and no tree:
   one line per call in the order they were made, with its duration, its call
   site, the function it was made in and, where that was not the first call
@@ -93,7 +94,8 @@ types. A traced call takes a few instructions less.
   creates them in subdirectories.
 - The setup text also says what to do when the traced `Debug` build stops at
   an assert that the user's release build does not have, how fast a trace
-  grows, and what a C-only project needs at the link step. The skill explains
+  grows, and what a C-only project needs at the link step. Its steps end
+  with a list of what the answer to the user must hold. The skill explains
   the marks inside the duration brackets and the digest's summary lines, and
   has three ways to find the place in a trace: one item of many fails, which
   branch was taken, a value is wrong.

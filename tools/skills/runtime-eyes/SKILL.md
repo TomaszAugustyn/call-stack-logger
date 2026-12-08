@@ -55,11 +55,11 @@ that the optimizer inlined is reported with the call site of the function it
 was inlined into, one level up; the calls it makes itself are reported
 correctly. Where the optimizer merged identical calls into one, a call site
 can also name another line of the same function than `Debug` would. GCC gives
-the most complete exception information. Then run the
-program the way that reproduces the problem. Run it directly, not through a
-pipe. Note its exit status and keep what it prints on standard error, an
-assert's text for instance: the trace records neither, and the crash tail
-says how to read the status.
+the most complete exception information. Then run the program the way that
+reproduces the problem. Run it directly, not through a pipe, which would hide
+its exit status. Note the status and keep what the program prints, an
+assert's text on standard error for instance: the trace records neither, and
+the crash tail says how to read the status.
 
 ## 2. Find the trace
 
@@ -67,8 +67,9 @@ The program writes `trace.out` in its working directory (or the file named by
 the `CSLG_OUTPUT_FILE` environment variable); every worker thread writes
 `trace.out_tid_<thread id>` next to it. Runs append to the files; the scripts
 read the most recent run and say at the top which files and which run they
-used. If no trace appears, or it has no call lines, the section "No trace, or
-an empty one" of `setup.md` lists the causes.
+used, with the run's time as the trace writes it, day-month-year. If no
+trace appears, or it has no call lines, the section "No trace, or an empty
+one" of `setup.md` lists the causes.
 
 ## 3. Read it with the scripts
 
@@ -96,9 +97,9 @@ an empty one" of `setup.md` lists the causes.
   `--focus FUNCTION --flat` prints the matching calls as a list and no tree:
   one line per call in the order they were made, with the function each was
   made in and which call from its line that was. Use it for the order of the
-  calls and for the pass of a loop a call belongs to. `--depth N` limits the
-  levels; `--thread ID` picks one thread. `--slowest N` lists the calls with
-  the largest own time.
+  calls and for the pass of a loop a call belongs to. `--depth N` shows the
+  root line and N levels below it; `--thread ID` picks one thread.
+  `--slowest N` lists the calls with the largest own time.
 - **The user wants a timeline:** run `cslg_to_perfetto.py`; it writes
   `<trace>.perfetto.json`, which the user opens in the browser at
   https://ui.perfetto.dev. Times below one millisecond are approximate. The
@@ -115,7 +116,9 @@ an empty one" of `setup.md` lists the causes.
   `What ended it` says how to read the exit status. If the last lines under
   the innermost active frame are calls that returned, the process ended in
   that frame's own code after them, or in code that is not traced (a library,
-  the standard library).
+  the standard library). If nothing stands under it, the process ended before
+  that frame's first traced call; an earlier call of the same function that
+  returned shows which call that would have been.
 - `call N from this line` on an active frame of the crash tail: the caller
   had called this function N-1 times from that line before, in this one call
   of the caller. In a loop that usually means the Nth pass, but it is a count
@@ -124,6 +127,12 @@ an empty one" of `setup.md` lists the causes.
   input, or calls the function twice in one pass makes the two differ. Say in
   your answer that the position comes from a count. A frame without the note
   was the first call from its line.
+- The flat list of the digest (`--flat`) carries the same count in three
+  places: `, call N from this line)` on the matching call itself, `in F (call
+  N from file:line)` on the function it was made in, and `under F (call N
+  from file:line)` for the nearest callers further out. Callers that were the
+  first call from their line are not named, so a line without any note was
+  made in first calls only.
 - `!! throw`, `!! rethrow`, `!! catch`, `!! terminate`: exception events with
   the type, the `what()` text and the place of the event. The place is a
   source line, or `<function>:???` when the throw happens inside a library
@@ -144,7 +153,10 @@ an empty one" of `setup.md` lists the causes.
 - `(called from: file:line)`: the line in the caller where the call was made.
   The trace does not record which line of a function was running, nor the
   arguments or the return value of a call. `:???` means the caller had no
-  debug information (a library built without `-g`, or a stripped binary).
+  debug information (a library built without `-g`, or a stripped binary). In
+  an optimized build an inlined function shows the call site of the function
+  it was inlined into (section 1), so its line can show the same call site as
+  the line of its parent.
 - Constructors, destructors and assignment operators of the program's own
   types are calls like any other and appear in the tree, also the ones the
   compiler generates. When a container calls them, their call site is a line
@@ -173,17 +185,28 @@ an empty one" of `setup.md` lists the causes.
 
 - **It works for some items and fails for one.** Find a function that runs
   once per item and list its calls: `--focus FUNCTION --flat`. The notes
-  `call N from ...` tell the items apart. Then compare what a healthy item
-  did with what the failing one did: in the tree, the `N of them matching`
-  counts under each item show which calls the failing one made more or fewer
-  of.
+  `call N from ...` tell the items apart. Then print the tree with the same
+  focus: what each item did stands below its line. Items next to each other
+  that made the same calls are folded into one `×N` line, so two different
+  input items in one fold mean that the program treated them alike. In a
+  large trace, where the calls inside an item are hidden, move the focus to a
+  function that is called inside the items: the `N of them matching` counts
+  on the lines for hidden calls then say how often each item called it.
 - **Which branch did the code take?** A branch shows in a trace only through
   the calls it makes. Look for a function that only one of the branches
-  calls, and put the focus on it.
+  calls, and put the focus on it. `0 matching calls` means that no function
+  with that text in its name ran: the branch was not taken, the name is
+  spelled differently in the source, or its code is not traced. A wider word
+  tells these apart: the header then lists the functions that did run, with
+  their counts.
 - **A value is wrong.** A trace holds no values: no arguments, no return
   values, no variables. It says which code ran, in which order and from
-  where, and so where to read the source. The value itself takes a debugger
-  or a print.
+  where, and so where to read the source. List the calls of the functions
+  that change the value (`--focus FUNCTION --flat`) and compare them with
+  what the input should cause: how many there are, in which order, and which
+  function made each. A call too many, a missing one or one made by an
+  unexpected function is the place to read. The value itself takes a
+  debugger or a print.
 
 ## Privacy
 

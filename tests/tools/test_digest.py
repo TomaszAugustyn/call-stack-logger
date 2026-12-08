@@ -515,10 +515,12 @@ class DigestFocusListTest(unittest.TestCase):
         path = self.make()
         with self.assertRaises(trace.TraceError):
             digest(path, flat=True)
+        # no match: both forms say what that means, and the flat one prints no list
         nothing = digest(path, focus="no_such_function", flat=True)
-        self.assertTrue(nothing.endswith("\nNo call matches."), nothing)
-        # no list, so no line that explains the list
+        self.assertTrue(nothing.splitlines()[-1].startswith("No call matches: no function with this text"), nothing)
         self.assertNotIn("one line each", nothing)
+        self.assertIn("\nNo call matches: no function with this text in its name ran in this run.",
+                      digest(path, focus="no_such_function"))
 
     def test_a_focus_never_shows_nothing(self):
         # sixty levels of long names: the path to one match alone is longer than the budget

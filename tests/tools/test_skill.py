@@ -91,7 +91,8 @@ class SkillTextTest(unittest.TestCase):
         setup = read(os.path.join(SCRIPTS, "setup.md"))
         headings = set(re.findall(r"^## (.+)$", setup, re.M))
         self.assertIn("No trace, or an empty one", headings)
-        self.assertIn('"No trace, or\nan empty one"', body)
+        # wherever the skill's lines happen to break
+        self.assertIn('"No trace, or an empty one"', " ".join(body.split()))
         # the setup text names its own sections in quotes in the numbered steps
         steps = setup.split("## The whole job, in order", 1)[1].split("\n## ", 1)[0]
         named = re.findall(r'\("([^"]+)"\)|see "([^"]+)"', steps.replace("\n   ", " "))

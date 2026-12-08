@@ -62,6 +62,8 @@ DEFAULT_BUDGET = 8000
 SIBLINGS_KEPT = 3  # at each end of a long run of siblings (second shortening step)
 DEPTH_FLOOR = 2  # the depth rule stops here until the sibling and cut rules have run
 FUNCTIONS_LISTED = 8  # with --focus: at most this many matching functions are named in the header
+NO_MATCH = ("No call matches: no function with this text in its name ran in this run. Check the spelling "
+            "against the source, and that the function's code is compiled with the instrumented target.")
 FLAT_LAST = 3  # --flat under a tight budget: the last matches stay, like the last siblings of a long run
 FLAT_FALLBACK = 5  # matches listed under the tree when no path to a matching call fits the budget
 FLAT_POSITIONS = 2  # --flat: how many of the nearest repeated calls around a match are named
@@ -440,6 +442,8 @@ def _focus_header(focus, hits, runs, matches, short):
     """The header's lines on what `--focus` matched: how many calls and, when
     more than one function matched, which functions, the most frequent first."""
     first = "Focus on calls whose name contains %r: %d matching call%s" % (focus, hits, "" if hits == 1 else "s")
+    if not hits:
+        return [first, NO_MATCH]
     counts = {}
     for run in runs:
         for line in run.lines:
@@ -522,10 +526,13 @@ def _flat(header, tail, runs, selection, matches, short, hits, budget):
     several = len(runs) > 1
     out = list(header)
     if not hits:
-        return "\n".join(out + tail + ["No call matches."])
+        return "\n".join(out + tail)
     out.append("The matching calls in the order they were made, one line each: number, duration, the call "
-               "with its call site, then the function it was made in. Brackets after a function say which "
-               "call from its line it was, when it was not the first.")
+               "with its call site, then `in` the function it was made in. `call N from ...` says which "
+               "call from its line a call was, when it was not the first: on the matching call itself, on "
+               "the function it was made in, and for the nearest callers further out as `under F (call N "
+               "from ...)`. Callers that were the first call from their line are not named, so a line "
+               "without a note was made in first calls only.")
     entries = list(_flat_entries(runs, matches, short, hits))
     whole = _with_labels(entries, selection, several)
     all_listed = "Listed all %d matching call%s." % (hits, "" if hits == 1 else "s")
@@ -805,10 +812,11 @@ def main(argv=None, prog=None):
         epilog="When the output is longer than the budget it is shortened in this order until it "
         "fits: the depth limit goes down one level at a time (not below two levels under the root "
         "until the next two rules have had their turn); long runs of siblings keep their first 3 "
-        "and last 3; whole subtrees farthest from the protected lines are cut. With --focus a "
-        "matching call is hidden last: first what the matching calls did inside goes, level by "
-        "level, then matching calls themselves, the ones farthest from the protected lines and in "
-        "the middle of the run first; a summary line that stands for matching calls says how many. "
+        "and last 3; whole subtrees farthest from the lines that are never hidden are cut. With "
+        "--focus a matching call is hidden last: first what the matching calls did inside goes, "
+        "level by level, then matching calls themselves, the ones farthest from the lines that are "
+        "never hidden and in the middle of the run first; a summary line that stands for matching "
+        "calls says how many. "
         "When no path to a matching call fits, the first matches are listed without their paths. "
         "The last line says what was hidden.")
     parser.add_argument("path", help="a trace file (trace.out or a worker file trace.out_tid_<id>); "
@@ -816,8 +824,8 @@ def main(argv=None, prog=None):
     parser.add_argument("--budget", type=int, default=DEFAULT_BUDGET, metavar="CHARS",
                         help="the longest output in characters (default %d)" % DEFAULT_BUDGET)
     parser.add_argument("--depth", type=int, default=None, metavar="N",
-                        help="show N levels of the tree; deeper subtrees become one line each "
-                        "(default: no limit)")
+                        help="show the root line and N levels below it; deeper subtrees become one "
+                        "line each (default: no limit)")
     parser.add_argument("--focus", default=None, metavar="FUNCTION",
                         help="show only the paths to calls whose name contains FUNCTION, with "
                         "those calls' subtrees; under a tight budget these calls are hidden last. "

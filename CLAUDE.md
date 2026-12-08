@@ -3942,7 +3942,15 @@ which is what lets one file serve both as a package module and as a plain script
   trace, and the whole tree was the line `… (+136042 calls, 26546 of them matching)`. When
   no matching call keeps the path that leads to it, the first ones (up to `FLAT_FALLBACK`,
   5, as far as the budget has room, and always one) are listed under the tree without
-  their paths, and the last line says so and names `--flat`.
+  their paths, and the last line says so and names `--flat`. **No match** (`NO_MATCH`): a
+  focus that matches no call prints one sentence under its header line in both forms: no
+  function with this text in its name ran, check the spelling and that the code is traced.
+  For the question "which branch was taken" that answer is the finding, and the tool said
+  `0 matching calls` and nothing more. The flat list's first line explains its three
+  places for a count (on the call, on the function it was made in, and `under F` for
+  callers further out) and that callers which were a first call are not named: the
+  explanation lives in the output, like the crash tail's legend, so that MCP users read it
+  too.
 - **Perfetto export.** Integer nanoseconds inside; `ts` and `dur` in microseconds with 3
   decimals (Perfetto rounds to integer ns). The lines are walked in the trace's order and
   **every start, end and event of a thread gets a time strictly later than the one before
@@ -4022,8 +4030,11 @@ which is what lets one file serve both as a package module and as a plain script
   `-DCMAKE_CXX_FLAGS=-DNDEBUG`. **Size.** The cost figures in the text are the README's (2
   to 8 microseconds and about 100 to 350 bytes per traced call), with the growth the trial
   measured: 643 bytes of input gave a trace of 49 MB, 18 KB gave 1.5 GB and 30 seconds
-  where the untraced run took 3 milliseconds. The skill explains the marks inside the
-  duration brackets (`[!199.642ms]`, `[! unwound ]`, `[~ unwound ]`), each kind of the
+  where the untraced run took 3 milliseconds. The numbered steps end with one list of what
+  the answer to the user must hold; the two texts ask for these points in ten different
+  sentences, which the agent of the third trial had to collect. The skill explains the
+  marks inside the duration brackets (`[!199.642ms]`, `[! unwound ]`, `[~ unwound ]`),
+  each kind of the
   digest's `… (+N ...)` lines and its last line, and has a section with three ways to find
   the place in a trace (one item of many fails; which branch was taken; a value is wrong,
   which a trace cannot show). A check with `nm -D` for the hook symbol was considered and dropped: a program
@@ -4062,6 +4073,29 @@ which is what lets one file serve both as a package module and as a plain script
   new features: folding repeated lines in the crash tail's last-lines block, and tracing
   through a wrapper project that calls `add_subdirectory()` on the user's project, which
   the agent tried on its own and which worked without editing a file of the project.
+  A third trial followed the rewritten texts on 8 December 2026 (`ledger`: a handler table
+  that maps "refund" to the fee handler, so the program prints a wrong balance and exits
+  with 0; its code in a library target, a program whose file is named differently from its
+  target, an export set, a user build of type `Release`). The way without an edit worked
+  at the first try, four commands from the text: write the file, configure, build, run.
+  The traced `Debug` build stopped at an assert the user's build does not have, and the
+  crash tail's chain with `call 4 from this line` already named the cause. In a
+  `RelWithDebInfo` build the agent then followed the user's own flow: `--focus
+  Ledger::subtract --flat` listed four calls for an input with three subtractions, the
+  surplus one `in apply_fee, under apply_entry (call 4 from core/entries.cpp:89)`, and
+  `--focus apply_refund` matched nothing. No sentence of the texts proved false. What the
+  texts did not say went in: what `0 matching calls` means and the flat list's three
+  places for a count (both in the tool's output), a step for a wrong value and the reading
+  of a `×N` fold over two different input items in the skill's three ways, `git status`
+  before anything is added, which entries of the user's `CMakeCache.txt` to take over (not
+  the build type), the run line for a build directory outside the project, CMake's warning
+  for a misspelled project name (`Manually-specified variables were not used by the
+  project`, with exit status 0), the target's name for `--target`, a trace file of its own
+  for a second run, the reason for not running the program through a pipe, one list of
+  what the answer must hold, and that `--depth N` counts the levels below the root line.
+  Not taken over: the line `CPP_STD_INCLUDES is [...]` as the sign of a good configure (a
+  configure with Clang does not print it), and a sentence about the skill's permission
+  when the plugin's folder was not filled in, which nobody has tested.
 - **Tests** (`tests/tools/`, `python3 -m unittest discover -s tests/tools`, no install
   needed: `support.py` puts `tools/` on `sys.path`): the README's examples as hand-written
   inputs, the committed sample traces, budget and protected-line checks for every sample at
