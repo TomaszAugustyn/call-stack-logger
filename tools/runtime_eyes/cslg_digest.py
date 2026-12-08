@@ -13,7 +13,7 @@ subtrees, and summarises the rest as `... (+K other calls)`.
 
 Names and call sites are printed in a short form (cslg_names: `std::string`
 for the `basic_string` spelling, no default template arguments, call sites
-relative to the project's directory); the second line of the output says so,
+relative to the project's directory); the lines under the first say so,
 `--focus` matches both spellings, and `--full-names` prints the trace's own
 text.
 
@@ -608,9 +608,8 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
 
     header = [selection.describe()]
     notes = "Durations as in the trace, timestamps omitted; \u00d7N = N identical adjacent calls, the first one's duration shown"
-    if short.note():
-        notes += "; " + short.note()
-    header.append(notes)
+    header.append(notes + ".")
+    header.extend(short.lines())
     hint = trace.few_calls_hint(selection.runs)
     if hint:
         header.append(hint)

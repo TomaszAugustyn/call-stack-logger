@@ -23,7 +23,7 @@ happens after a crash, but also after exit(), abort(), a failed assert or a
 signal, so the output says "frames active when the process ended", not "crash".
 Names and call sites are printed in a short form (cslg_names: `std::string`
 for the `basic_string` spelling, no default template arguments, call sites
-relative to the project's directory); the second line of the output says so,
+relative to the project's directory); the lines under the first say so,
 and `--full-names` prints the trace's own text. Standard library only; the
 logic is the function crash_tail(path, full_names=False) -> str.
 """
@@ -159,12 +159,9 @@ def _event_text(line, short):
 
 
 def _with_note(out, short, hint=None):
-    """Puts the sentence on what was shortened right after the first lines,
-    and after it the question for a run with very few calls."""
-    lead = []
-    note = short.note() if short is not None else ""
-    if note:
-        lead.append("Shortened for reading: %s." % note)
+    """Puts the lines on what was shortened right after the first lines, and
+    after them the question for a run with very few calls."""
+    lead = short.lines() if short is not None else []
     if hint:
         lead.append(hint)
     out[1:1] = lead

@@ -265,8 +265,9 @@ class ShortenerTest(unittest.TestCase):
         self.assertIn("std::__cxx11::basic_string", innermost.text)
         # columns and tree prefix stay as in the file
         self.assertTrue(short.line_text(innermost).startswith(innermost.text[:innermost.body_at]))
-        self.assertEqual(short.note(), "call sites relative to /call-stack-logger/tests/tools/samples/; standard-library "
-                         "type names in short form (--full-names, or full_names in the MCP tool, prints the trace's own text)")
+        # the directory on a line of its own, since it can be long; then the rest and how to switch it off
+        self.assertEqual(short.lines(), ["Call sites are relative to /call-stack-logger/tests/tools/samples/",
+                                         "Standard-library type names are in short form. --full-names prints the trace's own text."])
 
     def test_events_keep_their_message_and_get_short_types_and_sites(self):
         text = (call("/src/app/a.cpp:1") + call("/src/app/b.cpp:2")
@@ -292,7 +293,7 @@ class ShortenerTest(unittest.TestCase):
     def test_nothing_to_shorten_gives_the_trace_text_and_no_note(self):
         runs = runs_of(self, support.README_EXCEPTIONS + support.README_CRASH)
         short = Shortener(runs)
-        self.assertEqual(short.note(), "")
+        self.assertEqual(short.lines(), [])
         for run in runs:
             for line in run.lines:
                 self.assertEqual(short.line_text(line), line.text)
@@ -300,7 +301,7 @@ class ShortenerTest(unittest.TestCase):
     def test_full_names_switches_everything_off(self):
         runs = trace.select_latest_run(support.sample("billing.trace")).runs
         short = Shortener(runs, full_names=True)
-        self.assertEqual(short.note(), "")
+        self.assertEqual(short.lines(), [])
         self.assertEqual(short.root, "")
         for line in runs[0].lines:
             self.assertEqual(short.line_text(line), line.text)

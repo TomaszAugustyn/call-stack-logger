@@ -79,7 +79,7 @@ class DigestBudgetTest(unittest.TestCase):
         self.assertIn("|_ main", text)
         self.assertIn("|  \u2026 (+6 calls)", text)
         self.assertEqual(text.splitlines()[-1], "Hidden: 6 calls in cut subtrees.")
-        self.assertNotIn("call sites relative to", text)  # one libc path is no common prefix
+        self.assertNotIn("Call sites are relative to", text)  # one libc path is no common prefix
 
 
 class DigestRulesTest(unittest.TestCase):
@@ -158,7 +158,7 @@ class DigestRulesTest(unittest.TestCase):
 
     def test_call_sites_relative_to_the_common_directory(self):
         text = digest(support.sample("caught_exception.trace"))
-        self.assertIn("call sites relative to /call-stack-logger/tests/tools/samples/", text)
+        self.assertIn("\nCall sites are relative to /call-stack-logger/tests/tools/samples/\n", text)
         self.assertIn("(called from: caught_exception.cpp:45)", text)
         self.assertIn("(called from: __libc_start_call_main:???)", text)
 
@@ -166,7 +166,10 @@ class DigestRulesTest(unittest.TestCase):
         path = support.sample("billing.trace")
         text = digest(path)
         lines = text.splitlines()
-        self.assertIn("call sites relative to /call-stack-logger/tests/tools/samples/; standard-library type names in short form", lines[1])
+        self.assertTrue(lines[1].startswith("Durations as in the trace, timestamps omitted; "))
+        self.assertEqual(lines[2:4], ["Call sites are relative to /call-stack-logger/tests/tools/samples/",
+                                      "Standard-library type names are in short form. --full-names prints the trace's own text."])
+        self.assertLess(max(len(line) for line in lines[1:4]), 125)  # short lines, where one long line stood
         self.assertRegex(text, r"\|_ price_of\(std::map<std::string, double> const&, std::string const&\)  \(called from: billing\.cpp:\d+\)")
         self.assertIn("(called from: /usr/include/", text)  # a call site in a standard header stays whole
         self.assertNotIn("std::__cxx11", text)
@@ -183,9 +186,9 @@ class DigestRulesTest(unittest.TestCase):
         calls = sum(1 for line in trace.select_latest_run(path).run.lines if not line.is_event and line.name.startswith("price_of("))
         self.assertGreater(calls, 1)
         expected = "%d matching calls" % calls
-        self.assertIn(expected, digest(path, focus="price_of(std::map<std::string, double>").splitlines()[2])
-        self.assertIn(expected, digest(path, focus="price_of(std::map<std::__cxx11::basic_string<char").splitlines()[2])
-        self.assertIn(expected, digest(path, focus="PRICE_OF").splitlines()[2])
+        self.assertIn(expected, digest(path, focus="price_of(std::map<std::string, double>").splitlines()[4])
+        self.assertIn(expected, digest(path, focus="price_of(std::map<std::__cxx11::basic_string<char").splitlines()[4])
+        self.assertIn(expected, digest(path, focus="PRICE_OF").splitlines()[4])
         self.assertIn(expected, digest(path, focus="price_of(std::map<std::__cxx11::basic_string<char", full_names=True).splitlines()[2])
 
     def test_directory_lists_the_files(self):

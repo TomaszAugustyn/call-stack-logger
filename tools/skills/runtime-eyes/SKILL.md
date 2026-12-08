@@ -140,8 +140,8 @@ an empty one" of `setup.md` lists the causes.
   inside, folded into one line with the lines below it. The duration in
   front is the first call's, `(total ...)` the sum of all N. The digest's
   last line counts the calls that were folded away.
-- Names and call sites are shortened for reading; the second line of the
-  output says how. `std::string` stands for the long `basic_string` spelling
+- Names and call sites are shortened for reading; the lines under the first
+  line of the output say how. `std::string` stands for the long `basic_string` spelling
   of the trace, containers are written without their default arguments
   (`std::map<std::string, double>`), and call sites are relative to the
   directory named there. `--full-names` prints the trace's own text: use it

@@ -350,13 +350,16 @@ class Shortener:
             return line.text
         return line.text[:line.body_at] + self.body(line)
 
-    def note(self):
-        """What was shortened, for the first lines of a report; "" when nothing was."""
-        parts = []
+    def lines(self):
+        """What was shortened, as the lines a report prints under its first
+        line; none when nothing was. The directory the call sites are relative
+        to stands on a line of its own, because it can be long."""
+        out = []
         if self.root:
-            parts.append("call sites relative to " + self.root)
+            out.append("Call sites are relative to " + self.root)
+        whole = "--full-names prints the trace's own text."
         if self.names_shortened:
-            parts.append("standard-library type names in short form")
-        if not parts:
-            return ""
-        return "; ".join(parts) + " (--full-names, or full_names in the MCP tool, prints the trace's own text)"
+            out.append("Standard-library type names are in short form. " + whole)
+        elif out:
+            out.append(whole)
+        return out

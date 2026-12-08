@@ -22,10 +22,12 @@ class CrashTailSamplesTest(unittest.TestCase):
         self.assertEqual(names[0], "label_length(Record const*)")
         self.assertEqual(names[-1], "main")
         self.assertEqual([n.split("(")[0] for n in names], ["label_length", "score", "process_request", "run_batch", "main"])
-        # the second line says what was shortened; the frames follow the thread's line
-        self.assertEqual(lines[1], "Shortened for reading: call sites relative to /call-stack-logger/tests/tools/samples/ "
-                         "(--full-names, or full_names in the MCP tool, prints the trace's own text).")
-        self.assertRegex(lines[3], r"^  label_length\(Record const\*\)  \(called from: null_deref\.cpp:\d+\)$")
+        # the lines under the first say what was shortened, the directory on a line of its own;
+        # the frames follow the thread's line
+        self.assertEqual(lines[1:3], ["Call sites are relative to /call-stack-logger/tests/tools/samples/",
+                                      "--full-names prints the trace's own text."])
+        self.assertLess(max(len(line) for line in lines[1:3]), 100)  # short lines, where one long line stood
+        self.assertRegex(lines[4], r"^  label_length\(Record const\*\)  \(called from: null_deref\.cpp:\d+\)$")
         self.assertIn("no terminate line", text)
         # the trace cannot say what ended the run; the reader is pointed at the exit status
         ended = lines.index("What ended it:")
@@ -43,12 +45,12 @@ class CrashTailSamplesTest(unittest.TestCase):
         ended = text.index("What ended it:")
         self.assertLess(text.index("!! throw", ended), text.index("!! terminate", ended))
         self.assertNotIn("exit status", text)  # the terminate line already says what ended the run
-        self.assertEqual(text.splitlines()[3].strip().split("(")[0].split("[")[0], "parse_entry")
+        self.assertEqual(text.splitlines()[4].strip().split("(")[0].split("[")[0], "parse_entry")
 
     def test_exit_from_a_nested_function_counts_as_frames_active(self):
         text = crash_tail(support.sample("exit_from_nested.trace"))
         self.assertIn("3 frames were active", text)
-        self.assertIn("open_port(int)", text.splitlines()[3])
+        self.assertIn("open_port(int)", text.splitlines()[4])
         self.assertIn("exit()", text)
 
     def test_a_frame_says_which_call_from_its_line_it_was(self):
@@ -94,7 +96,7 @@ class CrashTailSamplesTest(unittest.TestCase):
     def test_full_names_prints_the_trace_as_it_is(self):
         text = crash_tail(support.sample("uncaught_exception.trace"), full_names=True)
         lines = text.splitlines()
-        self.assertNotIn("Shortened for reading", text)
+        self.assertNotIn("--full-names prints", text)  # nothing was shortened, so nothing is said about it
         self.assertRegex(lines[2], r"^  parse_entry\[abi:cxx11\]\(char const\*, int\)  \(called from: /call-stack-logger/tests/tools/samples/uncaught_exception\.cpp:\d+, call 3 from this line\)$")
         self.assertIn("parse_section[abi:cxx11](char const* const*, int)", text)
         self.assertRegex(text, r'!! throw std::runtime_error "line 3: missing \'=\' in "verbose""  \(thrown at: /call-stack-logger/tests/tools/samples/uncaught_exception\.cpp:\d+\)')
@@ -109,7 +111,7 @@ class CrashTailSamplesTest(unittest.TestCase):
         short = crash_tail(support.sample("uncaught_exception.trace"))
         self.assertRegex(short, r"(?m)^  parse_section\(char const\* const\*, int\)  \(called from: uncaught_exception\.cpp:\d+\)$")
         self.assertNotIn("[abi:cxx11]", short)
-        self.assertEqual(len(short.splitlines()), len(lines) + 1)
+        self.assertEqual(len(short.splitlines()), len(lines) + 2)  # the two lines on what was shortened
 
     def test_normal_end(self):
         # a run that returned and holds no exception: the one sentence
@@ -119,12 +121,13 @@ class CrashTailSamplesTest(unittest.TestCase):
     def test_normal_end_names_the_exceptions_of_the_run(self):
         # the program caught its exception and returned: the events are the lead, so they are named
         lines = crash_tail(support.sample("caught_exception.trace")).splitlines()
-        self.assertTrue(lines[1].startswith("Shortened for reading: "))
-        self.assertEqual(lines[2], cslg_crash_tail.RETURNED_NORMALLY)
-        self.assertEqual(lines[3], "The run recorded exception events: 1 throw, 1 catch. The last one:")
-        self.assertRegex(lines[4], r'^  !! catch std::invalid_argument ""x7" is not a number"  \(caught at: caught_exception\.cpp:\d+\)$')
-        self.assertEqual(lines[5], "The digest of this trace shows each of them with the calls around it.")
-        self.assertEqual(len(lines), 6)
+        self.assertEqual(lines[1:3], ["Call sites are relative to /call-stack-logger/tests/tools/samples/",
+                                      "Standard-library type names are in short form. --full-names prints the trace's own text."])
+        self.assertEqual(lines[3], cslg_crash_tail.RETURNED_NORMALLY)
+        self.assertEqual(lines[4], "The run recorded exception events: 1 throw, 1 catch. The last one:")
+        self.assertRegex(lines[5], r'^  !! catch std::invalid_argument ""x7" is not a number"  \(caught at: caught_exception\.cpp:\d+\)$')
+        self.assertEqual(lines[6], "The digest of this trace shows each of them with the calls around it.")
+        self.assertEqual(len(lines), 7)
         # with several threads the sentence says whose event the last one was
         text = crash_tail(support.sample("worker_threads.trace"))
         self.assertRegex(text, r"\nThe run recorded exception events: 1 throw, 1 catch\. The last one, in Thread \d+ \(worker_threads\.trace_tid_\d+\):\n")
