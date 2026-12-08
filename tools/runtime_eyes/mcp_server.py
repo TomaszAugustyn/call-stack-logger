@@ -81,6 +81,8 @@ def trace_digest(
     """A shortened call tree of the most recent run of a call-stack-logger trace, within a size limit.
 
     One tree per thread, main thread first, at most `budget` characters (default 8000).
+    A call that was not the first one its caller made from that line says which it was
+    (`call 4 from this line`): a count of calls, which tells the passes of a loop apart.
     Adjacent identical calls are folded into one line marked xN; a subtree more than
     `depth` levels below the root line becomes one summary line; `focus` keeps only the
     paths to calls whose name

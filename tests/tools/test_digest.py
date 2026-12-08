@@ -457,6 +457,110 @@ class DigestFocusBudgetTest(unittest.TestCase):
         self.assertIn("below depth", text.splitlines()[-1])
 
 
+class DigestCallNoteTest(unittest.TestCase):
+    """`call N from this line` on the lines of the tree."""
+
+    LEGEND = ("(call N from this line: the Nth call its caller made from that line, within this one call of the "
+              "caller; a line without the note was the first.)")
+
+    def make(self):
+        text = support.header("01-01-2026 10:00:00.000", 7) + "".join(line + "\n" for line in [
+            "[01-01-2026 10:00:00.001] [   9.000ms] main  (called from: start.c:1)",
+            "[01-01-2026 10:00:00.001] [   8.000ms] |_ run()  (called from: /src/app/main.cpp:10)",
+            "[01-01-2026 10:00:00.001] [ 100.000us] |  |_ step()  (called from: /src/app/run.cpp:5)",
+            "[01-01-2026 10:00:00.001] [  10.000us] |  |  |_ extra()  (called from: /src/app/step.cpp:2)",
+            "[01-01-2026 10:00:00.002] [ 100.000us] |  |_ step()  (called from: /src/app/run.cpp:5)",
+            "[01-01-2026 10:00:00.003] [ 100.000us] |  |_ step()  (called from: /src/app/run.cpp:5)",
+            "[01-01-2026 10:00:00.004] [ 100.000us] |  |_ step()  (called from: /src/app/run.cpp:9)",
+            "[01-01-2026 10:00:00.005] [ 100.000us] |  |_ other()  (called from: /src/app/run.cpp:5)",
+            "[01-01-2026 10:00:00.006] [ 100.000us] |  |_ step()  (called from: /src/app/run.cpp:5)",
+            "[01-01-2026 10:00:00.006] [  10.000us] |  |  |_ extra()  (called from: /src/app/step.cpp:2)",
+            "[01-01-2026 10:00:00.007] [ 100.000us] |  |_ unknown_site()  (called from: run():???)",
+            "[01-01-2026 10:00:00.008] [ 100.000us] |  |_ unknown_site()  (called from: run():???)",
+            "[01-01-2026 10:00:00.008] [  10.000us] |  |  |_ extra()  (called from: /src/app/step.cpp:2)",
+        ])
+        return support.write(support.make_tempdir(self), "notes.trace", text)
+
+    def test_a_call_that_was_not_the_first_from_its_line_says_which_it_was(self):
+        lines = digest(self.make()).splitlines()
+        tree = [line[13:] for line in lines if line.startswith("[")]
+        self.assertEqual(tree, [
+            "main  (called from: start.c:1)",
+            "|_ run()  (called from: main.cpp:10)",
+            "|  |_ step()  (called from: run.cpp:5)",  # the first call: no note
+            "|  |  |_ extra()  (called from: step.cpp:2)",
+            # two calls that follow each other and did the same, folded: the note covers both
+            "|  |_ step()  (called from: run.cpp:5, calls 2 to 3 from this line)  \u00d72 (total 200.000us)",
+            "|  |_ step()  (called from: run.cpp:9)",  # the first call from another line
+            "|  |_ other()  (called from: run.cpp:5)",  # another function from the same line
+            "|  |_ step()  (called from: run.cpp:5, call 4 from this line)",
+            "|  |  |_ extra()  (called from: step.cpp:2)",  # the first call of its own caller
+            "|  |_ unknown_site()  (called from: run():???)",  # no line number: nothing to count by
+            "|  |_ unknown_site()  (called from: run():???)",
+            "|  |  |_ extra()  (called from: step.cpp:2)",
+        ])
+        # the legend stands in front of the last line, once
+        self.assertEqual(lines[-2], self.LEGEND)
+        self.assertTrue(lines[-1].startswith("Hidden: 1 repeated call folded"))
+        self.assertEqual(sum(1 for line in lines if line == self.LEGEND), 1)
+
+    def test_no_note_no_legend(self):
+        text = digest(support.sample("exit_from_nested.trace"))
+        self.assertNotIn("from this line", text)
+        self.assertTrue(text.splitlines()[-1].startswith("Nothing hidden"))
+
+    def test_the_tree_and_the_crash_tail_give_a_frame_the_same_number(self):
+        from runtime_eyes.cslg_crash_tail import crash_tail
+        found = 0
+        for name in SAMPLES:
+            path = support.sample(name)
+            pending = [line for line in digest(path, budget=10 ** 6).splitlines() if line.startswith("[  pending ]")]
+            for frame in crash_tail(path).splitlines():
+                if frame.startswith("  ") and re.search(r", call \d+ from this line\)$", frame):
+                    found += 1
+                    self.assertTrue(any(line.endswith(frame.strip()) for line in pending), "%s: %s" % (name, frame))
+        self.assertGreaterEqual(found, 4)  # null_deref, uncaught_exception and two frames of billing
+
+    def test_the_note_stays_when_the_calls_before_it_are_hidden(self):
+        path = support.sample("null_deref.trace")
+        noted = "process_request(Record const*, int, int)  (called from: null_deref.cpp:44, call 4 from this line)"
+        for budget in (8000, 900, 1):
+            self.assertIn("[  pending ] |  |_ " + noted, digest(path, budget=budget).splitlines(), budget)
+        # with a focus the three calls before it stand behind a summary line
+        text = digest(path, focus="label_length", budget=900)
+        self.assertIn("[  pending ] |  |_ " + noted, text.splitlines())
+        self.assertIn(self.LEGEND, text.splitlines())
+
+    def test_every_number_is_the_count_of_the_trace(self):
+        # each note of a whole tree against a count made from the trace's lines
+        checked = 0
+        for name in SAMPLES:
+            path = support.sample(name)
+            expected = {}
+            for run in trace.select_latest_run(path).runs:
+                for line in run.lines:
+                    if line.is_event or line.parent is None or line.site_line is None:
+                        continue
+                    before = sum(1 for call in line.parent.children[:line.parent.children.index(line)]
+                                 if not call.is_event and (call.name, call.site) == (line.name, line.site))
+                    if before:
+                        expected.setdefault(before + 1, 0)
+                        expected[before + 1] += 1
+            printed = {}
+            for line in digest(path, budget=10 ** 6).splitlines():
+                one = re.search(r", call (\d+) from this line\)", line)
+                many = re.search(r", calls (\d+) to (\d+) from this line\)", line)
+                numbers = [int(one.group(1))] if one else (
+                    list(range(int(many.group(1)), int(many.group(2)) + 1)) if many else [])
+                # a line inside a folded subtree stands for the same call of every repeat
+                for number in numbers:
+                    printed[number] = printed.get(number, 0) + 1
+                    checked += 1
+            for number, count in printed.items():
+                self.assertLessEqual(count, expected.get(number, 0), "%s: call %d" % (name, number))
+        self.assertGreater(checked, 10)
+
+
 class DigestHintTest(unittest.TestCase):
     def test_a_run_with_very_few_calls_gets_a_question(self):
         path = support.write(support.make_tempdir(self), "readme.trace", support.README_CRASH)

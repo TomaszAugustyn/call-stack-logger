@@ -122,14 +122,16 @@ one" of `setup.md` lists the causes.
   the standard library). If nothing stands under it, the process ended before
   that frame's first traced call; an earlier call of the same function that
   returned shows which call that would have been.
-- `call N from this line` on an active frame of the crash tail: the caller
-  had called this function N-1 times from that line before, in this one call
-  of the caller. In a loop that usually means the Nth pass, but it is a count
-  of calls. Before you name an input item ("the fourth order"), read the loop
-  in the source: a loop that skips items, runs in another order than the
-  input, or calls the function twice in one pass makes the two differ. Say in
-  your answer that the position comes from a count. A frame without the note
-  was the first call from its line.
+- `call N from this line`, on an active frame of the crash tail and on a line
+  of the digest's tree: the caller had called this function N-1 times from
+  that line before, in this one call of the caller. In a loop that usually
+  means the Nth pass, but it is a count of calls. Before you name an input
+  item ("the fourth order"), read the loop in the source: a loop that skips
+  items, runs in another order than the input, or calls the function twice in
+  one pass makes the two differ. Say in your answer that the position comes
+  from a count. A line without the note was the first call from its line. On
+  a `×3` line of the digest, `calls 2 to 4 from this line` names the calls
+  that the line folds.
 - The flat list of the digest (`--flat`) carries the same count in three
   places: `, call N from this line)` on the matching call itself, `in F (call
   N from file:line)` on the function it was made in, and `under F (call N

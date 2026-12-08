@@ -11,6 +11,11 @@ subtree becomes one line `... (+K calls, D levels deeper)`. `--focus NAME`
 keeps the path to every call whose name contains NAME, with those calls'
 subtrees, and summarises the rest as `... (+K other calls)`.
 
+A call that was not the first one its caller made from that line says which
+it was, `(called from: file:line, call 4 from this line)`, as the crash tail
+does for its frames; a folded line names the calls it stands for (`calls 2 to
+4 from this line`). One line in front of the last one explains the note.
+
 Names and call sites are printed in a short form (cslg_names: `std::string`
 for the `basic_string` spelling, no default template arguments, call sites
 relative to the project's directory); the lines under the first say so,
@@ -209,7 +214,7 @@ class _Render:
     """Renders the merged trees under the current limits and counts what was hidden."""
 
     def __init__(self, selection, forest, short, depth_limit, focus, sibling_limit, cuts, inside_limit=None,
-                 dropped=0):
+                 dropped=0, counted=None):
         self.selection = selection
         self.forest = forest
         self.short = short
@@ -219,6 +224,8 @@ class _Render:
         self.cuts = cuts
         self.inside_limit = inside_limit  # with --focus: levels shown below a matching call (None: all)
         self.dropped = dropped  # with --focus: how many matching lines have gone, in the order of drop_rank
+        self.counted = counted if counted is not None else {}  # trace.call_ordinal's memory, shared by all renderings
+        self.noted = 0  # lines that say which call from their line they are
         self.too_long = False  # render() stopped early: the text cannot fit
         self.out = []
         self.hidden_depth_calls = 0
@@ -237,7 +244,9 @@ class _Render:
         line = node.line
         return ("[" + line.field + "] ") if line.field is not None else FIELD_BLANK
 
-    def node_text(self, node, run):
+    def node_text(self, node, run, ordinal=None):
+        """The line of `node`. `ordinal` is given when the line has to say
+        which call from its line it was (see visible_items)."""
         line = node.line
         depth = line.depth  # the trace's own depth: the layout stays as in the file
         indent = "|  " * (depth - 1) if depth > 0 else ""
@@ -245,7 +254,14 @@ class _Render:
             glyph = "!! "
         else:
             glyph = ((line.glyph or "|_") + " ") if depth > 0 else ""
-        text = self.field_text(node, run) + indent + glyph + self.short.body(line)
+        body = self.short.body(line)
+        if ordinal is not None and body.endswith(")"):
+            if node.count > 1:  # a fold of calls that follow each other
+                body = "%s, calls %d to %d from this line)" % (body[:-1], ordinal, ordinal + node.count - 1)
+            else:
+                body = "%s, call %d from this line)" % (body[:-1], ordinal)
+            self.noted += 1
+        text = self.field_text(node, run) + indent + glyph + body
         if node.count > 1:
             text += "  \u00d7%d" % node.count
             if node.all_known and not line.is_event:
@@ -335,6 +351,20 @@ class _Render:
             else:
                 items.append(("summary", kind, child.calls, extra, line_depth, matching))
         flush_plain()
+        if node is not None:
+            # Which call from its line a shown call was, when it was not the
+            # first: the item carries the number, and node_text prints it. The
+            # rule is the one of the crash tail and of the flat list, so that a
+            # line without the note is a first call in all three. Counting the
+            # lines above does not replace it: calls from the same line can be
+            # folded into one line, stand behind a summary line, or lie a screen
+            # apart with their subtrees between them.
+            for index, item in enumerate(items):
+                if item[0] != "node" or item[1].is_event:
+                    continue
+                ordinal = trace.call_ordinal(item[1].line, self.counted)
+                if ordinal is not None and ordinal > 1:
+                    items[index] = ("node", item[1], ordinal)
         return items
 
     def render(self, room=None):
@@ -360,7 +390,7 @@ class _Render:
                     length += len(self.out[-1]) + 1
                     continue
                 node = item[1]
-                self.out.append(self.node_text(node, run))
+                self.out.append(self.node_text(node, run, item[2] if len(item) > 2 else None))
                 length += len(self.out[-1]) + 1
                 if node.is_event:
                     continue
@@ -679,11 +709,14 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
 
     fixed = sum(len(line) + 1 for line in header + tail)
 
+    counted = {}
+
     def attempt(depth_limit, sibling_limit, cuts, inside_limit=None, dropped=0, complete=False):
         """One rendering under the given limits. A text that is longer than the
         budget may be cut off after the point where that is certain, unless the
         caller wants it `complete` because it will be the result."""
-        render = _Render(selection, forest, short, depth_limit, focus, sibling_limit, cuts, inside_limit, dropped)
+        render = _Render(selection, forest, short, depth_limit, focus, sibling_limit, cuts, inside_limit, dropped,
+                         counted)
         body = render.render(None if complete else budget - fixed)
         last = _hidden_line(render, depth_limit, max_depth, hits)
         text = "\n".join(header + body + tail + [last])
@@ -811,7 +844,19 @@ def _fit_around_the_focus(order, attempt, depth, budget):
     return attempt(depth, None, set(), 0, len(candidates), complete=True)
 
 
+CALL_NOTE = ("(call N from this line: the Nth call its caller made from that line, within this one call of the "
+             "caller; a line without the note was the first.)")
+
+
 def _hidden_line(render, depth_limit, max_depth, matching=0, listed=0):
+    """The last line of a tree: what is hidden. When lines of the tree say
+    which call from their line they are, one line in front of it explains the
+    note."""
+    text = _what_is_hidden(render, depth_limit, max_depth, matching, listed)
+    return CALL_NOTE + "\n" + text if render.noted else text
+
+
+def _what_is_hidden(render, depth_limit, max_depth, matching=0, listed=0):
     parts = []
     if render.hidden_depth_calls:
         parts.append("%d call%s below depth %d (%d level%s)" % (
@@ -854,6 +899,8 @@ def main(argv=None, prog=None):
         description="Print a shortened call tree of the most recent run of a call-stack-logger "
         "trace, one tree per thread (main thread first), within a character budget. Adjacent "
         "identical calls (same name, call site and children) are folded into one line marked \u00d7N. "
+        "A call that was not the first one its caller made from that line says which it was "
+        "(call 4 from this line). "
         "Frames still [  pending ], exception events (!!), frames an exception or a longjmp left "
         "(!_ / ~_) and the path from the root to each of them are never hidden.",
         epilog="When the output is longer than the budget it is shortened in this order until it "
