@@ -15,7 +15,7 @@ newer); they need no installation and no network:
 
 ```bash
 python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_crash_tail.py <trace file or directory> [--full-names]
-python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_digest.py <trace file> [--budget CHARS] [--depth N] [--focus FUNCTION] [--flat] [--count FUNCTION] [--thread ID] [--slowest N] [--full-names]
+python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_digest.py <trace file> [--budget CHARS] [--depth N] [--focus FUNCTION] [--flat] [--count FUNCTION] [--only N] [--thread ID] [--slowest N] [--full-names]
 python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_to_perfetto.py <trace file or directory> [-o OUTPUT]
 ```
 
@@ -90,22 +90,24 @@ one" of `setup.md` lists the causes.
   (default 8000). Frames still pending, exception lines and marked frames are
   always shown, each with the path to it, so an output with many of them can
   be longer than the budget; the line before the last one then says so.
-  `--focus FUNCTION` keeps the paths to every call
-  whose name contains FUNCTION and hides those calls last. Choose the
-  narrowest name that fits. A name with its class works, as in
-  `--focus SingleDocParser::RegisterAnchor`, and when the word matches several
-  functions the header lists them with their counts. When some matching calls
-  do not fit, the line that stands for them says `N of them matching` and the
-  last line gives the total, so raise `--budget` to see them.
-  `--focus FUNCTION --flat` prints the matching calls as a list and no tree:
-  one line per call in the order they were made, with the function each was
-  made in and which call from its line that was. Use it for the order of the
-  calls and for the pass of a loop a call belongs to. `--count OTHER` adds to
-  each listed call how many calls of the function OTHER were made inside it,
-  at any depth, and the lines in front of the list name the calls from one
-  line whose counts differ, as in `3, 3, 3, 0`. `--depth N` shows the
-  root line and N levels below it; `--thread ID` picks one thread.
-  `--slowest N` lists the calls with the largest own time.
+  `--focus FUNCTION` keeps the paths to every call whose name contains
+  FUNCTION and hides those calls last. Choose the narrowest name that fits. A
+  name with its class works, as in `--focus SingleDocParser::RegisterAnchor`,
+  and when the word matches several functions the header lists them with
+  their counts. When some matching calls do not fit, the line that stands for
+  them says `N of them matching` and the last line gives the total, so raise
+  `--budget` to see them. `--focus FUNCTION --flat` prints the matching calls
+  as a list and no tree: one line per call in the order they were made, with
+  the function each was made in and which call from its line that was. Use
+  it for the order of the calls and for the pass of a loop a call belongs to.
+  `--count OTHER` adds to each listed call how many calls of the function
+  OTHER were made inside it, at any depth, and the lines in front of the list
+  name the calls from one line whose counts differ, as in `3, 3, 3, 0`.
+  `--focus FUNCTION --only N` prints the tree for the one call that the list
+  numbers N: the path to it and what it did inside, with every other matching
+  call hidden. `--depth N` shows the root line and N levels below it;
+  `--thread ID` picks one thread. `--slowest N` lists the calls with the
+  largest own time.
 - **The user wants a timeline:** run `cslg_to_perfetto.py`; it writes
   `<trace>.perfetto.json`, which the user opens in the browser at
   https://ui.perfetto.dev. Times below one millisecond are approximate. The
@@ -195,13 +197,12 @@ one" of `setup.md` lists the causes.
   once per item and list its calls: `--focus FUNCTION --flat`. The notes
   `call N from ...` tell the items apart. Add `--count OTHER` for a function
   that the items call: an item that called it more or less often than the
-  others stands out, as the `0` in `3, 3, 3, 0`. Then print the tree with the
-  same focus: what each item did stands below its line. Items next to each other
-  that made the same calls are folded into one `×N` line, so two different
-  input items in one fold mean that the program treated them alike. In a
-  large trace, where the calls inside an item are hidden, move the focus to a
-  function that is called inside the items: the `N of them matching` counts
-  on the lines for hidden calls then say how often each item called it.
+  others stands out, as the `0` in `3, 3, 3, 0`. Open that item alone with
+  `--focus FUNCTION --only N`, N being its number in the list. Or print the
+  tree with the same focus: what each item did stands below its line. Items
+  next to each other that made the same calls are folded into one `×N` line,
+  so two different input items in one fold mean that the program treated
+  them alike.
 - **Which branch did the code take?** A branch shows in a trace only through
   the calls it makes. Look for a function that only one of the branches
   calls, and put the focus on it. `0 matching calls` means that no function

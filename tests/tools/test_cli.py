@@ -50,7 +50,7 @@ class PlainScriptsTest(unittest.TestCase):
 
     def test_help_explains_every_option(self):
         for script, options in (("cslg_crash_tail.py", ["path", "--full-names"]),
-                                ("cslg_digest.py", ["--budget", "--depth", "--focus", "--flat", "--count", "--thread", "--slowest",
+                                ("cslg_digest.py", ["--budget", "--depth", "--focus", "--flat", "--count", "--only", "--thread", "--slowest",
                                                     "--full-names"]),
                                 ("cslg_to_perfetto.py", ["-o", "millisecond"])):
             result = run([os.path.join(SCRIPTS, script), "--help"])

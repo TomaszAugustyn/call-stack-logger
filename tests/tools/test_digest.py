@@ -668,14 +668,16 @@ class DigestFocusListTest(unittest.TestCase):
         self.assertIn("\nNo call matches: no function with this text in its name ran in this run.",
                       digest(path, focus="no_such_function"))
 
-    def make_items(self, stores):
+    def make_items(self, stores, alike=False):
         """One call of load() that handles len(stores) items from one line; item
-        number i stores stores[i] times, two levels below it."""
+        number i stores stores[i] times, two levels below it. The items take
+        turns between two ways through handle_item(), so that two neighbours
+        never fold into one line, unless they are to be `alike`."""
         lines = [support.header("01-01-2026 10:00:00.000", 7), tree_line(0, "main", "start.c:1"),
                  tree_line(1, "load()", "/src/app/main.cpp:20")]
         for item, count in enumerate(stores):
             lines.append(tree_line(2, "handle_item(int)", "/src/app/load.cpp:31"))
-            lines.append(tree_line(3, "validate(int)", "/src/app/item.cpp:%d" % (10 + item % 2)))
+            lines.append(tree_line(3, "validate(int)", "/src/app/item.cpp:%d" % (10 if alike else 10 + item % 2)))
             for _ in range(count):
                 lines.append(tree_line(4, "Store::put(int)", "/src/app/item.cpp:50"))
         lines.append(tree_line(1, "handle_item(int)", "/src/app/main.cpp:22"))  # one more call, from another place
@@ -733,6 +735,70 @@ class DigestFocusListTest(unittest.TestCase):
         self.assertIn("give a focus and flat as well", str(raised.exception))
         with self.assertRaises(trace.TraceError):
             digest(path, count="put")
+
+    def test_only_opens_one_matching_call(self):
+        path = self.make_items([1, 2, 1, 0, 1])
+        lines = digest(path, focus="handle_item", only=2).splitlines()
+        at = lines.index("Focus on call 2 of the 6 calls whose name contains 'handle_item', as --flat numbers them:")
+        # the line the flat list has for that call
+        flat = digest(path, focus="handle_item", flat=True).splitlines()
+        self.assertEqual(lines[at + 1], [line for line in flat if line.startswith("  2. ")][0])
+        self.assertEqual([line[13:] for line in lines[at + 3:-2]], [
+            "main  (called from: start.c:1)",
+            "|_ load()  (called from: main.cpp:20)",
+            "|  \u2026 (+3 other calls)",  # the first item and what it did
+            "|  |_ handle_item(int)  (called from: load.cpp:31, call 2 from this line)",
+            "|  |  |_ validate(int)  (called from: item.cpp:11)",
+            "|  |  |  |_ Store::put(int)  (called from: item.cpp:50)  \u00d72 (total 2.000us)",
+            "|  \u2026 (+8 other calls)",
+            "\u2026 (+1 other call)",
+        ])
+        self.assertEqual(lines[-1], "Hidden: 12 calls outside the focus; 1 repeated call folded into \u00d7N lines.")
+        # every number opens the call the flat list gives that number
+        for number in range(1, 7):
+            text = digest(path, focus="handle_item", only=number)
+            self.assertEqual(text.count("|_ handle_item(int)"), 1, number)
+            self.assertIn("Focus on call %d of the 6 calls" % number, text)
+
+    def test_only_takes_one_call_out_of_a_fold(self):
+        path = self.make_items([1, 1, 1], alike=True)
+        whole = digest(path, focus="handle_item")
+        self.assertIn("|  |_ handle_item(int)  (called from: load.cpp:31)  \u00d73 (total 3.000us)", whole)
+        lines = digest(path, focus="handle_item", only=2).splitlines()
+        tree = [line[13:] for line in lines if line.startswith(("[", "     "))]
+        self.assertEqual(tree, [
+            "main  (called from: start.c:1)",
+            "|_ load()  (called from: main.cpp:20)",
+            "|  \u2026 (+3 other calls)",
+            "|  |_ handle_item(int)  (called from: load.cpp:31, call 2 from this line)",
+            "|  |  |_ validate(int)  (called from: item.cpp:10)",
+            "|  |  |  |_ Store::put(int)  (called from: item.cpp:50)",
+            "|  \u2026 (+3 other calls)",
+            "\u2026 (+1 other call)",
+        ])
+
+    def test_only_checks_its_number_and_its_company(self):
+        path = self.make_items([1, 0])
+        for number in (0, 4, -1):
+            with self.assertRaises(trace.TraceError) as raised:
+                digest(path, focus="handle_item", only=number)
+            self.assertIn("matches 3 calls: only takes a number from 1 to 3, as flat numbers them", str(raised.exception))
+        with self.assertRaises(trace.TraceError) as raised:
+            digest(path, focus="no_such_function", only=1)
+        self.assertIn("matches no call", str(raised.exception))
+        for options in ({"only": 1}, {"focus": "handle_item", "flat": True, "only": 1}):
+            with self.assertRaises(trace.TraceError) as raised:
+                digest(path, **options)
+            self.assertIn("give a focus, and no flat", str(raised.exception))
+
+    def test_only_under_a_budget_too_small_for_the_path(self):
+        path = self.make_items([1, 2, 1, 0, 1])
+        lines = digest(path, focus="handle_item", only=4, budget=1).splitlines()
+        # the header still names the call; no list of other matches is put under the tree
+        self.assertTrue(any(line.startswith("  4. [   1.000us] handle_item(int)  (called from: load.cpp:31, call 4 from this line)")
+                            for line in lines))
+        self.assertNotIn("without their paths", "\n".join(lines))
+        self.assertTrue(lines[-1].endswith("Of the 1 matching call, 1 is hidden; a larger budget or depth shows more."))
 
     def test_a_focus_never_shows_nothing(self):
         # sixty levels of long names: the path to one match alone is longer than the budget

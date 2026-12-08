@@ -76,6 +76,7 @@ def trace_digest(
     focus: str | None = None,
     flat: bool = False,
     count: str | None = None,
+    only: int | None = None,
     thread: int | None = None,
     full_names: bool = False,
 ) -> str:
@@ -97,6 +98,8 @@ def trace_digest(
     says how many calls of that function were made inside it, and the lines in front of
     the list name the calls from one line whose counts differ (`3, 3, 3, 0`). Put the
     focus on a function that runs once per item and count a function it calls.
+    `only`, with `focus` and without `flat`, is a number of that list: the tree then
+    has that one call as its focus and shows the path to it and what it did inside.
     `thread` shows one thread (the thread ID from the file's header). Frames still
     pending, exception events and frames an exception or longjmp left are never hidden;
     an output that is longer than `budget` because of them says so. The last line says
@@ -106,7 +109,7 @@ def trace_digest(
     in short form and call sites relative to the project's directory; `full_names`
     prints both exactly as in the trace.
     """
-    return _run(cslg_digest.digest, path, budget, depth, focus, thread, None, full_names, flat, count)
+    return _run(cslg_digest.digest, path, budget, depth, focus, thread, None, full_names, flat, count, only)
 
 
 @server.tool()
