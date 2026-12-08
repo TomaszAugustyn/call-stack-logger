@@ -38,11 +38,13 @@ types. A traced call takes a few instructions less.
   sites are relative to stands on a line of its own under the output's first
   line.
 - An active frame of the crash tail says which call from its line it was:
-  `call 4 from this line` after three earlier calls of a loop. When frames
-  were active and no exception ended the run, the crash tail says how to read
-  the run's exit status (139 for SIGSEGV, 134 for SIGABRT), which the trace
-  does not record. A run with a header and no call line, which a stripped
-  binary leaves behind, is reported as that.
+  `call 4 from this line` after three earlier calls of a loop. A line of the
+  digest's tree and of its flat list says the same, so that the passes of a
+  loop can be told apart in all three outputs. When frames were active and no
+  exception ended the run, the crash tail says how to read the run's exit
+  status (139 for SIGSEGV, 134 for SIGABRT), which the trace does not record.
+  A run with a header and no call line, which a stripped binary leaves
+  behind, is reported as that.
 - For a run that returned normally, the crash tail says how many exception
   events the run holds and shows the last one. For a run with fewer than
   five calls, both readers ask whether every target that holds the program's
@@ -63,6 +65,17 @@ types. A traced call takes a few instructions less.
   site, the function it was made in and, where that was not the first call
   from its line, which call it was. It tells which pass of a loop a call
   belongs to. The folded tree does not show that.
+- `--count OTHER`, with `--flat`, adds to each listed call how many calls of
+  the function OTHER were made inside it. The calls that one call of their
+  caller made from one line are compared in front of the list, and a group
+  whose counts differ is named with them, as in `3, 3, 3, 0`: the one item
+  of a loop that did something the others did not.
+- `--focus FUNCTION --only N` opens the one call that the list numbers N: the
+  tree shows the path to it and what it did inside, and every other call of
+  the function is hidden.
+- A digest that is longer than its budget says so, and why: the frames still
+  pending, the exception lines and the frames an exception or a `longjmp`
+  left are never hidden, and the line names how many of each the run has.
 - The scripts are published on PyPI as the package `runtime-eyes` (MIT
   license), with one command, `runtime-eyes`, whose subcommands are
   `crash-tail`, `digest`, `perfetto` and `mcp`.
@@ -80,6 +93,9 @@ types. A traced call takes a few instructions less.
   with call-stack-logger, asking the user first. The skill lets Claude Code
   run the two readers without asking, since they only read a trace and print
   text; the exporter, which writes a file, asks as every other command does.
+  The permission needs the plugin form. Without a marketplace,
+  `claude --plugin-dir <checkout>/tools` loads the plugin from a checkout for
+  one session.
 - The setup text lists the whole job as numbered steps, from the question to
   the user to the clean-up, says what a missing or empty trace means, and
   names the CMake variable that takes a checkout on disk instead of the

@@ -3795,8 +3795,8 @@ and the folder the MCP Registry entry (`server.json`) describes, so the installe
 `python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_*.py` with plain Python, the wheel ships
 the same files, and a plain checkout runs them as scripts. Each script's top-level code is
 a function returning the text it prints (`crash_tail(path, full_names)`, `digest(path,
-budget, depth, focus, thread, slowest, full_names, flat)`, `to_perfetto(path, output)`
-returning a one-line summary) plus an
+budget, depth, focus, thread, slowest, full_names, flat, count, only)`,
+`to_perfetto(path, output)` returning a one-line summary) plus an
 argparse wrapper; `cli.py` dispatches the `runtime-eyes` subcommands to those `main()`s and
 `mcp_server.py` wraps the functions as the four MCP tools (`trace_crash_tail`,
 `trace_digest`, `trace_to_perfetto`, `tracing_setup`). The scripts import the shared modules
@@ -3950,7 +3950,52 @@ which is what lets one file serve both as a package module and as a plain script
   places for a count (on the call, on the function it was made in, and `under F` for
   callers further out) and that callers which were a first call are not named: the
   explanation lives in the output, like the crash tail's legend, so that MCP users read it
-  too.
+  too. **Over the budget** (`_within_budget_or_said`): the protected lines are never
+  hidden, so a run with many of them gives an output longer than the budget, and nothing
+  said so (1,123 characters for a budget of 200 on the caught-exception sample; 17,895 at
+  the default budget in the yaml-cpp trial, for a trace with 13 marked frames). The line in
+  front of the last one now says that nothing more can be hidden and how many frames still
+  pending, exception lines and frames left by an exception or a longjmp the run has. The
+  last line stays the one on what is hidden, which the skill, the help and the tests rely
+  on. The flat list has its own sentence: it keeps its first call and its last three
+  whatever the budget. **`call N from this line` in the tree** (`visible_items`,
+  `node_text`, `CALL_NOTE`): a line whose call was not the first one the caller made from
+  that line says which it was, by the count the crash tail and the flat list use
+  (`trace.call_ordinal`, one memory per digest for all renderings); a folded line names
+  the calls it stands for (`calls 2 to 4 from this line`), and one line in front of the
+  last one explains the note when a tree has one. The rule is the same in all three
+  outputs on purpose: a line without the note is a first call. A first version printed
+  the note only where earlier calls from the line were folded or hidden, so that a whole
+  tree kept its text. It left the note out in the very case it was asked for: four
+  subtrees of four list items in a yaml-cpp trace, all four shown, 8 lines apart at more
+  than ten levels of indentation, which the reader had counted by eye. The uniform rule
+  costs 3.4 % more characters on the `billing` sample, whose whole run still fits 8000,
+  and under 1 % on whole trees of 26,000 and 135,000 lines. A line's note depends on that
+  line alone, so hiding other lines never lengthens the text, which the binary searches
+  of the shortening rely on; the first version did not have that property either.
+  **`--count`** (`_calls_inside`,
+  `_differing_counts`, `_counts_text`; only with `--flat`): each listed call gets a column
+  `N inside`, the calls whose name contains the counted word that were made inside it at
+  any depth, from one bottom-up pass over the run. In front of the list, the listed calls
+  that one call of their caller made from one line (the key of `call_ordinal`: usually the
+  passes of a loop) are compared, and a group whose counts differ is named with its counts
+  in the order of the calls, `3, 3, 3, 0`; runs of four or more equal counts are written
+  `0 ×9`, at most `GROUPS_LISTED` (6) groups and `COUNTS_LISTED` (24) parts each. The block
+  is what answers the question the option exists for. The json case of the yaml-cpp trial
+  asked what three accepted list items do that the rejected fourth does not; the agent
+  found "three calls of `ScanValue` for each healthy item, none for the failing one" with
+  four focus runs and sums made by hand. The per-item function there, `Scanner::empty()`
+  called from one line of `HandleBlockSequence`, has 132 calls from 13 call sites, and at
+  the default budget the flat list shows its first 30 and last 3 lines: three of the four
+  lines that matter are not among them. With the block the answer is one line of the
+  header.
+  **`--only N`** (`digest`, `_structural_keys`, `build_tree`; with a focus, without
+  `--flat`): the call that the flat list numbers N is the focus, and no other. The header
+  shows that call's line of the list, and the tree the path to it and what it did inside;
+  the other calls of the function are "other calls". The call gets a structural key of its
+  own, which its callers inherit through their children's keys, so neither it nor its path
+  folds into a `×N` line with identical neighbours. No list of first matches is put under
+  the tree when the path does not fit, since the header names the call already.
 - **Perfetto export.** Integer nanoseconds inside; `ts` and `dur` in microseconds with 3
   decimals (Perfetto rounds to integer ns). The lines are walked in the trace's order and
   **every start, end and event of a thread gets a time strictly later than the one before
@@ -3993,7 +4038,7 @@ which is what lets one file serve both as a package module and as a plain script
   becomes a `ToolError` (an error result with the message, e.g. "no such file" or "not a
   call-stack-logger trace"). `tracing_setup` returns `runtime_eyes/setup.md`, the one source
   the skill points to as well. `trace_crash_tail` and `trace_digest` take `full_names`,
-  and `trace_digest` takes `flat`.
+  and `trace_digest` takes `flat`, `count` and `only`.
 - **Skill and setup text.** `setup.md` opens with the whole job as numbered steps
   (reproduce the problem with the user's build, ask, decide how the project gets traced,
   configure, run and note the exit status, read, change code only if a fix was asked for,
@@ -4130,8 +4175,13 @@ which is what lets one file serve both as a package module and as a plain script
   and hidden matches add up); the focus header's function list against counts made from
   the samples' lines, the flat list's order, counts and cut under a small budget, the
   matches listed without paths when none fits, and the crash tail's answer for a normal
-  end with exception events and for a run with a handful of calls. The speed bound is
-  loose on purpose. The calls take 0.4 to
+  end with exception events and for a run with a handful of calls; the line for an output
+  over the budget on every sample (present exactly when the output is longer, the output
+  otherwise unchanged), the tree's call notes against a count made from the trace's lines
+  and against the crash tail's notes for the same frames, the count column and the block
+  of differing counts on a trace of five items of which one stores nothing, and `--only`
+  for every number of a list, for a call inside a fold and for numbers out of range. The
+  speed bound is loose on purpose. The calls take 0.4 to
   1.1 s on the reference host and up to 1.6 s on Python 3.10, the CI job's version; a busy
   machine doubles their CPU time, and a slow CI machine must pass. A reader with a quadratic
   step (a scan of all earlier lines for every line it parses) takes 22 s and more and still
@@ -4288,4 +4338,8 @@ The project evolved through these milestones (earliest first):
     sites, the call count in the crash tail and a focus that hides its matches last; after
     the trial on a real project (yaml-cpp, December 2026) the setup text traces a project
     without editing it, the digest names what a focus matched and lists the matches with
-    `--flat`, and the crash tail reports the exception events of a run that returned
+    `--flat`, and the crash tail reports the exception events of a run that returned; then
+    the digest's tree got the call count on its lines, a line for an output over the budget,
+    a count of one function's calls inside each listed call (`--count`) and a way to open
+    one matching call alone (`--only`), and a test showed that the skill's permission holds
+    only in the plugin form
