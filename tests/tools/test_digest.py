@@ -30,17 +30,59 @@ def protected_fragments(path):
     return fragments
 
 
+OVER = "Longer than the budget of "
+
+
+def shortest(path, **options):
+    """The shortest output the digest can give: the one for a budget of 1,
+    without the line that says it is longer than the budget."""
+    lines = digest(path, budget=1, **options).splitlines()
+    return "\n".join(line for line in lines if not line.startswith(OVER))
+
+
 class DigestBudgetTest(unittest.TestCase):
     def test_budget_is_respected_and_protected_lines_stay(self):
         for name in SAMPLES:
             path = support.sample(name)
-            floor = len(digest(path, budget=1))  # the protected lines alone
+            floor = len(shortest(path))  # the protected lines alone
             for budget in (floor, floor + 300, 3000, 8000):
                 text = digest(path, budget=budget)
                 self.assertLessEqual(len(text), budget, "%s at budget %d" % (name, budget))
+                self.assertNotIn(OVER, text)
                 for fragment in protected_fragments(path):
                     self.assertIn(fragment, text, "%s at budget %d lost %r" % (name, budget, fragment))
             self.assertTrue(text.splitlines()[-1].startswith(("Hidden:", "Nothing hidden")))
+
+    def test_an_output_longer_than_the_budget_says_so(self):
+        # the line stands in front of the last one, which stays the line on what is hidden
+        expected = {
+            "null_deref.trace": " This run has 5 frames still pending. The digest never hides these, nor the path to each.",
+            "uncaught_exception.trace": " This run has 4 frames still pending and 2 exception lines. The digest never hides "
+                                        "these, nor the path to each.",
+            "caught_exception.trace": " This run has 2 exception lines and 2 frames that an exception or a longjmp left. "
+                                      "The digest never hides these, nor the path to each.",
+            "two_runs.trace": "",  # nothing protected: the header and one line for the tree are the least
+        }
+        for name in SAMPLES:
+            path = support.sample(name)
+            floor = len(shortest(path))
+            for budget in (1, floor - 1):
+                lines = digest(path, budget=budget).splitlines()
+                said = OVER + "%d characters: nothing more can be hidden." % budget
+                self.assertTrue(lines[-2].startswith(said), "%s at budget %d: %r" % (name, budget, lines[-2]))
+                self.assertTrue(lines[-1].startswith(("Hidden:", "Nothing hidden")), name)
+                self.assertEqual(sum(1 for line in lines if line.startswith(OVER)), 1)
+                if name in expected:
+                    self.assertEqual(lines[-2], said + expected[name])
+                # one line more, and nothing else changed
+                self.assertEqual("\n".join(lines[:-2] + lines[-1:]), shortest(path))
+
+    def test_a_flat_list_longer_than_the_budget_says_so(self):
+        path = support.sample("null_deref.trace")
+        lines = digest(path, focus="e", flat=True, budget=300).splitlines()
+        self.assertEqual(lines[-2], OVER + "300 characters: the list keeps its first call and its last 3.")
+        self.assertTrue(lines[-1].startswith("Listed 4 of the 17 matching calls: the first 1 and the last 3."))
+        self.assertNotIn(OVER, digest(path, focus="e", flat=True, budget=8000))
 
     def test_protected_lines_survive_an_impossible_budget(self):
         path = support.sample("uncaught_exception.trace")

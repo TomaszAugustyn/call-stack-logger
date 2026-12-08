@@ -89,7 +89,8 @@ one" of `setup.md` lists the causes.
   prints a call tree shortened by fixed rules to fit `--budget` characters
   (default 8000). Frames still pending, exception lines and marked frames are
   always shown, each with the path to it, so an output with many of them can
-  be longer than the budget. `--focus FUNCTION` keeps the paths to every call
+  be longer than the budget; the line before the last one then says so.
+  `--focus FUNCTION` keeps the paths to every call
   whose name contains FUNCTION and hides those calls last. Choose the
   narrowest name that fits. A name with its class works, as in
   `--focus SingleDocParser::RegisterAnchor`, and when the word matches several

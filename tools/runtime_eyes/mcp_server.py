@@ -91,8 +91,9 @@ def trace_digest(
     matching calls as a list and no tree: one line per call in the order they were
     made, with the function each was made in and which call from its line that was.
     `thread` shows one thread (the thread ID from the file's header). Frames still
-    pending, exception events and frames an exception or longjmp left are never hidden.
-    The last line says what was hidden. Use
+    pending, exception events and frames an exception or longjmp left are never hidden;
+    an output that is longer than `budget` because of them says so. The last line says
+    what was hidden. Use
     it to see what a run did instead of reading the whole trace file. For a directory
     it lists the trace files and asks for one. Standard-library type names are printed
     in short form and call sites relative to the project's directory; `full_names`

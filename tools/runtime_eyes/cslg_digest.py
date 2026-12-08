@@ -24,7 +24,9 @@ order, until it fits: the depth goes down one level at a time (not below two
 levels under the root until the next two rules have had their turn); then
 long runs of siblings keep their first 3 and last 3 (`... (+K sibling
 calls)`); then whole subtrees farthest from the protected lines are cut. The
-last line says what was hidden.
+last line says what was hidden. When the protected lines alone are longer than
+the budget, the line before it says that nothing more can be hidden, and how
+many protected lines the run has.
 
 With `--focus` the order is another one, so that a call the focus asked for is
 hidden last. First fewer levels are shown below the matching calls, then
@@ -577,6 +579,50 @@ def _first_matches(runs, selection, matches, short, hits, room):
     return out
 
 
+def _plural(count, one, many=None):
+    return "%d %s" % (count, one if count == 1 else (many or one + "s"))
+
+
+def _within_budget_or_said(text, budget, runs, flat=False):
+    """`text`, with one more line when it is longer than the budget.
+
+    The digest never hides a frame still pending, an exception line or a frame
+    an exception or a longjmp left, nor the path to each, so an output with
+    many of them cannot be made as short as the budget asks. A reader who gave
+    a budget should not have to guess why the answer is longer. The line goes
+    in front of the last one, which stays the line that says what is hidden.
+    """
+    if len(text) <= budget:
+        return text
+    if flat:
+        note = "Longer than the budget of %d characters: the list keeps its first call and its last %d." % (
+            budget, FLAT_LAST)
+    else:
+        pending = events = left = 0
+        for run in runs:
+            for line in run.lines:
+                if line.is_event:
+                    events += 1
+                elif line.pending:
+                    pending += 1
+                elif line.left_by is not None:
+                    left += 1
+        note = "Longer than the budget of %d characters: nothing more can be hidden." % budget
+        kinds = []
+        if pending:
+            kinds.append(_plural(pending, "frame still pending", "frames still pending"))
+        if events:
+            kinds.append(_plural(events, "exception line"))
+        if left:
+            kinds.append(_plural(left, "frame that an exception or a longjmp left",
+                                 "frames that an exception or a longjmp left"))
+        if kinds:
+            listed = kinds[0] if len(kinds) == 1 else ", ".join(kinds[:-1]) + " and " + kinds[-1]
+            note += " This run has %s. The digest never hides these, nor the path to each." % listed
+    head, _, last = text.rpartition("\n")
+    return head + "\n" + note + "\n" + last
+
+
 def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slowest=None, full_names=False,
            flat=False):
     """The shortened call tree of the most recent run of `path`, within `budget` characters.
@@ -628,7 +674,8 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
         header.extend(_focus_header(focus, hits, runs, matches, short))
     tail = _slowest(runs, selection, slowest, short) if slowest else []
     if flat:
-        return _flat(header, tail, runs, selection, matches, short, hits, budget)
+        return _within_budget_or_said(_flat(header, tail, runs, selection, matches, short, hits, budget),
+                                      budget, runs, flat=True)
 
     fixed = sum(len(line) + 1 for line in header + tail)
 
@@ -655,7 +702,7 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
             listed = _first_matches(runs, selection, matches, short, hits, budget - len(text) - 300)
             last = _hidden_line(render, depth, max_depth, hits, listed=len(listed) - 1)
             text = "\n".join(header + render.out + listed + tail + [last])
-        return text
+        return _within_budget_or_said(text, budget, runs)
     # Shortening, in the task's order: the depth goes down one level at a time,
     # then long runs of siblings keep their first and last 3, then whole
     # subtrees farthest from the protected lines are cut. The depth stops at
@@ -675,7 +722,7 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
             text = _cut_until_it_fits(order, attempt, depth_limit, budget, text)
         if len(text) <= budget:
             break
-    return text
+    return _within_budget_or_said(text, budget, runs)
 
 
 def _cut_until_it_fits(order, attempt, depth_limit, budget, text):
@@ -818,7 +865,8 @@ def main(argv=None, prog=None):
         "never hidden and in the middle of the run first; a summary line that stands for matching "
         "calls says how many. "
         "When no path to a matching call fits, the first matches are listed without their paths. "
-        "The last line says what was hidden.")
+        "The last line says what was hidden; when the lines that are never hidden are longer than "
+        "the budget, the line before it says so.")
     parser.add_argument("path", help="a trace file (trace.out or a worker file trace.out_tid_<id>); "
                         "for a directory the trace files in it are listed instead")
     parser.add_argument("--budget", type=int, default=DEFAULT_BUDGET, metavar="CHARS",
