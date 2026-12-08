@@ -15,7 +15,7 @@ newer); they need no installation and no network:
 
 ```bash
 python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_crash_tail.py <trace file or directory> [--full-names]
-python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_digest.py <trace file> [--budget CHARS] [--depth N] [--focus FUNCTION] [--thread ID] [--slowest N] [--full-names]
+python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_digest.py <trace file> [--budget CHARS] [--depth N] [--focus FUNCTION] [--flat] [--thread ID] [--slowest N] [--full-names]
 python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_to_perfetto.py <trace file or directory> [-o OUTPUT]
 ```
 
@@ -77,9 +77,16 @@ an empty one" of `setup.md` lists the causes.
 - **The program ran but did something unexpected:** run `cslg_digest.py`. It
   prints a call tree shortened by fixed rules to fit `--budget` characters
   (default 8000). `--focus FUNCTION` keeps the paths to every call whose name
-  contains FUNCTION and hides those calls last; when some of them do not fit,
-  the line that stands for them says `N of them matching` and the last line
-  gives the total, so raise `--budget` to see them. `--depth N` limits the
+  contains FUNCTION and hides those calls last. Choose the narrowest name
+  that fits. A name with its class works, as in
+  `--focus SingleDocParser::RegisterAnchor`, and when the word matches several
+  functions the header lists them with their counts. When some matching calls
+  do not fit, the line that stands for them says `N of them matching` and the
+  last line gives the total, so raise `--budget` to see them.
+  `--focus FUNCTION --flat` prints the matching calls as a list and no tree:
+  one line per call in the order they were made, with the function each was
+  made in and which call from its line that was. Use it for the order of the
+  calls and for the pass of a loop a call belongs to. `--depth N` limits the
   levels; `--thread ID` picks one thread. `--slowest N` lists the calls with
   the largest own time.
 - **The user wants a timeline:** run `cslg_to_perfetto.py`; it writes

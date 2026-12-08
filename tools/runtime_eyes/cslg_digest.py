@@ -35,8 +35,15 @@ first and the last matches stay longest. A summary line that stands for
 matching calls says how many (`... (+12 calls, 3 of them matching)`), and the
 last line says how many of all matching calls are hidden.
 
+When the focus matches more than one function, the header names them with
+their counts. `--flat` prints the matching calls as a list and no tree: one
+line per call in the order of the trace, with its duration, its call site, the
+function it was called in and, where a call was not the first from its line,
+which one it was. When no path to a matching call fits the budget, the first
+matches are listed that way under the tree, so a focus never shows nothing.
+
 Standard library only; the logic is the function
-digest(path, budget, depth, focus, thread, slowest, full_names) -> str.
+digest(path, budget, depth, focus, thread, slowest, full_names, flat) -> str.
 """
 
 import argparse
@@ -54,6 +61,10 @@ except ImportError:  # run as a plain script, not as part of the package
 DEFAULT_BUDGET = 8000
 SIBLINGS_KEPT = 3  # at each end of a long run of siblings (second shortening step)
 DEPTH_FLOOR = 2  # the depth rule stops here until the sibling and cut rules have run
+FUNCTIONS_LISTED = 8  # with --focus: at most this many matching functions are named in the header
+FLAT_LAST = 3  # --flat under a tight budget: the last matches stay, like the last siblings of a long run
+FLAT_FALLBACK = 5  # matches listed under the tree when no path to a matching call fits the budget
+FLAT_POSITIONS = 2  # --flat: how many of the nearest repeated calls around a match are named
 FIELD_BLANK = " " * 13  # the width of `[   1.234ms] ` for lines without a field
 ELLIPSIS = "\u2026"  # the summary marker, an ellipsis character
 
@@ -123,11 +134,30 @@ def _fold(lines, keys):
     return [node for node, _ in nodes]
 
 
-def build_tree(run, focus, short):
+def _focus_matcher(focus, short):
+    """The test `--focus` applies to a call's name, or None without a focus.
+
+    A call matches by the name in the trace and by the short form the digest
+    prints (`short`, a cslg_names.Shortener). Each name is tested once.
+    """
+    if not focus:
+        return None
+    wanted = focus.lower()
+    known = {}
+
+    def matches(name):
+        hit = known.get(name)
+        if hit is None:
+            hit = known[name] = wanted in name.lower() or wanted in short.name(name).lower()
+        return hit
+
+    return matches
+
+
+def build_tree(run, matches):
     """The merged tree of one run, with the per-node facts the renderer needs.
 
-    `--focus` matches a call by the name in the trace and by the short form the
-    digest prints (`short`, a cslg_names.Shortener).
+    `matches` is the test of `--focus` (_focus_matcher), or None.
     """
     keys = _structural_keys(run.lines)
     roots = _fold(run.roots, keys)
@@ -141,20 +171,14 @@ def build_tree(run, focus, short):
             child.parent = node
             child.depth = node.depth + 1
         stack.extend(reversed(node.children))
-    focus_lower = focus.lower() if focus else None
-    hits = {}  # name -> whether it matches the focus
     for node in reversed(order):
         line = node.line
         own = 0 if line.is_event else 1
         node.calls = own * node.count + node.count * sum(c.calls for c in node.children)
         node.depth_below = 1 + max((c.depth_below for c in node.children), default=-1)
         node.protected = line.protected or any(c.protected for c in node.children)
-        if focus_lower is not None and not line.is_event:
-            hit = hits.get(line.name)
-            if hit is None:
-                hit = hits[line.name] = (focus_lower in line.name.lower()
-                                         or focus_lower in short.name(line.name).lower())
-            node.focus_hit = hit
+        if matches is not None and not line.is_event:
+            node.focus_hit = matches(line.name)
         node.focus_path = node.focus_hit or any(c.focus_path for c in node.children)
         node.focus_calls = node.count * (int(node.focus_hit) + sum(c.focus_calls for c in node.children))
     return roots, order
@@ -396,14 +420,168 @@ def _slowest(runs, selection, count, short):
     return out
 
 
-def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slowest=None, full_names=False):
+def _bare(name):
+    """A function's name without its parameter list: `A::f(int) const` -> `A::f`."""
+    end = name.rfind(")")
+    if end < 0:
+        return name
+    depth = 0
+    for at in range(end, -1, -1):
+        if name[at] == ")":
+            depth += 1
+        elif name[at] == "(":
+            depth -= 1
+            if depth == 0:
+                return name[:at] if at > 0 else name
+    return name
+
+
+def _focus_header(focus, hits, runs, matches, short):
+    """The header's lines on what `--focus` matched: how many calls and, when
+    more than one function matched, which functions, the most frequent first."""
+    first = "Focus on calls whose name contains %r: %d matching call%s" % (focus, hits, "" if hits == 1 else "s")
+    counts = {}
+    for run in runs:
+        for line in run.lines:
+            if not line.is_event and matches(line.name):
+                name = short.name(line.name)
+                counts[name] = counts.get(name, 0) + 1
+    if len(counts) < 2:
+        return [first]
+    ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    width = len(str(ranked[0][1]))
+    out = [first + " of %d functions:" % len(ranked)]
+    for name, count in ranked[:FUNCTIONS_LISTED]:
+        out.append("  %*d  %s" % (width, count, name))
+    rest = ranked[FUNCTIONS_LISTED:]
+    if rest:
+        calls = sum(count for _, count in rest)
+        out.append("  %s and %d more function%s (%d call%s)" % (
+            ELLIPSIS, len(rest), "" if len(rest) == 1 else "s", calls, "" if calls == 1 else "s"))
+    return out
+
+
+def _flat_entries(runs, matches, short, hits):
+    """The matching calls in the order of the trace, as (run, text): one line
+    per call with its number, its duration and mark, the call with its call
+    site, and where it was made.
+
+    Where: the function the call was made in, and which call from its line
+    that function was when it was not the first. The same for the nearest
+    such functions further out, FLAT_POSITIONS in all. That tells the matches
+    of one loop pass from those of the next.
+    """
+    counted = {}
+    width = len(str(hits))
+    number = 0
+    for run in runs:
+        for line in run.lines:
+            if line.is_event or not matches(line.name):
+                continue
+            number += 1
+            text = short.body(line)
+            own = trace.call_ordinal(line, counted)
+            if own is not None and own > 1 and text.endswith(")"):
+                text = "%s, call %d from this line)" % (text[:-1], own)
+            field = ("[" + line.field + "] ") if line.field is not None else ""
+            glyph = (line.glyph + " ") if line.glyph in ("!_", "~_") else ""
+            text = "%*d. %s%s%s" % (width, number, field, glyph, text)
+            parent = line.parent
+            if parent is not None:
+                text += "  in " + _bare(short.name(parent.name))
+                outer, named = parent, 0
+                while outer is not None and named < FLAT_POSITIONS:
+                    ordinal = trace.call_ordinal(outer, counted)
+                    if ordinal is not None and ordinal > 1:
+                        if outer is not parent:
+                            text += ", under " + _bare(short.name(outer.name))
+                        text += " (call %d from %s)" % (ordinal, short.site(outer.site))
+                        named += 1
+                    outer = outer.parent
+            yield run, text
+
+
+def _with_labels(entries, selection, several):
+    """The lines of `entries`, with a thread's label in front of its first line."""
+    out = []
+    current = None
+    for run, text in entries:
+        if several and run is not current:
+            out.append(selection.label(run) + ":")
+            current = run
+        out.append("  " + text)
+    return out
+
+
+def _flat(header, tail, runs, selection, matches, short, hits, budget):
+    """`--flat`: the matching calls as a list instead of a tree.
+
+    Under a tight budget the first calls and the last FLAT_LAST stay, and one
+    line counts the ones between.
+    """
+    several = len(runs) > 1
+    out = list(header)
+    if not hits:
+        return "\n".join(out + tail + ["No call matches."])
+    out.append("The matching calls in the order they were made, one line each: number, duration, the call "
+               "with its call site, then the function it was made in. Brackets after a function say which "
+               "call from its line it was, when it was not the first.")
+    entries = list(_flat_entries(runs, matches, short, hits))
+    whole = _with_labels(entries, selection, several)
+    all_listed = "Listed all %d matching call%s." % (hits, "" if hits == 1 else "s")
+    text = "\n".join(out + whole + tail + [all_listed])
+    if len(text) <= budget or len(entries) <= FLAT_LAST + 1:
+        return text
+    last = entries[-FLAT_LAST:]
+    fixed = sum(len(line) + 1 for line in out + tail + _with_labels(last, selection, several)) + 200
+    first = []
+    used = 0
+    for entry in entries[:-FLAT_LAST]:
+        used += len(entry[1]) + 3 + (len(selection.label(entry[0])) + 2 if several else 0)
+        if first and fixed + used > budget:
+            break
+        first.append(entry)
+    between = len(entries) - len(first) - len(last)
+    if between <= 0:
+        return text
+    body = _with_labels(first, selection, several)
+    body.append("  %s (+%d matching call%s)" % (ELLIPSIS, between, "" if between == 1 else "s"))
+    body.extend(_with_labels(last, selection, several))
+    listed = ("Listed %d of the %d matching calls: the first %d and the last %d. A larger budget lists more; "
+              "a narrower focus matches fewer." % (len(first) + len(last), hits, len(first), len(last)))
+    return "\n".join(out + body + tail + [listed])
+
+
+def _first_matches(runs, selection, matches, short, hits, room):
+    """The lines that go under a tree in which no matching call has a line of
+    its own: the first few matches, listed as `--flat` lists them. As many of
+    the first FLAT_FALLBACK as fit into `room` characters, and always one."""
+    entries = []
+    used = 0
+    for entry in _flat_entries(runs, matches, short, hits):
+        used += len(entry[1]) + 3
+        if entries and used > room:
+            break
+        entries.append(entry)
+        if len(entries) == FLAT_FALLBACK:
+            break
+    out = ["The first %d of the %d matching calls, without their paths:" % (len(entries), hits)]
+    out.extend(_with_labels(entries, selection, len(runs) > 1))
+    return out
+
+
+def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slowest=None, full_names=False,
+           flat=False):
     """The shortened call tree of the most recent run of `path`, within `budget` characters.
 
     Standard-library type names and call sites are printed in their short form
-    (cslg_names); `full_names` prints them as the trace has them.
+    (cslg_names); `full_names` prints them as the trace has them. With `flat`
+    the calls that `focus` matches are listed, one line each, and no tree.
     """
     if os.path.isdir(path):
         return _directory_listing(path)
+    if flat and not focus:
+        raise trace.TraceError("flat lists the calls that a focus matches: give a focus as well")
     if budget is None:
         budget = DEFAULT_BUDGET
     selection = trace.select_latest_run(path)
@@ -418,10 +596,11 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
     if not any(run.lines for run in runs):
         return selection.describe() + "\n" + trace.NO_CALL_LINES
     short = names.Shortener(runs, full_names)
+    matches = _focus_matcher(focus, short)
     forest = []
     order = []
     for run in runs:
-        roots, nodes = build_tree(run, focus, short)
+        roots, nodes = build_tree(run, matches)
         _distances(nodes)
         forest.append((run, roots))
         order.extend(nodes)
@@ -437,9 +616,10 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
     hits = 0
     if focus:
         hits = sum(root.focus_calls for _, roots in forest for root in roots)
-        header.append("Focus on calls whose name contains %r: %d matching call%s" % (
-            focus, hits, "" if hits == 1 else "s"))
+        header.extend(_focus_header(focus, hits, runs, matches, short))
     tail = _slowest(runs, selection, slowest, short) if slowest else []
+    if flat:
+        return _flat(header, tail, runs, selection, matches, short, hits, budget)
 
     fixed = sum(len(line) + 1 for line in header + tail)
 
@@ -458,7 +638,15 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
     if len(text) <= budget:
         return text
     if hits:
-        return _fit_around_the_focus(order, attempt, depth, budget)
+        text, render = _fit_around_the_focus(order, attempt, depth, budget)
+        if render.shown_matching == 0:
+            # No path to a matching call fits: a focus that shows nothing is of no
+            # use, so the first matches are listed under the tree. The lines the
+            # digest never hides stay where they are.
+            listed = _first_matches(runs, selection, matches, short, hits, budget - len(text) - 300)
+            last = _hidden_line(render, depth, max_depth, hits, listed=len(listed) - 1)
+            text = "\n".join(header + render.out + listed + tail + [last])
+        return text
     # Shortening, in the task's order: the depth goes down one level at a time,
     # then long runs of siblings keep their first and last 3, then whole
     # subtrees farthest from the protected lines are cut. The depth stops at
@@ -512,6 +700,9 @@ def _fit_around_the_focus(order, attempt, depth, budget):
     equally far, the ones in the middle of the run first, so that the first
     and the last matches stay longest. A summary line that stands for matching
     calls says how many, and the last line says how many are hidden in all.
+
+    Returns the text with its rendering, which knows how many matching calls
+    have a line of their own.
     """
     matches = [node for node in order if node.focus_hit]
     deepest = max(node.depth_below for node in matches)
@@ -519,20 +710,20 @@ def _fit_around_the_focus(order, attempt, depth, budget):
     best = None
     while low <= high:  # the most levels below the matching calls that fit
         middle = (low + high) // 2
-        text, _ = attempt(depth, None, set(), middle)
-        if len(text) <= budget:
-            best, low = text, middle + 1
+        result = attempt(depth, None, set(), middle)
+        if len(result[0]) <= budget:
+            best, low = result, middle + 1
         else:
             high = middle - 1
     if best is not None:
         return best
     if deepest >= 1:
-        text, _ = attempt(depth, SIBLINGS_KEPT, set(), 1)
-        if len(text) <= budget:
-            return text
-    text, _ = attempt(depth, None, set(), 0)
-    if len(text) <= budget:
-        return text
+        result = attempt(depth, SIBLINGS_KEPT, set(), 1)
+        if len(result[0]) <= budget:
+            return result
+    result = attempt(depth, None, set(), 0)
+    if len(result[0]) <= budget:
+        return result
     candidates = [node for node in matches if not node.protected]
     last = len(candidates) - 1
     place = dict((id(node), index) for index, node in enumerate(candidates))
@@ -554,17 +745,17 @@ def _fit_around_the_focus(order, attempt, depth, budget):
     best = None
     while low <= high:  # the fewest matching lines dropped that fit
         middle = (low + high) // 2
-        text, _ = attempt(depth, None, set(), 0, middle)
-        if len(text) <= budget:
-            best, high = text, middle - 1
+        result = attempt(depth, None, set(), 0, middle)
+        if len(result[0]) <= budget:
+            best, high = result, middle - 1
         else:
             low = middle + 1
     if best is not None:
         return best
-    return attempt(depth, None, set(), 0, len(candidates), complete=True)[0]
+    return attempt(depth, None, set(), 0, len(candidates), complete=True)
 
 
-def _hidden_line(render, depth_limit, max_depth, matching=0):
+def _hidden_line(render, depth_limit, max_depth, matching=0, listed=0):
     parts = []
     if render.hidden_depth_calls:
         parts.append("%d call%s below depth %d (%d level%s)" % (
@@ -589,7 +780,13 @@ def _hidden_line(render, depth_limit, max_depth, matching=0):
         return "Nothing hidden: the whole run is shown (deepest level %d)." % max_depth
     text = "Hidden: " + "; ".join(parts) + "."
     missing = matching - render.shown_matching
-    if missing > 0:  # with --focus: say when calls it asked for are among the hidden ones
+    if listed:  # no matching call has a line in the tree; the first ones are listed under it
+        text += (" Of the %d matching call%s, none has a line in the tree: no path to one fits the budget. "
+                 "The first %d %s listed above without %s; --flat lists them all that way, and a larger "
+                 "budget shows paths." % (
+                     matching, "" if matching == 1 else "s", listed, "is" if listed == 1 else "are",
+                     "its path" if listed == 1 else "their paths"))
+    elif missing > 0:  # with --focus: say when calls it asked for are among the hidden ones
         text += " Of the %d matching call%s, %d %s hidden; a larger budget or depth shows more." % (
             matching, "" if matching == 1 else "s", missing, "is" if missing == 1 else "are")
     return text
@@ -610,6 +807,7 @@ def main(argv=None, prog=None):
         "matching call is hidden last: first what the matching calls did inside goes, level by "
         "level, then matching calls themselves, the ones farthest from the protected lines and in "
         "the middle of the run first; a summary line that stands for matching calls says how many. "
+        "When no path to a matching call fits, the first matches are listed without their paths. "
         "The last line says what was hidden.")
     parser.add_argument("path", help="a trace file (trace.out or a worker file trace.out_tid_<id>); "
                         "for a directory the trace files in it are listed instead")
@@ -620,7 +818,13 @@ def main(argv=None, prog=None):
                         "(default: no limit)")
     parser.add_argument("--focus", default=None, metavar="FUNCTION",
                         help="show only the paths to calls whose name contains FUNCTION, with "
-                        "those calls' subtrees; under a tight budget these calls are hidden last")
+                        "those calls' subtrees; under a tight budget these calls are hidden last. "
+                        "The header names the functions that matched when there are several")
+    parser.add_argument("--flat", action="store_true",
+                        help="with --focus: list the matching calls and print no tree. One line per "
+                        "call in the order of the trace: its duration, the call with its call site, "
+                        "the function it was made in, and which call from its line it was when it "
+                        "was not the first")
     parser.add_argument("--thread", type=int, default=None, metavar="ID",
                         help="show one thread of the run (the thread ID from the file's header)")
     parser.add_argument("--slowest", type=int, default=None, metavar="N",
@@ -632,9 +836,11 @@ def main(argv=None, prog=None):
                         "standard-library types are written in their short form (std::string, no "
                         "default template arguments) and call sites relative to the project's directory")
     args = parser.parse_args(argv)
+    if args.flat and not args.focus:
+        parser.error("--flat lists the calls that --focus matches: give --focus FUNCTION as well")
     try:
         print(digest(args.path, args.budget, args.depth, args.focus, args.thread, args.slowest,
-                     args.full_names))
+                     args.full_names, args.flat))
     except trace.TraceError as error:
         print("cslg_digest: %s" % error, file=sys.stderr)
         return 2

@@ -41,7 +41,7 @@ class McpServerTest(unittest.TestCase):
                 self.assertEqual(schemas["trace_crash_tail"]["required"], ["path"])
                 self.assertEqual(sorted(schemas["trace_crash_tail"]["properties"]), ["full_names", "path"])
                 self.assertEqual(sorted(schemas["trace_digest"]["properties"]),
-                                 ["budget", "depth", "focus", "full_names", "path", "thread"])
+                                 ["budget", "depth", "flat", "focus", "full_names", "path", "thread"])
                 self.assertEqual(sorted(schemas["trace_to_perfetto"]["properties"]), ["output", "path"])
                 self.assertEqual(schemas["tracing_setup"].get("properties", {}), {})
         run(check())
@@ -61,6 +61,11 @@ class McpServerTest(unittest.TestCase):
                 self.assertEqual(result.content[0].text, digest(sample, 3000, None, None, tid))
                 result = await client.call_tool("trace_digest", {"path": sample})
                 self.assertEqual(result.content[0].text, digest(sample))
+                result = await client.call_tool("trace_digest", {"path": sample, "focus": "process_chunk", "flat": True})
+                self.assertEqual(result.content[0].text, digest(sample, focus="process_chunk", flat=True))
+                result = await client.call_tool("trace_digest", {"path": sample, "flat": True})
+                self.assertTrue(result.is_error)  # a list of matches needs something to match
+                self.assertIn("give a focus as well", result.content[0].text)
                 billing = support.sample("billing.trace")
                 result = await client.call_tool("trace_digest", {"path": billing, "full_names": True})
                 self.assertEqual(result.content[0].text, digest(billing, full_names=True))

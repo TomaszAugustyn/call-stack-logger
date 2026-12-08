@@ -37,6 +37,8 @@ __all__ = [
     "worker_suffix",
     "duration_text",
     "ms_text",
+    "call_ordinal",
+    "call_ordinals",
     "NO_CALL_LINES",
 ]
 
@@ -253,6 +255,43 @@ def parse_line(text, number=0):
     if not line.name:
         return None
     return line
+
+
+def call_ordinal(line, counted):
+    """Which call from its call site `line` was.
+
+    1 for the first call the line's caller made of this function from this
+    line, 2 for the second, and so on, counted among the calls of this one
+    activation of the caller. None for a line without a caller in the trace,
+    for an event, and for a call site that has no line number. `counted` is a
+    dict the caller of this function keeps between calls, so that each
+    caller's calls are walked once.
+    """
+    caller = line.parent
+    if caller is None or line.is_event or line.site_line is None:
+        return None
+    numbers = counted.get(id(caller))
+    if numbers is None:
+        numbers = counted[id(caller)] = {}
+        seen = {}
+        for call in caller.children:
+            if call.is_event:
+                continue
+            key = (call.name, call.site)
+            seen[key] = seen.get(key, 0) + 1
+            numbers[id(call)] = seen[key]
+    return numbers[id(line)]
+
+
+def call_ordinals(frames):
+    """`call_ordinal` of several lines, as {id(line): N}; a line without a number has no entry."""
+    counted = {}
+    ordinals = {}
+    for frame in frames:
+        number = call_ordinal(frame, counted)
+        if number is not None:
+            ordinals[id(frame)] = number
+    return ordinals
 
 
 # --- runs and files ----------------------------------------------------------

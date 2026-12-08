@@ -106,32 +106,9 @@ def _order_threads(selection):
     return [first] + [run for run in runs if run is not first]
 
 
-def call_ordinals(frames):
-    """Which call from its call site each frame was, as {id(frame): N}.
-
-    N is 1 for the first call the frame's caller made of this function from
-    this line, 2 for the second, and so on, counted among the calls of this one
-    activation of the caller. A frame without a caller in the trace, or with a
-    call site that has no line number, gets no entry.
-    """
-    ordinals = {}
-    counted = {}  # id(caller) -> {id(call): N}, each caller's calls walked once
-    for frame in frames:
-        caller = frame.parent
-        if caller is None or frame.is_event or frame.site_line is None:
-            continue
-        numbers = counted.get(id(caller))
-        if numbers is None:
-            numbers = counted[id(caller)] = {}
-            seen = {}
-            for call in caller.children:
-                if call.is_event:
-                    continue
-                key = (call.name, call.site)
-                seen[key] = seen.get(key, 0) + 1
-                numbers[id(call)] = seen[key]
-        ordinals[id(frame)] = numbers[id(frame)]
-    return ordinals
+# Which call from its call site each frame was, as {id(frame): N}. The digest's
+# list of matching calls counts the same way, so the function lives in cslg_trace.
+call_ordinals = trace.call_ordinals
 
 
 def _pending_lines(frames, short):

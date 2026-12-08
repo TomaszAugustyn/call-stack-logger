@@ -314,17 +314,21 @@ class DigestFocusBudgetTest(unittest.TestCase):
         whole = digest(path, focus="handle", budget=100000)
         self.assertEqual((whole.count("|_ handle(int)"), whole.count("|_ parse_"), whole.count("|_ token_")), (9, 9, 9))
         self.assertIn("3 calls outside the focus", whole.splitlines()[-1])  # setup, read_config, teardown
-        floor = len(digest(path, focus="handle", budget=1))
         stages = []
-        for budget in range(len(whole), floor - 1, -10):
+        for budget in range(len(whole), 0, -10):
             text = digest(path, focus="handle", budget=budget)
-            self.assertLessEqual(len(text), budget)
             stage = (text.count("|_ handle(int)"), text.count("|_ parse_"), text.count("|_ token_"))
             last = text.splitlines()[-1]
-            if stage[0] < 9:  # a match is hidden only when nothing below any match is shown any more
+            if stage[0] == 0:  # no path to a match fits any more: the first matches are listed without paths
+                self.assertEqual(stage[1:], (0, 0))
+                self.assertIn("Of the 9 matching calls, none has a line in the tree", last)
+                self.assertRegex(text, r"\nThe first [1-5] of the 9 matching calls, without their paths:\n   ?1\. ")
+            elif stage[0] < 9:  # a match is hidden only when nothing below any match is shown any more
+                self.assertLessEqual(len(text), budget)
                 self.assertEqual(stage[1:], (0, 0))
                 self.assertIn("Of the 9 matching calls, %d " % (9 - stage[0]), last)
             else:
+                self.assertLessEqual(len(text), budget)
                 self.assertNotIn("matching calls,", last)
             if stage[1] < 9:  # the first level below the matches goes after the second
                 self.assertEqual(stage[2], 0)
@@ -406,6 +410,122 @@ class DigestFocusBudgetTest(unittest.TestCase):
         self.assertLessEqual(len(text), 1500)
         self.assertNotIn("matching", text)
         self.assertIn("below depth", text.splitlines()[-1])
+
+
+class DigestFocusListTest(unittest.TestCase):
+    """`--focus`: which functions matched, the matches as a list, and never nothing."""
+
+    def setUp(self):
+        self.dir = support.make_tempdir(self)
+
+    def make(self):
+        """Three orders of two items each: every order is checked, every item priced."""
+        lines = [support.header("01-01-2026 10:00:00.000", 7), tree_line(0, "main", "start.c:1")]
+        for _ in range(3):
+            lines.append(tree_line(1, "handle_order(int)", "/src/app/main.cpp:20"))
+            lines.append(tree_line(2, "Order::check() const", "/src/app/order.cpp:40"))
+            for _ in range(2):
+                lines.append(tree_line(2, "price_of(Item const&)", "/src/app/order.cpp:44"))
+                lines.append(tree_line(3, "Catalog::check(int) const", "/src/app/price.cpp:12"))
+        return support.write(self.dir, "orders.trace", "".join(lines))
+
+    def test_the_header_names_the_functions_that_matched(self):
+        path = self.make()
+        lines = digest(path, focus="check").splitlines()
+        at = lines.index("Focus on calls whose name contains 'check': 9 matching calls of 2 functions:")
+        self.assertEqual(lines[at + 1:at + 3], ["  6  Catalog::check(int) const", "  3  Order::check() const"])
+        self.assertTrue(lines[at + 3].startswith("Thread 7 "))
+        # one function: the line as it always was
+        self.assertIn("Focus on calls whose name contains 'Order::check': 3 matching calls\n", digest(path, focus="Order::check"))
+        self.assertNotIn("functions", digest(path, focus="Order::check"))
+
+    def test_a_long_list_of_functions_is_capped(self):
+        lines = [support.header("01-01-2026 10:00:00.000", 7), tree_line(0, "main", "start.c:1")]
+        for i in range(12):
+            for _ in range(i + 1):
+                lines.append(tree_line(1, "step_%02d()" % i, "/src/app/main.cpp:%d" % (20 + i)))
+        path = support.write(self.dir, "steps.trace", "".join(lines))
+        text = digest(path, focus="step_")
+        self.assertIn("78 matching calls of 12 functions:\n  12  step_11()\n  11  step_10()\n", text)
+        self.assertIn("\n   5  step_04()\n  … and 4 more functions (10 calls)\n", text)
+        self.assertNotIn("step_03()\n  …", text)
+
+    def test_flat_lists_every_match_with_its_place(self):
+        path = self.make()
+        text = digest(path, focus="Catalog::check", flat=True)
+        lines = text.splitlines()
+        start = next(i for i, line in enumerate(lines) if line.startswith("The matching calls in the order"))
+        self.assertEqual(lines[start + 1:], [
+            "  1. [   1.000us] Catalog::check(int) const  (called from: price.cpp:12)  in price_of",
+            "  2. [   1.000us] Catalog::check(int) const  (called from: price.cpp:12)  in price_of (call 2 from order.cpp:44)",
+            "  3. [   1.000us] Catalog::check(int) const  (called from: price.cpp:12)  in price_of, under handle_order (call 2 from main.cpp:20)",
+            "  4. [   1.000us] Catalog::check(int) const  (called from: price.cpp:12)  in price_of (call 2 from order.cpp:44), under handle_order (call 2 from main.cpp:20)",
+            "  5. [   1.000us] Catalog::check(int) const  (called from: price.cpp:12)  in price_of, under handle_order (call 3 from main.cpp:20)",
+            "  6. [   1.000us] Catalog::check(int) const  (called from: price.cpp:12)  in price_of (call 2 from order.cpp:44), under handle_order (call 3 from main.cpp:20)",
+            "Listed all 6 matching calls.",
+        ])
+        self.assertNotIn("|_", text)  # a list, no tree
+        # a call that was not the first from its own line says so, as in the crash tail
+        text = digest(path, focus="price_of", flat=True)
+        self.assertIn("  2. [   1.000us] price_of(Item const&)  (called from: order.cpp:44, call 2 from this line)  in handle_order\n", text)
+        self.assertIn("  6. [   1.000us] price_of(Item const&)  (called from: order.cpp:44, call 2 from this line)  in handle_order "
+                      "(call 3 from main.cpp:20)\n", text)
+
+    def test_flat_keeps_the_first_and_the_last_under_a_tight_budget(self):
+        path = self.make()
+        whole = digest(path, focus="check", flat=True)
+        self.assertIn("Listed all 9 matching calls.", whole)
+        text = digest(path, focus="check", flat=True, budget=len(whole) - 300)
+        self.assertLessEqual(len(text), len(whole) - 300)
+        numbers = [int(line.split(".")[0]) for line in text.splitlines() if re.match(r"^  \d\. ", line)]
+        hidden = 9 - len(numbers)
+        self.assertGreater(hidden, 0)
+        self.assertEqual(numbers[-3:], [7, 8, 9])
+        self.assertEqual(numbers[:-3], list(range(1, len(numbers) - 2)))
+        self.assertIn("  … (+%d matching call%s)" % (hidden, "" if hidden == 1 else "s"), text.splitlines())
+        self.assertEqual(text.splitlines()[-1], "Listed %d of the 9 matching calls: the first %d and the last 3. "
+                         "A larger budget lists more; a narrower focus matches fewer." % (len(numbers), len(numbers) - 3))
+
+    def test_flat_marks_and_threads(self):
+        text = digest(support.sample("worker_threads.trace"), focus="process_chunk", flat=True)
+        labels = [line for line in text.splitlines() if line.startswith("Thread ")]
+        self.assertEqual(len(labels), 2)  # the two workers that made such calls, each named once
+        self.assertEqual(text.splitlines()[-1], "Listed all 10 matching calls.")
+        # the call the run ended in keeps its field
+        text = digest(support.sample("null_deref.trace"), focus="label_length", flat=True)
+        self.assertRegex(text, r"\n  4\. \[  pending \] label_length\(Record const\*\)  \(called from: ")
+        # a frame an exception left keeps its mark, in the field and in front of the name
+        text = digest(support.sample("caught_exception.trace"), focus="convert_item", flat=True)
+        self.assertRegex(text, r"\n  2\. \[! 22\.488us\] !_ convert_item\(std::string const&\)  \(called from: caught_exception\.cpp:\d+\)"
+                               r"  in process_item \(call 2 from caught_exception\.cpp:\d+\)\n")
+
+    def test_flat_needs_a_focus(self):
+        path = self.make()
+        with self.assertRaises(trace.TraceError):
+            digest(path, flat=True)
+        nothing = digest(path, focus="no_such_function", flat=True)
+        self.assertTrue(nothing.endswith("\nNo call matches."), nothing)
+        # no list, so no line that explains the list
+        self.assertNotIn("one line each", nothing)
+
+    def test_a_focus_never_shows_nothing(self):
+        # sixty levels of long names: the path to one match alone is longer than the budget
+        lines = [support.header("01-01-2026 10:00:00.000", 7), tree_line(0, "main", "start.c:1", "  pending ")]
+        for request in range(4):
+            for level in range(1, 61):
+                lines.append(tree_line(level, "a_function_with_a_rather_long_name_at_level_%02d(int, int)" % level,
+                                       "/src/app/deep.cpp:%d" % level))
+            lines.append(tree_line(61, "leaf(int)", "/src/app/deep.cpp:99"))
+        path = support.write(self.dir, "deep.trace", "".join(lines))
+        text = digest(path, focus="leaf", budget=3000)
+        lines = text.splitlines()
+        self.assertEqual(text.count("|_ leaf(int)"), 0)  # no path fits
+        at = lines.index("The first 4 of the 4 matching calls, without their paths:")
+        self.assertRegex(lines[at + 1], r"^  1\. \[   1\.000us\] leaf\(int\)  \(called from: deep\.cpp:99\)  in a_function_with_a_rather_long_name_at_level_60$")
+        self.assertRegex(lines[at + 4], r"^  4\. .* under a_function_with_a_rather_long_name_at_level_01 \(call 4 from deep\.cpp:1\)$")
+        self.assertIn("Of the 4 matching calls, none has a line in the tree: no path to one fits the budget. The first 4 are "
+                      "listed above without their paths; --flat lists them all that way, and a larger budget shows paths.", lines[-1])
+        self.assertIn("[  pending ] main", text)  # what the digest never hides is still there
 
 
 if __name__ == "__main__":

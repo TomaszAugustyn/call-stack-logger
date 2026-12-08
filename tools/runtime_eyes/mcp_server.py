@@ -72,6 +72,7 @@ def trace_digest(
     budget: int = 8000,
     depth: int | None = None,
     focus: str | None = None,
+    flat: bool = False,
     thread: int | None = None,
     full_names: bool = False,
 ) -> str:
@@ -81,15 +82,19 @@ def trace_digest(
     Adjacent identical calls are folded into one line marked xN; below `depth` levels a
     subtree becomes one summary line; `focus` keeps only the paths to calls whose name
     contains that text, with their subtrees, and hides those calls last when the budget
-    is tight (a summary line that stands for some of them says how many); `thread`
-    shows one thread (the thread ID from the file's header). Frames still pending, exception events and frames an
+    is tight (a summary line that stands for some of them says how many). When `focus`
+    matches several functions, the header lists them with their counts: choose the
+    narrowest name, a name with its class works. `flat`, with `focus`, returns the
+    matching calls as a list and no tree: one line per call in the order they were
+    made, with the function each was made in and which call from its line that was.
+    `thread` shows one thread (the thread ID from the file's header). Frames still pending, exception events and frames an
     exception or longjmp left are never hidden. The last line says what was hidden. Use
     it to see what a run did instead of reading the whole trace file. For a directory
     it lists the trace files and asks for one. Standard-library type names are printed
     in short form and call sites relative to the project's directory; `full_names`
     prints both exactly as in the trace.
     """
-    return _run(cslg_digest.digest, path, budget, depth, focus, thread, None, full_names)
+    return _run(cslg_digest.digest, path, budget, depth, focus, thread, None, full_names, flat)
 
 
 @server.tool()
