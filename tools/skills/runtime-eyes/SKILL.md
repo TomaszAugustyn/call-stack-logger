@@ -20,9 +20,9 @@ python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_to_perfetto.py <trace file or di
 ```
 
 If the three lines above still show a variable in curly brackets where a
-folder should be, the plugin's folder was not filled in. The scripts are then
-in the folder `runtime_eyes` that lies next to the `skills` folder:
-`../../runtime_eyes`, seen from the folder of this file.
+folder should be, the plugin's folder was not filled in. The scripts and
+`setup.md` are then in the folder `runtime_eyes` that lies next to the
+`skills` folder: `../../runtime_eyes`, seen from the folder of this file.
 
 The first two scripts only read a trace and print text, so this skill lets
 Claude Code run them without asking the user, while the skill is in use. Write
@@ -53,7 +53,9 @@ Short version of the options: configure with `-DLOG_ELAPSED=ON
 gives the exact call site of every call. With `RelWithDebInfo`, a function
 that the optimizer inlined is reported with the call site of the function it
 was inlined into, one level up; the calls it makes itself are reported
-correctly. GCC gives the most complete exception information. Then run the
+correctly. Where the optimizer merged identical calls into one, a call site
+can also name another line of the same function than `Debug` would. GCC gives
+the most complete exception information. Then run the
 program the way that reproduces the problem. Run it directly, not through a
 pipe. Note its exit status and keep what it prints on standard error, an
 assert's text for instance: the trace records neither, and the crash tail
@@ -82,9 +84,11 @@ an empty one" of `setup.md` lists the causes.
   events, how many and the last one: go on with the digest then.
 - **The program ran but did something unexpected:** run `cslg_digest.py`. It
   prints a call tree shortened by fixed rules to fit `--budget` characters
-  (default 8000). `--focus FUNCTION` keeps the paths to every call whose name
-  contains FUNCTION and hides those calls last. Choose the narrowest name
-  that fits. A name with its class works, as in
+  (default 8000). Frames still pending, exception lines and marked frames are
+  always shown, each with the path to it, so an output with many of them can
+  be longer than the budget. `--focus FUNCTION` keeps the paths to every call
+  whose name contains FUNCTION and hides those calls last. Choose the
+  narrowest name that fits. A name with its class works, as in
   `--focus SingleDocParser::RegisterAnchor`, and when the word matches several
   functions the header lists them with their counts. When some matching calls
   do not fit, the line that stands for them says `N of them matching` and the
@@ -129,6 +133,11 @@ an empty one" of `setup.md` lists the causes.
   `[  pending ]`.
 - `!_`: an exception left this frame. `~_`: `longjmp` left it. `|_` with a
   duration: it returned normally.
+- `[!199.642ms]`, `[! unwound ]`, `[~ unwound ]`: the mark inside the
+  brackets repeats the frame's mark. `[!199.642ms]` is the time of a frame an
+  exception left. `unwound` stands where no time could be measured, because
+  the frame's exit was never recorded: after `longjmp`, and after an
+  exception in a build with Clang.
 - `[ 123.456us]`: the call's duration (with `LOG_ELAPSED`). A parent's time
   includes the tracer's own work on the calls inside it, so compare own times
   (`--slowest`) rather than totals.
@@ -144,18 +153,45 @@ an empty one" of `setup.md` lists the causes.
   inside, folded into one line with the lines below it. The duration in
   front is the first call's, `(total ...)` the sum of all N. The digest's
   last line counts the calls that were folded away.
+- `… (+N ...)` in the digest stands for calls that are not shown. `(+N other
+  calls)`: calls outside the `--focus`. `(+N calls, M levels deeper)`: a
+  subtree below the depth limit, or below a matching call. `(+N sibling
+  calls)`: the middle of a long run of siblings, of which the first three and
+  the last three stay. `(+N calls)`: a subtree cut to fit the budget. `K of
+  them matching` after any of these counts the calls of the focus among them.
+- The digest's last line sums up what is hidden, one part for each of these
+  rules, and with a focus how many of the matching calls are hidden. `Nothing
+  hidden` means the whole run is shown.
 - Names and call sites are shortened for reading; the lines under the first
-  line of the output say how. `std::string` stands for the long `basic_string` spelling
-  of the trace, containers are written without their default arguments
-  (`std::map<std::string, double>`), and call sites are relative to the
-  directory named there. `--full-names` prints the trace's own text: use it
-  when you search the trace file for a name.
+  line of the output say how. `std::string` stands for the long
+  `basic_string` spelling of the trace, containers are written without their
+  default arguments (`std::map<std::string, double>`), and call sites are
+  relative to the directory named there. `--full-names` prints the trace's
+  own text: use it when you search the trace file for a name.
+
+## 5. Three ways to find the place
+
+- **It works for some items and fails for one.** Find a function that runs
+  once per item and list its calls: `--focus FUNCTION --flat`. The notes
+  `call N from ...` tell the items apart. Then compare what a healthy item
+  did with what the failing one did: in the tree, the `N of them matching`
+  counts under each item show which calls the failing one made more or fewer
+  of.
+- **Which branch did the code take?** A branch shows in a trace only through
+  the calls it makes. Look for a function that only one of the branches
+  calls, and put the focus on it.
+- **A value is wrong.** A trace holds no values: no arguments, no return
+  values, no variables. It says which code ran, in which order and from
+  where, and so where to read the source. The value itself takes a debugger
+  or a print.
 
 ## Privacy
 
 A trace holds function names, file paths and exception messages, and
 everything you read from it goes to your model provider. Say so to the user
-before you read the first trace of their code.
+before you read the first trace of their code. When the user's request
+already said yes to tracing and you ask nothing, put this notice into your
+answer.
 
 ## Removing the instrumentation
 
