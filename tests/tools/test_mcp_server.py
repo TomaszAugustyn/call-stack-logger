@@ -76,7 +76,7 @@ class McpServerTest(unittest.TestCase):
                 self.assertEqual(result.content[0].text, digest(sample, focus="process_chunk", only=9))
                 result = await client.call_tool("trace_digest", {"path": sample, "focus": "process_chunk", "only": 11})
                 self.assertTrue(result.is_error)  # the run has ten such calls
-                self.assertIn("only takes a number from 1 to 10", result.content[0].text)
+                self.assertIn("so `only` is a number from 1 to 10", result.content[0].text)
                 billing = support.sample("billing.trace")
                 result = await client.call_tool("trace_digest", {"path": billing, "full_names": True})
                 self.assertEqual(result.content[0].text, digest(billing, full_names=True))

@@ -110,7 +110,7 @@ class DigestBudgetTest(unittest.TestCase):
         self.assertNotIn("handler_number_16", text)
         self.assertIn("handler_number_17", text)
         self.assertIn("handler_number_19", text)
-        self.assertIn("… (+14 sibling calls)", text)
+        self.assertIn("… (+14 siblings, 14 calls)", text)
         self.assertIn("14 siblings (14 calls)", text.splitlines()[-1])
 
     def test_cuts_are_the_last_resort(self):
@@ -141,7 +141,7 @@ class DigestRulesTest(unittest.TestCase):
         path = support.unpack("hot_loop.trace.gz", self.dir)
         text = digest(path, depth=1)
         self.assertIn("|  … (+20010 calls, 2 levels deeper)", text)
-        self.assertEqual(text.splitlines()[-1], "Hidden: 20010 calls below depth 1 (2 levels).")
+        self.assertEqual(text.splitlines()[-1], "Hidden: 20010 calls below depth 1 (up to 2 levels deeper).")
         self.assertNotIn("step(int)", text)
         text = digest(support.sample("null_deref.trace"), depth=1)
         # the protected path to the pending frames is never cut by the depth rule
@@ -605,7 +605,7 @@ class DigestFocusListTest(unittest.TestCase):
         path = support.write(self.dir, "steps.trace", "".join(lines))
         text = digest(path, focus="step_")
         self.assertIn("78 matching calls of 12 functions:\n  12  step_11()\n  11  step_10()\n", text)
-        self.assertIn("\n   5  step_04()\n  … and 4 more functions (10 calls)\n", text)
+        self.assertIn("\n   5  step_04()\n  … and 4 more functions (10 calls); a narrower word lists them\n", text)
         self.assertNotIn("step_03()\n  …", text)
 
     def test_flat_lists_every_match_with_its_place(self):
@@ -690,9 +690,11 @@ class DigestFocusListTest(unittest.TestCase):
         self.assertEqual(lines[at + 1], "`N inside`: how many calls whose name contains 'Store::put' the listed call made inside "
                                         "it, at any depth. The run has 5 such calls of 1 function.")
         # the answer the option is for: the calls from one line whose counts differ
-        self.assertEqual(lines[at + 2:at + 4], [
+        self.assertEqual(lines[at + 2:at + 5], [
             "Listed calls that one call of their caller made from one line, where the counts differ, in the order of the calls:",
-            "  handle_item(int)  (called from: load.cpp:31)  in load: 1, 2, 1, 0, 1"])
+            "  handle_item(int)  (called from: load.cpp:31)  in load: 1, 2, 1, 0, 1",
+            # the numbers the calls have in the list, for --only and for a list that is cut in the middle
+            "    their numbers in the list: 1, 2, 3, 4, 5"])
         listed = [line for line in lines if re.match(r"  \d\. ", line)]
         self.assertEqual([line[:30] for line in listed], [
             "  1. [   1.000us] 1 inside  ha", "  2. [   1.000us] 2 inside  ha", "  3. [   1.000us] 1 inside  ha",
@@ -702,7 +704,7 @@ class DigestFocusListTest(unittest.TestCase):
         # the same list without the option has no such column and no such lines
         plain = digest(path, focus="handle_item", flat=True)
         self.assertNotIn("inside", plain)
-        self.assertEqual(len(plain.splitlines()), len(lines) - 3)
+        self.assertEqual(len(plain.splitlines()), len(lines) - 4)
 
     def test_count_with_equal_counts_and_with_none(self):
         path = self.make_items([2, 2, 2])
@@ -717,7 +719,14 @@ class DigestFocusListTest(unittest.TestCase):
         self.assertIn("at any depth. No such call ran in this run: check the spelling against the source.\n", text)
         self.assertEqual(text.count(" 0 inside  "), 4)
         # a word that matches several functions says so
-        self.assertIn("The run has 9 such calls of 4 functions.", digest(path, focus="load", flat=True, count="a"))
+        text = digest(path, focus="load", flat=True, count="a")
+        self.assertIn("The run has 9 such calls of 4 functions.", text)
+        self.assertEqual(text.splitlines()[-1], "Listed the one matching call.")
+        # every validate() is the only call from its line in its caller: there is nothing to compare, and the output says so
+        text = digest(path, focus="validate", flat=True, count="put")
+        self.assertIn("\nNone of the listed calls was made from the same line as another by one call of their caller, so there is "
+                      "no group to compare: read the column.\n", text)
+        self.assertEqual(text.count(" 2 inside  validate(int)"), 3)
 
     def test_count_columns_line_up_and_long_groups_are_shortened(self):
         path = self.make_items([0] * 9 + [12] + [0] * 5 + [1, 2, 3] + [4] * 30)
@@ -726,6 +735,9 @@ class DigestFocusListTest(unittest.TestCase):
         self.assertTrue(any(line.startswith("  10. [   1.000us] 12 inside  handle_item(int)") for line in lines))
         group = [line for line in lines if line.startswith("  handle_item(int)  (called from: load.cpp:31)  in load: ")]
         self.assertEqual(group, ["  handle_item(int)  (called from: load.cpp:31)  in load: 0 \u00d79, 12, 0 \u00d75, 1, 2, 3, 4 \u00d730"])
+        # a long loop: the numbers of the calls that stand out against the count most of them have
+        self.assertEqual(lines[lines.index(group[0]) + 1],
+                         "    the numbers in the list of the calls whose count is not 4: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, \u2026")
         self.assertEqual(cslg_digest._counts_text(list(range(40))), ", ".join(str(n) for n in range(24)) + ", \u2026")
 
     def test_count_needs_the_list(self):
@@ -782,7 +794,8 @@ class DigestFocusListTest(unittest.TestCase):
         for number in (0, 4, -1):
             with self.assertRaises(trace.TraceError) as raised:
                 digest(path, focus="handle_item", only=number)
-            self.assertIn("matches 3 calls: only takes a number from 1 to 3, as flat numbers them", str(raised.exception))
+            self.assertIn("matches 3 calls, so `only` is a number from 1 to 3, as the flat list numbers them",
+                          str(raised.exception))
         with self.assertRaises(trace.TraceError) as raised:
             digest(path, focus="no_such_function", only=1)
         self.assertIn("matches no call", str(raised.exception))

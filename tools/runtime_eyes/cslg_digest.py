@@ -85,6 +85,7 @@ FLAT_FALLBACK = 5  # matches listed under the tree when no path to a matching ca
 FLAT_POSITIONS = 2  # --flat: how many of the nearest repeated calls around a match are named
 GROUPS_LISTED = 6  # --count: at most this many groups of calls from one line are named when their counts differ
 COUNTS_LISTED = 24  # --count: a group's counts are written out up to this many, runs of equal ones as `0 x5`
+NUMBERS_LISTED = 12  # --count: a group's numbers in the list are all named up to this many calls
 FIELD_BLANK = " " * 13  # the width of `[   1.234ms] ` for lines without a field
 ELLIPSIS = "\u2026"  # the summary marker, an ellipsis character
 
@@ -297,8 +298,8 @@ class _Render:
         if kind in ("depth", "inside"):
             levels = extra
             text = "+%d call%s, %d level%s deeper" % (calls, plural, levels, "" if levels == 1 else "s")
-        elif kind == "siblings":
-            text = "+%d sibling call%s" % (calls, plural)
+        elif kind == "siblings":  # `extra` siblings, `calls` calls with all that they called
+            text = "+%d sibling%s, %d call%s" % (extra, "" if extra == 1 else "s", calls, plural)
         elif kind == "focus":
             text = "+%d other call%s" % (calls, plural)
         else:
@@ -323,7 +324,7 @@ class _Render:
                 self.hidden_sibling_calls += calls
                 self.hidden_siblings += sum(c.count for c in middle)
                 items.extend(("node", c) for c in plain_run[:limit])
-                items.append(("summary", "siblings", calls, len(middle), line_depth,
+                items.append(("summary", "siblings", calls, sum(c.count for c in middle), line_depth,
                               sum(c.focus_calls for c in middle)))
                 items.extend(("node", c) for c in plain_run[-limit:])
             else:
@@ -513,7 +514,7 @@ def _focus_header(focus, hits, runs, matches, short):
     rest = ranked[FUNCTIONS_LISTED:]
     if rest:
         calls = sum(count for _, count in rest)
-        out.append("  %s and %d more function%s (%d call%s)" % (
+        out.append("  %s and %d more function%s (%d call%s); a narrower word lists them" % (
             ELLIPSIS, len(rest), "" if len(rest) == 1 else "s", calls, "" if calls == 1 else "s"))
     return out
 
@@ -562,30 +563,46 @@ def _differing_counts(runs, matches, short, inside):
     passes of a loop, most of the time. Where their counts differ, one pass
     did something the others did not: `3, 3, 3, 0`. Such groups are named
     here, in front of the list, so that they are not lost among the listed
-    calls of other places, which can be many.
+    calls of other places, which can be many. Each group comes with the
+    numbers its calls have in the list, since the list may be cut in the
+    middle and `--only` takes such a number.
     """
     groups = {}
     order = []
+    number = 0
     for run in runs:
         for line in run.lines:
-            if line.is_event or line.parent is None or line.site_line is None or not matches(line.name):
+            if line.is_event or not matches(line.name):
+                continue
+            number += 1  # as _flat_entries numbers the calls
+            if line.parent is None or line.site_line is None:
                 continue
             key = (id(line.parent), line.name, line.site)
             if key not in groups:
-                groups[key] = (line, [])
+                groups[key] = (line, [], [])
                 order.append(key)
             groups[key][1].append(inside[id(line)])
+            groups[key][2].append(number)
     repeated = [groups[key] for key in order if len(groups[key][1]) > 1]
     if not repeated:
-        return []
+        return ["None of the listed calls was made from the same line as another by one call of their caller, so "
+                "there is no group to compare: read the column."]
     differing = [group for group in repeated if len(set(group[1])) > 1]
     if not differing:
         return ["Where one call of a caller made several of the listed calls from one line, they all have the "
                 "same count."]
     out = ["Listed calls that one call of their caller made from one line, where the counts differ, in the order "
            "of the calls:"]
-    for line, counts in differing[:GROUPS_LISTED]:
+    for line, counts, numbers in differing[:GROUPS_LISTED]:
         out.append("  %s  in %s: %s" % (short.body(line), _bare(short.name(line.parent.name)), _counts_text(counts)))
+        if len(numbers) <= NUMBERS_LISTED:
+            out.append("    their numbers in the list: " + ", ".join(str(n) for n in numbers))
+        else:  # a long loop: the calls that stand out, by the count most of the others have
+            usual = max(set(counts), key=lambda count: (counts.count(count), -count))
+            odd = [n for n, count in zip(numbers, counts) if count != usual]
+            out.append("    the numbers in the list of the calls whose count is not %d: %s%s" % (
+                usual, ", ".join(str(n) for n in odd[:NUMBERS_LISTED]),
+                ", " + ELLIPSIS if len(odd) > NUMBERS_LISTED else ""))
     rest = len(differing) - GROUPS_LISTED
     if rest > 0:
         out.append("  %s and %s" % (ELLIPSIS, _plural(rest, "more such group")))
@@ -684,11 +701,12 @@ def _flat(header, tail, runs, selection, matches, short, hits, budget, count=Non
                "with its call site, then `in` the function it was made in. `call N from ...` says which "
                "call from its line a call was, when it was not the first: on the matching call itself, on "
                "the function it was made in, and for the nearest callers further out as `under F (call N "
-               "from ...)`. Callers that were the first call from their line are not named, so a line "
-               "without a note was made in first calls only.")
+               "from ...)`. A line has at most two notes on callers, the nearest first. Callers that were the "
+               "first call from their line are not named, so a line without a note was made in first calls "
+               "only.")
     entries = list(_flat_entries(runs, matches, short, hits, inside))
     whole = _with_labels(entries, selection, several)
-    all_listed = "Listed all %d matching call%s." % (hits, "" if hits == 1 else "s")
+    all_listed = "Listed the one matching call." if hits == 1 else "Listed all %d matching calls." % hits
     text = "\n".join(out + whole + tail + [all_listed])
     if len(text) <= budget or len(entries) <= FLAT_LAST + 1:
         return text
@@ -790,9 +808,10 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
     if flat and not focus:
         raise trace.TraceError("flat lists the calls that a focus matches: give a focus as well")
     if count and not flat:
-        raise trace.TraceError("count adds a column to the list that flat prints: give a focus and flat as well")
+        raise trace.TraceError("`count` adds a column to the list that `flat` prints: give a focus and flat as well")
     if only is not None and (flat or not focus):
-        raise trace.TraceError("only opens one of the calls that a focus matches, in the tree: give a focus, and no flat")
+        raise trace.TraceError("`only` opens one of the calls that a focus matches, in the tree: give a focus, "
+                               "and no flat")
     if budget is None:
         budget = DEFAULT_BUDGET
     selection = trace.select_latest_run(path)
@@ -814,8 +833,8 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
         if not matching:
             raise trace.TraceError("the focus %r matches no call, so there is none to open" % focus)
         if not 1 <= only <= len(matching):
-            raise trace.TraceError("the focus %r matches %s: only takes a number from 1 to %d, as flat numbers them" % (
-                focus, _plural(len(matching), "call"), len(matching)))
+            raise trace.TraceError("the focus %r matches %s, so `only` is a number from 1 to %d, as the flat list "
+                                   "numbers them" % (focus, _plural(len(matching), "call"), len(matching)))
         the_one = matching[only - 1]
     forest = []
     order = []
@@ -1005,7 +1024,7 @@ def _hidden_line(render, depth_limit, max_depth, matching=0, listed=0):
 def _what_is_hidden(render, depth_limit, max_depth, matching=0, listed=0):
     parts = []
     if render.hidden_depth_calls:
-        parts.append("%d call%s below depth %d (%d level%s)" % (
+        parts.append("%d call%s below depth %d (up to %d level%s deeper)" % (
             render.hidden_depth_calls, "" if render.hidden_depth_calls == 1 else "s", depth_limit,
             render.hidden_levels, "" if render.hidden_levels == 1 else "s"))
     if render.hidden_sibling_calls:

@@ -124,13 +124,15 @@ class CrashTailSamplesTest(unittest.TestCase):
         self.assertEqual(lines[1:3], ["Call sites are relative to /call-stack-logger/tests/tools/samples/",
                                       "Standard-library type names are in short form. --full-names prints the trace's own text."])
         self.assertEqual(lines[3], cslg_crash_tail.RETURNED_NORMALLY)
-        self.assertEqual(lines[4], "The run recorded exception events: 1 throw, 1 catch. The last one:")
-        self.assertRegex(lines[5], r'^  !! catch std::invalid_argument ""x7" is not a number"  \(caught at: caught_exception\.cpp:\d+\)$')
-        self.assertEqual(lines[6], "The digest of this trace shows each of them with the calls around it.")
-        self.assertEqual(len(lines), 7)
+        # the throw stands with the catch: a catch line does not say where the exception was thrown
+        self.assertEqual(lines[4], "The run recorded exception events: 1 throw, 1 catch. The last throw and the last event:")
+        self.assertRegex(lines[5], r'^  !! throw std::invalid_argument ""x7" is not a number"  \(thrown at: .+\)$')
+        self.assertRegex(lines[6], r'^  !! catch std::invalid_argument ""x7" is not a number"  \(caught at: caught_exception\.cpp:\d+\)$')
+        self.assertEqual(lines[7], "The digest of this trace shows each of them with the calls around it.")
+        self.assertEqual(len(lines), 8)
         # with several threads the sentence says whose event the last one was
         text = crash_tail(support.sample("worker_threads.trace"))
-        self.assertRegex(text, r"\nThe run recorded exception events: 1 throw, 1 catch\. The last one, in Thread \d+ \(worker_threads\.trace_tid_\d+\):\n")
+        self.assertRegex(text, r"\nThe run recorded exception events: 1 throw, 1 catch\. The last throw and the last event, in Thread \d+ \(worker_threads\.trace_tid_\d+\):\n")
 
     def test_most_recent_run_is_used(self):
         text = crash_tail(support.sample("two_runs.trace"))

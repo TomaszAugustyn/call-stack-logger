@@ -3889,7 +3889,8 @@ which is what lets one file serve both as a package module and as a plain script
   so (`_records_exceptions`, `ENDED_WITHOUT_TERMINATE_RECORDED`): a run with an event line
   or a marked frame comes from a build that records exceptions, so no uncaught one ended
   it. **A normal end** was one sentence. When the run holds exception events, the output
-  now adds how many of each kind, the last one, and a pointer to the digest
+  now adds how many of each kind, the last throw with the last event (a catch line does
+  not say where the exception was thrown), and a pointer to the digest
   (`_exception_summary`): a program that catches its error and returns 0 read like a clean
   run. The report for a directory adds the number of events to the line of a trace that
   returned normally.
@@ -3980,8 +3981,12 @@ which is what lets one file serve both as a package module and as a plain script
   that one call of their caller made from one line (the key of `call_ordinal`: usually the
   passes of a loop) are compared, and a group whose counts differ is named with its counts
   in the order of the calls, `3, 3, 3, 0`; runs of four or more equal counts are written
-  `0 ×9`, at most `GROUPS_LISTED` (6) groups and `COUNTS_LISTED` (24) parts each. The block
-  is what answers the question the option exists for. The json case of the yaml-cpp trial
+  `0 ×9`, at most `GROUPS_LISTED` (6) groups and `COUNTS_LISTED` (24) parts each. A group
+  comes with the numbers its calls have in the list (all of them up to `NUMBERS_LISTED`,
+  12; for a longer loop the calls whose count is not the most frequent one), since the
+  list may be cut in the middle and `--only` takes such a number. When no call of a caller
+  made two of the listed calls from one line, one sentence says that there is no group to
+  compare. The block is what answers the question the option exists for. The json case of the yaml-cpp trial
   asked what three accepted list items do that the rejected fourth does not; the agent
   found "three calls of `ScanValue` for each healthy item, none for the failing one" with
   four focus runs and sums made by hand. The per-item function there, `Scanner::empty()`
@@ -4157,7 +4162,29 @@ which is what lets one file serve both as a package module and as a plain script
   what the answer must hold, and that `--depth N` counts the levels below the root line.
   Not taken over: the line `CPP_STD_INCLUDES is [...]` as the sign of a good configure (a
   configure with Clang does not print it), and a sentence about the skill's permission
-  when the plugin's folder was not filled in, which nobody has tested.
+  when the plugin's folder was not filled in, which nobody had tested then (it was
+  tested the same evening, see the entry on the skill above).
+  A fourth, shorter trial tried the digest's call notes, `--count` and `--only` the
+  same evening: a fresh agent with the skill's text alone and the finished trace of the
+  yaml-cpp case in which a list's fourth item is rejected. It answered the question with
+  the new options (`3, 3, 3, 0` for `Scanner::ScanValue` under the loop's own call, then
+  `--only 4` and `--only 3` side by side), in about eight reader runs on the direct path
+  and 61 with its probes. Its 24 findings changed the following. The comparison in front
+  of a counted list names the calls' numbers in the list (the outlier's line had been in
+  the part a default budget cuts), and says so when nothing can be compared (its first
+  try counted under a function of which each caller made one call). The crash tail shows
+  the last throw next to the last event of a run that returned. A line for hidden
+  siblings reads `(+32 siblings, 565 calls)` where `(+565 sibling calls)` read like 565
+  siblings, and the last line `below depth 5 (up to 30 levels deeper)`. The flat list's
+  first line says that a line has at most two notes on callers. The skill sends a reader
+  with a finished trace past the question whether the project is traced, tells it to
+  leave a trace the user made, and says what to do when the directory of the call sites
+  is not on the machine, that the budget wins over `--depth`, and that a destructor run
+  by an exception carries the line where its scope ends. Ideas it left, not built: a
+  focus by call site, a comparison of two calls, one table of all functions whose counts
+  differ between the passes of a loop, a part of a flat list, the first call named in a
+  flat list when later ones are, and the last calls of a frame that threw in the crash
+  tail.
 - **Tests** (`tests/tools/`, `python3 -m unittest discover -s tests/tools`, no install
   needed: `support.py` puts `tools/` on `sys.path`): the README's examples as hand-written
   inputs, the committed sample traces, budget and protected-line checks for every sample at

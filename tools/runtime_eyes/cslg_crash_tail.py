@@ -187,9 +187,17 @@ def _exception_summary(selection, short):
     parts = ["%d %s" % (counts[one], one if counts[one] == 1 else many) for one, many in _EVENT_PLURALS if one in counts]
     _, _, run, last = max(events, key=lambda event: event[:2])
     where = "" if len(runs) == 1 else ", in %s" % _thread_label(run, selection)
-    return ["The run recorded exception events: %s. The last one%s:" % (", ".join(parts), where),
-            _event_text(last, short),
-            "The digest of this trace shows each of them with the calls around it."]
+    out = ["The run recorded exception events: %s. The last one%s:" % (", ".join(parts), where)]
+    if last.event not in ("throw", "rethrow"):
+        # the place of the throw is what a reader looks for first, and a catch line does not have it
+        thrown = [line for line in run.lines[:run.lines.index(last)] if line.is_event and line.event in ("throw", "rethrow")]
+        if thrown:
+            out[0] = "The run recorded exception events: %s. The last throw and the last event%s:" % (
+                ", ".join(parts), where)
+            out.append(_event_text(thrown[-1], short))
+    out.append(_event_text(last, short))
+    out.append("The digest of this trace shows each of them with the calls around it.")
+    return out
 
 
 def _report(selection, full_names=False):

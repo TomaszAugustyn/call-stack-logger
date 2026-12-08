@@ -46,11 +46,11 @@ types. A traced call takes a few instructions less.
   A run with a header and no call line, which a stripped binary leaves
   behind, is reported as that.
 - For a run that returned normally, the crash tail says how many exception
-  events the run holds and shows the last one. For a run with fewer than
-  five calls, both readers ask whether every target that holds the program's
-  code is linked with the instrumented target: a program whose code lies in a
-  library target that was not linked leaves a trace of `main` and a call or
-  two.
+  events the run holds and shows the last throw, which has the place, and
+  the last event. For a run with fewer than five calls, both readers ask
+  whether every target that holds the program's code is linked with the
+  instrumented target: a program whose code lies in a library target that was
+  not linked leaves a trace of `main` and a call or two.
 - With `--focus`, the digest hides a matching call last when the output has
   to shrink: first what the matching calls did inside, then the matching
   calls themselves, the ones in the middle of the run first. A summary line
@@ -66,10 +66,11 @@ types. A traced call takes a few instructions less.
   from its line, which call it was. It tells which pass of a loop a call
   belongs to. The folded tree does not show that.
 - `--count OTHER`, with `--flat`, adds to each listed call how many calls of
-  the function OTHER were made inside it. The calls that one call of their
-  caller made from one line are compared in front of the list, and a group
-  whose counts differ is named with them, as in `3, 3, 3, 0`: the one item
-  of a loop that did something the others did not.
+  the function OTHER were made inside it. In front of the list, the calls
+  that one call of their caller made from one line are compared. A group
+  whose counts differ is named with them, as in `3, 3, 3, 0`, and with the
+  numbers its calls have in the list. That shows the one item of a loop that
+  did something the others did not.
 - `--focus FUNCTION --only N` opens the one call that the list numbers N: the
   tree shows the path to it and what it did inside, and every other call of
   the function is hidden.

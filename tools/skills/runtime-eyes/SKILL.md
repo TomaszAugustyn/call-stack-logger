@@ -26,7 +26,8 @@ folder should be, the plugin's folder was not filled in. The scripts and
 
 The first two scripts only read a trace and print text, so this skill lets
 Claude Code run them without asking the user, while the skill is in use. Write
-each as one command of its own, exactly as above, or the question comes back.
+each as one command of its own, exactly as above, or Claude Code asks the user
+again.
 Where the plugin's folder was not filled in, this permission does not apply,
 and Claude Code asks before each command. The third script writes a file and
 asks as every other command does.
@@ -36,7 +37,10 @@ and often holds millions of lines.
 
 ## 1. Is the program traced yet?
 
-Look for `callstacklogger` in the project's CMake files. If it is not there,
+If the user already has a trace of the run in question, go on with section 2.
+Otherwise look for `callstacklogger` in the project's CMake files. A project
+that was traced without an edit has no such line; its sign is a trace build
+directory outside the project. If the program is not traced yet,
 read `${CLAUDE_PLUGIN_ROOT}/runtime_eyes/setup.md` and follow it. It lists the
 whole job as numbered steps, from reproducing the problem to the clean-up. It
 says to **ask the user before you trace their project** and why: the library
@@ -75,6 +79,10 @@ one" of `setup.md` lists the causes.
 
 ## 3. Read it with the scripts
 
+When you are not sure which of the first two cases you have, a program that
+printed an error and returned for instance, run the crash tail first: it
+says how the run ended.
+
 - **The program crashed, aborted, failed an assert or exited unexpectedly:**
   run `cslg_crash_tail.py` on the trace file (or on the directory with the
   traces). It prints the frames that were still active when the process ended,
@@ -84,7 +92,8 @@ one" of `setup.md` lists the causes.
   the chain of calls that led to the end, then read the block `Last 30 lines
   of this thread's run` for what happened just before. For a run that
   returned normally it prints one sentence and, when the run holds exception
-  events, how many and the last one: go on with the digest then.
+  events, how many, the last throw and the last event: go on with the digest
+  then.
 - **The program ran but did something unexpected:** run `cslg_digest.py`. It
   prints a call tree shortened by fixed rules to fit `--budget` characters
   (default 8000). Frames still pending, exception lines and marked frames are
@@ -93,8 +102,10 @@ one" of `setup.md` lists the causes.
   `--focus FUNCTION` keeps the paths to every call whose name contains
   FUNCTION and hides those calls last. Choose the narrowest name that fits. A
   name with its class works, as in `--focus SingleDocParser::RegisterAnchor`,
-  and when the word matches several functions the header lists them with
-  their counts. When some matching calls do not fit, the line that stands for
+  and so does a name copied from the output with its parameter list; upper
+  and lower case make no difference. When the word matches several functions
+  the header lists up to eight of them with their counts; a narrower word
+  lists the rest. When some matching calls do not fit, the line that stands for
   them says `N of them matching` and the last line gives the total, so raise
   `--budget` to see them. `--focus FUNCTION --flat` prints the matching calls
   as a list and no tree: one line per call in the order they were made, with
@@ -102,12 +113,17 @@ one" of `setup.md` lists the causes.
   it for the order of the calls and for the pass of a loop a call belongs to.
   `--count OTHER` adds to each listed call how many calls of the function
   OTHER were made inside it, at any depth, and the lines in front of the list
-  name the calls from one line whose counts differ, as in `3, 3, 3, 0`.
-  `--focus FUNCTION --only N` prints the tree for the one call that the list
-  numbers N: the path to it and what it did inside, with every other matching
-  call hidden. `--depth N` shows the root line and N levels below it;
-  `--thread ID` picks one thread. `--slowest N` lists the calls with the
-  largest own time.
+  name the calls from one line whose counts differ, as in `3, 3, 3, 0`, with
+  the numbers those calls have in the list. Only calls that one call of their
+  caller made from one line are compared that way, so put the focus on the
+  function that the loop itself calls; for a function further down, read the
+  column. `--focus FUNCTION --only N` prints the tree for the one call that
+  the list numbers N: the path to it and what it did inside. The other
+  matching calls are hidden, unless one lies on the path to a pending frame
+  or an exception line. `--depth N` shows the root line and N levels below
+  it, as far as the budget allows: when fewer levels appear than you asked
+  for, raise `--budget`. `--thread ID` picks one thread. `--slowest N` lists
+  the calls with the largest own time.
 - **The user wants a timeline:** run `cslg_to_perfetto.py`; it writes
   `<trace>.perfetto.json`, which the user opens in the browser at
   https://ui.perfetto.dev. Times below one millisecond are approximate. The
@@ -140,9 +156,10 @@ one" of `setup.md` lists the causes.
 - The flat list of the digest (`--flat`) carries the same count in three
   places: `, call N from this line)` on the matching call itself, `in F (call
   N from file:line)` on the function it was made in, and `under F (call N
-  from file:line)` for the nearest callers further out. Callers that were the
-  first call from their line are not named, so a line without any note was
-  made in first calls only.
+  from file:line)` for the nearest callers further out. A line has at most
+  two notes on callers, the nearest first. Callers that were the first call
+  from their line are not named, so a line without any note was made in first
+  calls only.
 - `!! throw`, `!! rethrow`, `!! catch`, `!! terminate`: exception events with
   the type, the `what()` text and the place of the event. The place is a
   source line, or `<function>:???` when the throw happens inside a library
@@ -166,7 +183,9 @@ one" of `setup.md` lists the causes.
   debug information (a library built without `-g`, or a stripped binary). In
   an optimized build an inlined function shows the call site of the function
   it was inlined into (section 1), so its line can show the same call site as
-  the line of its parent.
+  the line of its parent. The destructor of a local object is reported from
+  the line where its scope ends, also when an exception runs it: the function
+  itself need not have reached that line.
 - Constructors, destructors and assignment operators of the program's own
   types are calls like any other and appear in the tree, also the ones the
   compiler generates. When a container calls them, their call site is a line
@@ -177,19 +196,26 @@ one" of `setup.md` lists the causes.
   last line counts the calls that were folded away.
 - `… (+N ...)` in the digest stands for calls that are not shown. `(+N other
   calls)`: calls outside the `--focus`. `(+N calls, M levels deeper)`: a
-  subtree below the depth limit, or below a matching call. `(+N sibling
-  calls)`: the middle of a long run of siblings, of which the first three and
-  the last three stay. `(+N calls)`: a subtree cut to fit the budget. `K of
-  them matching` after any of these counts the calls of the focus among them.
+  subtree below the depth limit, or below a matching call. `(+S siblings, N
+  calls)`: the middle of a long run of siblings, S of them with N calls in
+  all; the first three and the last three stay. `(+N calls)`: a subtree cut
+  to fit the budget. `K of them matching` after any of these counts the calls
+  of the focus among them.
 - The digest's last line sums up what is hidden, one part for each of these
-  rules, and with a focus how many of the matching calls are hidden. `Nothing
-  hidden` means the whole run is shown.
+  rules, and with a focus how many of the matching calls are hidden. In `N
+  calls below depth D (up to M levels deeper)`, M is the height of the
+  tallest hidden subtree. `Nothing hidden` means the whole run is shown.
 - Names and call sites are shortened for reading; the lines under the first
   line of the output say how. `std::string` stands for the long
   `basic_string` spelling of the trace, containers are written without their
   default arguments (`std::map<std::string, double>`), and call sites are
   relative to the directory named there. `--full-names` prints the trace's
-  own text: use it when you search the trace file for a name.
+  own text: use it when you search the trace file for a name. If that
+  directory is not on this machine, the trace was made elsewhere: read the
+  same relative paths in the source at hand, and check a few call sites
+  against their lines before you rely on line numbers. The output does not
+  say which build type made a trace; for one you did not make, ask the user
+  when the exact line matters (section 1).
 
 ## 5. Three ways to find the place
 
@@ -198,11 +224,16 @@ one" of `setup.md` lists the causes.
   `call N from ...` tell the items apart. Add `--count OTHER` for a function
   that the items call: an item that called it more or less often than the
   others stands out, as the `0` in `3, 3, 3, 0`. Open that item alone with
-  `--focus FUNCTION --only N`, N being its number in the list. Or print the
-  tree with the same focus: what each item did stands below its line. Items
-  next to each other that made the same calls are folded into one `×N` line,
-  so two different input items in one fold mean that the program treated
-  them alike.
+  `--focus FUNCTION --only N`, N being its number in the list, then a
+  neighbour that worked, and compare the two. Or print the tree with the same
+  focus: what each item did stands below its line. At the default budget an
+  item with many calls is one line, `… (+578 calls, 10 levels deeper)`; such
+  numbers can already tell the items apart, and a larger `--budget` shows the
+  calls. Items next to each other that made the same calls are folded into
+  one `×N` line, so two different input items in one fold mean that the
+  program treated them alike. The work for an item can also be done in
+  another call of the same loop, before the item's own function is entered:
+  list the loop's other calls the same way.
 - **Which branch did the code take?** A branch shows in a trace only through
   the calls it makes. Look for a function that only one of the branches
   calls, and put the focus on it. `0 matching calls` means that no function
@@ -229,8 +260,9 @@ answer.
 
 ## Removing the instrumentation
 
-When the question is answered, delete the trace build directory, the trace
-files and any exported `.perfetto.json`. If you traced the project without
+When the question is answered, delete what you created: the trace build
+directory, the trace files of your runs and any exported `.perfetto.json`.
+Leave a trace that the user made. If you traced the project without
 editing it, delete the file you wrote for that too, and the project is as it
 was. If you added a block to a build file, delete the block (the FetchContent
 lines and the `target_link_libraries` lines) or switch off the option that
