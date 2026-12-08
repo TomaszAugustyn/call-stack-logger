@@ -24,8 +24,9 @@ INSTRUCTIONS = (
     "(trace.out and trace.out_tid_<id> for worker threads; every run appends). Start "
     "with trace_crash_tail when a program crashed, aborted or exited unexpectedly; use "
     "trace_digest to see the flow of a run; use these tools instead of reading whole "
-    "trace files. tracing_setup explains how to add the library to a CMake project "
-    "and must be followed before any build file is changed."
+    "trace files. tracing_setup explains how to build a traced binary of a CMake "
+    "project, without editing the project where that is possible, and must be followed "
+    "before the project is configured for tracing."
 )
 
 server = MCPServer(
@@ -117,11 +118,13 @@ def trace_to_perfetto(path: str, output: str | None = None) -> str:
 def tracing_setup() -> str:
     """How to trace a C++ program with call-stack-logger: the steps an agent follows before changing any build file.
 
-    Returns the setup text of the runtime-eyes skill: how to add call-stack-logger to a
-    CMake project (and why to ask the user first: AGPLv3 license, diagnostic build),
-    which build options to switch on, where the trace files appear and how to choose
-    the output file, the privacy note, and how to remove the instrumentation again.
-    Call it when a C++ program should be traced and has no call-stack-logger yet.
+    Returns the setup text of the runtime-eyes skill: how to build a traced binary of a
+    CMake project, without editing any of its files or with a block in its CMake file
+    (and why to ask the user first: AGPLv3 license, diagnostic build), which build
+    options to switch on, what to do when the traced run ends differently from the
+    user's, where the trace files appear and how to choose the output file, the privacy
+    note, and how to remove everything again. Call it when a C++ program should be
+    traced and has no call-stack-logger yet.
     """
     return resources.files(__package__).joinpath("setup.md").read_text(encoding="utf-8")
 

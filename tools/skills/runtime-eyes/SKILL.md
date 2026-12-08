@@ -37,13 +37,16 @@ and often holds millions of lines.
 Look for `callstacklogger` in the project's CMake files. If it is not there,
 read `${CLAUDE_PLUGIN_ROOT}/runtime_eyes/setup.md` and follow it. It lists the
 whole job as numbered steps, from reproducing the problem to the clean-up. It
-says to **ask the user before editing any build file** and why: the library is
-AGPLv3-licensed (a commercial license exists; its permissive dependencies are
-listed in the library's `THIRD_PARTY.md`), which some companies' rules forbid,
-and a traced build is a diagnostic build that must not stay in a product by
-accident. The setup text also covers the build options, the offline build,
-stripped binaries, where the trace files appear and how to remove everything
-again. Tell the user what you changed.
+says to **ask the user before you trace their project** and why: the library
+is AGPLv3-licensed (a commercial license exists; its permissive dependencies
+are listed in the library's `THIRD_PARTY.md`), which some companies' rules
+forbid, and a traced build is a diagnostic build that must not stay in a
+product by accident. Its first way traces a project without editing any of
+its files: one small file outside the project and one more option on the
+configure line. The setup text also covers the build options, what to do when
+the traced run ends differently from the user's, the offline build, stripped
+binaries, where the trace files appear and how to remove everything again.
+Tell the user what you added.
 
 Short version of the options: configure with `-DLOG_ELAPSED=ON
 -DLOG_EXCEPTIONS=ON` and a build type that keeps debug information. `Debug`
@@ -52,8 +55,9 @@ that the optimizer inlined is reported with the call site of the function it
 was inlined into, one level up; the calls it makes itself are reported
 correctly. GCC gives the most complete exception information. Then run the
 program the way that reproduces the problem. Run it directly, not through a
-pipe, and note its exit status: the trace does not record how the process
-ended, and the crash tail says how to read the status.
+pipe. Note its exit status and keep what it prints on standard error, an
+assert's text for instance: the trace records neither, and the crash tail
+says how to read the status.
 
 ## 2. Find the trace
 
@@ -155,11 +159,14 @@ before you read the first trace of their code.
 
 ## Removing the instrumentation
 
-When the question is answered, delete the block you added to the build file
-(the FetchContent lines and the `target_link_libraries` line), or switch off
-the option that guards it. Delete the trace build directory, the trace files
-and any exported `.perfetto.json` as well; `git status --short --ignored`
-shows what is left. A project that keeps the block can configure with
+When the question is answered, delete the trace build directory, the trace
+files and any exported `.perfetto.json`. If you traced the project without
+editing it, delete the file you wrote for that too, and the project is as it
+was. If you added a block to a build file, delete the block (the FetchContent
+lines and the `target_link_libraries` lines) or switch off the option that
+guards it. `git status --short --ignored` shows what is left; the last
+section of `setup.md` has the details. A project that keeps the block can
+configure with
 `-DDISABLE_INSTRUMENTATION=ON` instead: the program is then the same binary as
 one that never linked the library, but the library is still downloaded and
 compiled.
