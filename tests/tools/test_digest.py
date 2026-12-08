@@ -668,6 +668,72 @@ class DigestFocusListTest(unittest.TestCase):
         self.assertIn("\nNo call matches: no function with this text in its name ran in this run.",
                       digest(path, focus="no_such_function"))
 
+    def make_items(self, stores):
+        """One call of load() that handles len(stores) items from one line; item
+        number i stores stores[i] times, two levels below it."""
+        lines = [support.header("01-01-2026 10:00:00.000", 7), tree_line(0, "main", "start.c:1"),
+                 tree_line(1, "load()", "/src/app/main.cpp:20")]
+        for item, count in enumerate(stores):
+            lines.append(tree_line(2, "handle_item(int)", "/src/app/load.cpp:31"))
+            lines.append(tree_line(3, "validate(int)", "/src/app/item.cpp:%d" % (10 + item % 2)))
+            for _ in range(count):
+                lines.append(tree_line(4, "Store::put(int)", "/src/app/item.cpp:50"))
+        lines.append(tree_line(1, "handle_item(int)", "/src/app/main.cpp:22"))  # one more call, from another place
+        return support.write(self.dir, "items.trace", "".join(lines))
+
+    def test_count_says_what_each_listed_call_did_inside(self):
+        path = self.make_items([1, 2, 1, 0, 1])
+        lines = digest(path, focus="handle_item", flat=True, count="Store::put").splitlines()
+        at = lines.index("Focus on calls whose name contains 'handle_item': 6 matching calls")
+        self.assertEqual(lines[at + 1], "`N inside`: how many calls whose name contains 'Store::put' the listed call made inside "
+                                        "it, at any depth. The run has 5 such calls of 1 function.")
+        # the answer the option is for: the calls from one line whose counts differ
+        self.assertEqual(lines[at + 2:at + 4], [
+            "Listed calls that one call of their caller made from one line, where the counts differ, in the order of the calls:",
+            "  handle_item(int)  (called from: load.cpp:31)  in load: 1, 2, 1, 0, 1"])
+        listed = [line for line in lines if re.match(r"  \d\. ", line)]
+        self.assertEqual([line[:30] for line in listed], [
+            "  1. [   1.000us] 1 inside  ha", "  2. [   1.000us] 2 inside  ha", "  3. [   1.000us] 1 inside  ha",
+            "  4. [   1.000us] 0 inside  ha", "  5. [   1.000us] 1 inside  ha", "  6. [   1.000us] 0 inside  ha"])
+        self.assertTrue(listed[3].endswith("handle_item(int)  (called from: load.cpp:31, call 4 from this line)  in load"))
+        self.assertEqual(lines[-1], "Listed all 6 matching calls.")
+        # the same list without the option has no such column and no such lines
+        plain = digest(path, focus="handle_item", flat=True)
+        self.assertNotIn("inside", plain)
+        self.assertEqual(len(plain.splitlines()), len(lines) - 3)
+
+    def test_count_with_equal_counts_and_with_none(self):
+        path = self.make_items([2, 2, 2])
+        text = digest(path, focus="handle_item(int)  ", flat=True, count="put")
+        self.assertIn("0 matching calls", text)  # a focus is a part of a name, not of a line
+        text = digest(path, focus="handle_item", flat=True, count="put")
+        self.assertIn("\nWhere one call of a caller made several of the listed calls from one line, they all have the same count.\n",
+                      text)
+        self.assertNotIn("where the counts differ", text)
+        # nothing to count: the word matches no call of the run
+        text = digest(path, focus="handle_item", flat=True, count="Store::get")
+        self.assertIn("at any depth. No such call ran in this run: check the spelling against the source.\n", text)
+        self.assertEqual(text.count(" 0 inside  "), 4)
+        # a word that matches several functions says so
+        self.assertIn("The run has 9 such calls of 4 functions.", digest(path, focus="load", flat=True, count="a"))
+
+    def test_count_columns_line_up_and_long_groups_are_shortened(self):
+        path = self.make_items([0] * 9 + [12] + [0] * 5 + [1, 2, 3] + [4] * 30)
+        lines = digest(path, focus="handle_item", flat=True, count="put", budget=10 ** 6).splitlines()
+        self.assertIn("   1. [   1.000us]  0 inside  handle_item(int)  (called from: load.cpp:31)  in load", lines)
+        self.assertTrue(any(line.startswith("  10. [   1.000us] 12 inside  handle_item(int)") for line in lines))
+        group = [line for line in lines if line.startswith("  handle_item(int)  (called from: load.cpp:31)  in load: ")]
+        self.assertEqual(group, ["  handle_item(int)  (called from: load.cpp:31)  in load: 0 \u00d79, 12, 0 \u00d75, 1, 2, 3, 4 \u00d730"])
+        self.assertEqual(cslg_digest._counts_text(list(range(40))), ", ".join(str(n) for n in range(24)) + ", \u2026")
+
+    def test_count_needs_the_list(self):
+        path = self.make_items([1, 0])
+        with self.assertRaises(trace.TraceError) as raised:
+            digest(path, focus="handle_item", count="put")
+        self.assertIn("give a focus and flat as well", str(raised.exception))
+        with self.assertRaises(trace.TraceError):
+            digest(path, count="put")
+
     def test_a_focus_never_shows_nothing(self):
         # sixty levels of long names: the path to one match alone is longer than the budget
         lines = [support.header("01-01-2026 10:00:00.000", 7), tree_line(0, "main", "start.c:1", "  pending ")]

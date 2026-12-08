@@ -15,7 +15,7 @@ newer); they need no installation and no network:
 
 ```bash
 python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_crash_tail.py <trace file or directory> [--full-names]
-python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_digest.py <trace file> [--budget CHARS] [--depth N] [--focus FUNCTION] [--flat] [--thread ID] [--slowest N] [--full-names]
+python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_digest.py <trace file> [--budget CHARS] [--depth N] [--focus FUNCTION] [--flat] [--count FUNCTION] [--thread ID] [--slowest N] [--full-names]
 python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_to_perfetto.py <trace file or directory> [-o OUTPUT]
 ```
 
@@ -100,7 +100,10 @@ one" of `setup.md` lists the causes.
   `--focus FUNCTION --flat` prints the matching calls as a list and no tree:
   one line per call in the order they were made, with the function each was
   made in and which call from its line that was. Use it for the order of the
-  calls and for the pass of a loop a call belongs to. `--depth N` shows the
+  calls and for the pass of a loop a call belongs to. `--count OTHER` adds to
+  each listed call how many calls of the function OTHER were made inside it,
+  at any depth, and the lines in front of the list name the calls from one
+  line whose counts differ, as in `3, 3, 3, 0`. `--depth N` shows the
   root line and N levels below it; `--thread ID` picks one thread.
   `--slowest N` lists the calls with the largest own time.
 - **The user wants a timeline:** run `cslg_to_perfetto.py`; it writes
@@ -190,8 +193,10 @@ one" of `setup.md` lists the causes.
 
 - **It works for some items and fails for one.** Find a function that runs
   once per item and list its calls: `--focus FUNCTION --flat`. The notes
-  `call N from ...` tell the items apart. Then print the tree with the same
-  focus: what each item did stands below its line. Items next to each other
+  `call N from ...` tell the items apart. Add `--count OTHER` for a function
+  that the items call: an item that called it more or less often than the
+  others stands out, as the `0` in `3, 3, 3, 0`. Then print the tree with the
+  same focus: what each item did stands below its line. Items next to each other
   that made the same calls are folded into one `×N` line, so two different
   input items in one fold mean that the program treated them alike. In a
   large trace, where the calls inside an item are hidden, move the focus to a
