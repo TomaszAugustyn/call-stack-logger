@@ -3795,8 +3795,8 @@ and the folder the MCP Registry entry (`server.json`) describes, so the installe
 `python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_*.py` with plain Python, the wheel ships
 the same files, and a plain checkout runs them as scripts. Each script's top-level code is
 a function returning the text it prints (`crash_tail(path, full_names)`, `digest(path,
-budget, depth, focus, thread, slowest, full_names)`, `to_perfetto(path, output)` returning a
-one-line summary) plus an
+budget, depth, focus, thread, slowest, full_names, flat)`, `to_perfetto(path, output)`
+returning a one-line summary) plus an
 argparse wrapper; `cli.py` dispatches the `runtime-eyes` subcommands to those `main()`s and
 `mcp_server.py` wraps the functions as the four MCP tools (`trace_crash_tail`,
 `trace_digest`, `trace_to_perfetto`, `tracing_setup`). The scripts import the shared modules
@@ -3816,7 +3816,14 @@ which is what lets one file serve both as a package module and as a plain script
   passes walk the lines in reversed pre-order for the same reason. A run with a header and
   no call line (what a binary stripped of its symbols leaves behind, with a warning on its
   standard error) gets the shared message `NO_CALL_LINES` from both readers; the crash tail
-  used to answer it with its advice for a missing duration column.
+  used to answer it with its advice for a missing duration column. `few_calls_hint(runs)`
+  gives both readers one question for a run with fewer than `FEW_CALLS` (5) call lines:
+  whether every target that holds the program's code is linked with the instrumented
+  target. A program whose code lies in a library target that was not linked leaves `main`
+  and a call or two (two call lines in the yaml-cpp trial of 2 December 2026), and the
+  readers used to print such a trace without a word. `call_ordinal()` and
+  `call_ordinals()`, the count behind `call N from this line`, live here because the crash
+  tail and the digest's flat list both print it.
 - **Short names and call sites (`cslg_names.py`).** A trace spells every parameter type in
   full: `std::map<std::string, double>` takes about 300 characters, and a real program's
   lines averaged 308 characters in the end-to-end trial of 12 November 2026, so the digest's
@@ -3844,7 +3851,11 @@ which is what lets one file serve both as a package module and as a plain script
   rule gave up as soon as one call site lay outside. `Shortener` applies both to one
   selection of runs, rebuilds a trace line from its columns and the short body
   (`Line.body_at` is where the body starts), never touches an exception's message, and
-  returns the sentence both readers print about what was shortened. Measured on the
+  returns the lines both readers print under their first line about what was shortened
+  (`lines()`): the directory the call sites are relative to on a line of its own, then one
+  sentence. As one line, the first form, the note was 375 characters long in the yaml-cpp
+  trial and 607 for the same project in a deeper folder. Its remark about the MCP
+  parameter went: the parameter has the option's name. Measured on the
   `billing` sample: 247 to 128 characters per line on average, the crash tail's output
   13,932 to 5,377 characters, and the digest's 8000 characters hold the whole run instead
   of two levels of it. The tests' long names are real demangler output (GCC 16 with
@@ -3874,7 +3885,14 @@ which is what lets one file serve both as a package module and as a plain script
   and its trace of an exception nothing caught has pending frames, no terminate line and
   exit status 134 (built and run on 30 November 2026). The first version said "no terminate
   line, so no uncaught exception"; it now says that none was recorded and that a build
-  without the option records none.
+  without the option records none. Where the trace settles the question, the sentence says
+  so (`_records_exceptions`, `ENDED_WITHOUT_TERMINATE_RECORDED`): a run with an event line
+  or a marked frame comes from a build that records exceptions, so no uncaught one ended
+  it. **A normal end** was one sentence. When the run holds exception events, the output
+  now adds how many of each kind, the last one, and a pointer to the digest
+  (`_exception_summary`): a program that catches its error and returns 0 read like a clean
+  run. The report for a directory adds the number of events to the line of a trace that
+  returned normally.
 - **digest.** Identical adjacent siblings (name, call site, how the frame ended, children,
   recursively) fold into `×N`; a depth limit turns deeper subtrees into
   `… (+K calls, D levels deeper)`; `--focus` keeps the paths to matching calls and says how
@@ -3902,6 +3920,29 @@ which is what lets one file serve both as a package module and as a plain script
   (`render(room)`); the result itself is always rendered whole (`complete=True`). That
   keeps the hard case, 25,000 matches that do not fold in a 100,000-line trace, at 1.4 s
   (3.1 s before) and made the shortening without focus faster as well.
+  **What the focus matched** (`_focus_header`): `--focus` matches a part of a name, and a
+  word can match more functions than was meant. `--focus RegisterAnchor` on a yaml-cpp
+  trace matched 58 calls, 55 of `NodeBuilder::RegisterAnchor` and 3 of
+  `SingleDocParser::RegisterAnchor`, and the output did not say so; two of the four agents
+  in the trial of 2 December 2026 lost a round to it. When more than one function matches,
+  the header now says `N matching calls of K functions:` and lists up to
+  `FUNCTIONS_LISTED` (8) of them with their counts, the one with the most calls first.
+  **`--flat`** (`_flat`, only with a focus; the MCP tool's `flat`): the matching calls as
+  a list and no tree, one line per call in the trace's order: its number, its duration,
+  the call with its call site, the function it was made in, and behind a function which
+  call from its line it was when it was not the first. Up to `FLAT_POSITIONS` (2) of the
+  nearest callers with such a count are named (`in score, under process_request (call 3
+  from null_deref.cpp:44)`), which is what tells the passes of a loop apart. Over the
+  budget the first calls and the last `FLAT_LAST` (3) stay, and the last line says how
+  many are listed. The list exists because the tree gives every match the whole path down
+  to it, folds identical calls and cuts by the budget, so the plain order of the matching
+  calls could not be read from it: three of the four agents of that trial wanted it, and
+  two got it with `grep` on the trace file. **No path fits** (`_first_matches`): a broad
+  focus could show none of its matches. `--focus '::Match<'` matched 26,546 calls of that
+  trace, and the whole tree was the line `… (+136042 calls, 26546 of them matching)`. When
+  no matching call keeps the path that leads to it, the first ones (up to `FLAT_FALLBACK`,
+  5, as far as the budget has room, and always one) are listed under the tree without
+  their paths, and the last line says so and names `--flat`.
 - **Perfetto export.** Integer nanoseconds inside; `ts` and `dur` in microseconds with 3
   decimals (Perfetto rounds to integer ns). The lines are walked in the trace's order and
   **every start, end and event of a thread gets a time strictly later than the one before
@@ -3943,13 +3984,49 @@ which is what lets one file serve both as a package module and as a plain script
   as that version declares), stdio only; tool docstrings are the descriptions; a `TraceError`
   becomes a `ToolError` (an error result with the message, e.g. "no such file" or "not a
   call-stack-logger trace"). `tracing_setup` returns `runtime_eyes/setup.md`, the one source
-  the skill points to as well. `trace_crash_tail` and `trace_digest` take `full_names`.
-- **Skill and setup text.** `setup.md` opens with the whole job as numbered steps (ask,
-  add the block, configure, run and note the exit status, read, change code only if a fix
-  was asked for, remove), has a section on a missing or empty trace (each cause checked on a
+  the skill points to as well. `trace_crash_tail` and `trace_digest` take `full_names`,
+  and `trace_digest` takes `flat`.
+- **Skill and setup text.** `setup.md` opens with the whole job as numbered steps
+  (reproduce the problem with the user's build, ask, decide how the project gets traced,
+  configure, run and note the exit status, read, change code only if a fix was asked for,
+  remove), has a section on a missing or empty trace (each cause checked on a
   real build: a missing output directory, a program that is not the traced one, a stripped
   binary, an older run, untraced targets), and names both FetchContent variables for copies
-  on disk. A check with `nm -D` for the hook symbol was considered and dropped: a program
+  on disk. **Two ways to trace a project.** The first changes no file of the project: a
+  file outside it, `trace-inject.cmake`, holds the FetchContent lines and
+  `link_libraries($<BUILD_INTERFACE:callstacklogger::instrumented>)`, and the configure
+  line names it in `CMAKE_PROJECT_<name>_INCLUDE`. CMake reads the file as the last step of
+  the top `project()` call, so `link_libraries` applies to every target the project
+  creates after it, while the library's own targets, created inside the file before that
+  line, stay as they are. It is the first way because the block of the earlier text failed
+  on the first real project it met (yaml-cpp, 2 December 2026): the program's code lay in
+  a library target, so the trace had two call lines, and linking that target stopped the
+  configure step with `install(EXPORT ...) includes target ... which requires target
+  "callstacklogger_instrumented" that is not in any export set`. Run as written on yaml-cpp
+  and on ninja. The second way is the block in the project's top `CMakeLists.txt`, for a
+  project too large to trace whole. Three things in it are load-bearing:
+  `$<BUILD_INTERFACE:...>` around the target (the export error above);
+  `cmake_policy(SET CMP0079 NEW)`, without which a project whose CMake minimum is below
+  3.13 stops with `Attempt to add link library ... which is not built in this directory`
+  as soon as the block links a target created in a subdirectory; and its place after the
+  last `add_subdirectory()`, where every target exists. A target's name is what
+  `add_executable()` got, which need not be the file's name (yaml-cpp's target
+  `yaml-cpp-parse` builds `parse`). A project in C alone fails at the link step either way
+  with undefined C++ names, since nothing links the C++ runtime;
+  `-DCMAKE_C_STANDARD_LIBRARIES=-lstdc++` on the configure line is the remedy the text
+  gives. **Asserts.** A traced `Debug` build has the asserts on that the user's release
+  build has off, and the traced run of the yaml-cpp trial stopped at one the user's run
+  never reached. The text says that such an assert is often the first place where the
+  program notices the problem, and how to follow the user's flow past it: a
+  `RelWithDebInfo` build (CMake's flags for it define `NDEBUG`), or `Debug` with
+  `-DCMAKE_CXX_FLAGS=-DNDEBUG`. **Size.** The cost figures in the text are the README's (2
+  to 8 microseconds and about 100 to 350 bytes per traced call), with the growth the trial
+  measured: 643 bytes of input gave a trace of 49 MB, 18 KB gave 1.5 GB and 30 seconds
+  where the untraced run took 3 milliseconds. The skill explains the marks inside the
+  duration brackets (`[!199.642ms]`, `[! unwound ]`, `[~ unwound ]`), each kind of the
+  digest's `… (+N ...)` lines and its last line, and has a section with three ways to find
+  the place in a trace (one item of many fails; which branch was taken; a value is wrong,
+  which a trace cannot show). A check with `nm -D` for the hook symbol was considered and dropped: a program
   that links only `callstacklogger::callstacklogger` exports the hooks and traces nothing,
   and an executable whose traced code lies in the project's own shared library traces
   without exporting them. The skill's header pre-approves the two readers
@@ -3999,7 +4076,11 @@ which is what lets one file serve both as a package module and as a plain script
   short names against real demangler output, the call counts against
   a count made from the samples' lines, and the focus order by walking the budget down in
   small steps (the stages must come in order, a path never stays without its match, shown
-  and hidden matches add up). The speed bound is loose on purpose. The calls take 0.4 to
+  and hidden matches add up); the focus header's function list against counts made from
+  the samples' lines, the flat list's order, counts and cut under a small budget, the
+  matches listed without paths when none fits, and the crash tail's answer for a normal
+  end with exception events and for a run with a handful of calls. The speed bound is
+  loose on purpose. The calls take 0.4 to
   1.1 s on the reference host and up to 1.6 s on Python 3.10, the CI job's version; a busy
   machine doubles their CPU time, and a slow CI machine must pass. A reader with a quadratic
   step (a scan of all earlier lines for every line it parses) takes 22 s and more and still
@@ -4153,4 +4234,7 @@ The project evolved through these milestones (earliest first):
     plugin marketplace, the MCP server and PyPI package `runtime-eyes`, sample programs with
     traces and a test suite with its CI job; the README's new first screen and trace growth
     figure; before the first publication the readers got the short form of names and call
-    sites, the call count in the crash tail and a focus that hides its matches last
+    sites, the call count in the crash tail and a focus that hides its matches last; after
+    the trial on a real project (yaml-cpp, December 2026) the setup text traces a project
+    without editing it, the digest names what a focus matched and lists the matches with
+    `--flat`, and the crash tail reports the exception events of a run that returned

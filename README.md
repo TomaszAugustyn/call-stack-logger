@@ -45,7 +45,7 @@ claude plugin install runtime-eyes@call-stack-logger
 ```
 
 Claude Code then reads a trace with the tools of this repository instead of the whole file, and can
-add the library to your CMake project – it asks before it touches a build file.
+trace your CMake project without editing it – it asks you first.
 
 ### :sparkles: Other AI tools ###
 
@@ -315,6 +315,39 @@ add_executable(my_app main.cpp)
 target_link_libraries(my_app PRIVATE callstacklogger::instrumented)
 ```
 
+### Method 3 — Without editing the project ###
+
+To trace a project without changing any of its files (someone else's project, or a first
+try on your own), write the FetchContent lines into a file outside the project, say
+`trace-inject.cmake`, with `link_libraries` as the last line:
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(
+    call-stack-logger
+    GIT_REPOSITORY https://github.com/TomaszAugustyn/call-stack-logger.git
+    GIT_TAG        v1.1
+)
+FetchContent_MakeAvailable(call-stack-logger)
+link_libraries($<BUILD_INTERFACE:callstacklogger::instrumented>)
+```
+
+Then name the file when you configure, by its complete path, in a build directory of its
+own. `<name>` is the first argument of the project's `project()` call:
+
+```bash
+cmake -S my_project -B build-trace -DCMAKE_PROJECT_<name>_INCLUDE=$PWD/trace-inject.cmake -DCMAKE_BUILD_TYPE=Debug
+cmake --build build-trace
+```
+
+CMake reads the file as the last step of that `project()` call, and `link_libraries` then
+applies to every target the project creates: its programs, its own libraries, its tests and
+any third-party code it builds from source. All of that is traced, so the trace is larger
+than with Methods 1 and 2, where you choose the targets. `$<BUILD_INTERFACE:...>` keeps the tracing
+target out of the project's install rules. A project written in C alone also needs
+`-DCMAKE_C_STANDARD_LIBRARIES=-lstdc++`, because the library is C++. To remove the tracing
+again, delete the file and the build directory.
+
 ### Build and run ###
 
 No changes to your source code are required — the compiler's `-finstrument-functions`
@@ -493,8 +526,8 @@ shows that, but is long. The `tools/` folder holds three Python scripts (standar
 the program ended and what ended it, `cslg_digest.py` prints a call tree shortened by fixed rules to fit
 a size limit, and `cslg_to_perfetto.py` converts a run into a file that https://ui.perfetto.dev opens as
 a zoomable timeline, one track per thread. They come as a Claude Code skill, which also tells the agent
-how to add this library to a CMake project and to ask you before it touches a build file, and as an MCP
-server (the PyPI package `runtime-eyes`) for every AI tool that supports the Model Context Protocol:
+how to trace a CMake project without editing it and to ask you first, and as an MCP server (the PyPI
+package `runtime-eyes`) for every AI tool that supports the Model Context Protocol:
 
 ```bash
 claude plugin marketplace add TomaszAugustyn/call-stack-logger   # the skill, from the shell, or
@@ -507,12 +540,12 @@ claude mcp add --transport stdio runtime-eyes -- uvx runtime-eyes mcp   # the MC
 - Claude Desktop: the same `mcpServers` entry in `claude_desktop_config.json` (Settings → Developer → Edit Config), with the full path of `uvx` as the command
 - Without a marketplace, copy the `tools/` folder to `~/.claude/skills/runtime-eyes/`; `pipx install runtime-eyes` gives the scripts as the `runtime-eyes` command
 
-What `cslg_crash_tail.py` prints for the trace of `tests/tools/samples/null_deref.cpp` run with the input that
-makes it dereference a null pointer (it goes on with what ended the run and the run's last lines):
+The first lines `cslg_crash_tail.py` prints for `tests/tools/samples/null_deref.cpp`, a program that reads through a null pointer:
 
 ```
 Trace: null_deref.trace, run of 06-11-2026 17:13:23.718 (thread ID 167617)
-Shortened for reading: call sites relative to /call-stack-logger/tests/tools/samples/ (--full-names, or full_names in the MCP tool, prints the trace's own text).
+Call sites are relative to /call-stack-logger/tests/tools/samples/
+--full-names prints the trace's own text.
 Thread 167617 (main thread, null_deref.trace): 5 frames were active when the process ended, innermost first:
   label_length(Record const*)  (called from: null_deref.cpp:31)
   score(Record const*, int, int)  (called from: null_deref.cpp:35)

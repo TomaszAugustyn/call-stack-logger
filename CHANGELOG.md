@@ -34,17 +34,34 @@ types. A traced call takes a few instructions less.
   `std::map<std::string, double>`, a trace line is 128 characters on average
   instead of 247, the crash tail prints 5,377 characters instead of 13,932,
   and the digest's 8000 characters hold the whole run instead of two levels
-  of it. `--full-names` prints the trace's own text.
+  of it. `--full-names` prints the trace's own text. The directory the call
+  sites are relative to stands on a line of its own under the output's first
+  line.
 - An active frame of the crash tail says which call from its line it was:
   `call 4 from this line` after three earlier calls of a loop. When frames
   were active and no exception ended the run, the crash tail says how to read
   the run's exit status (139 for SIGSEGV, 134 for SIGABRT), which the trace
   does not record. A run with a header and no call line, which a stripped
   binary leaves behind, is reported as that.
+- For a run that returned normally, the crash tail says how many exception
+  events the run holds and shows the last one. For a run with fewer than
+  five calls, both readers ask whether every target that holds the program's
+  code is linked with the instrumented target: a program whose code lies in a
+  library target that was not linked leaves a trace of `main` and a call or
+  two.
 - With `--focus`, the digest hides a matching call last when the output has
   to shrink: first what the matching calls did inside, then the matching
   calls themselves, the ones in the middle of the run first. A summary line
   that stands for matching calls says how many, and so does the last line.
+  The header lists the functions the word matched, with the number of calls
+  of each, so a word that matches more than was meant shows at once. When no
+  matching call fits with the path that leads to it, the first ones are
+  listed without their paths.
+- `--focus FUNCTION --flat` prints the matching calls as a list and no tree:
+  one line per call in the order they were made, with its duration, its call
+  site, the function it was made in and, where that was not the first call
+  from its line, which call it was. It tells which pass of a loop a call
+  belongs to. The folded tree does not show that.
 - The scripts are published on PyPI as the package `runtime-eyes` (MIT
   license), with one command, `runtime-eyes`, whose subcommands are
   `crash-tail`, `digest`, `perfetto` and `mcp`.
@@ -58,15 +75,28 @@ types. A traced call takes a few instructions less.
   MCP Registry as `io.github.TomaszAugustyn/runtime-eyes`.
 - The repository is a Claude Code plugin marketplace (`call-stack-logger`)
   with one plugin, `runtime-eyes`: a skill that tells Claude Code when to run
-  the scripts, how to read their output, and how to add call-stack-logger to
-  a CMake project, asking the user before any build file is changed. The
-  skill lets Claude Code run the two readers without asking, since they only
-  read a trace and print text; the exporter, which writes a file, asks as
-  every other command does.
+  the scripts, how to read their output, and how to trace a CMake project
+  with call-stack-logger, asking the user first. The skill lets Claude Code
+  run the two readers without asking, since they only read a trace and print
+  text; the exporter, which writes a file, asks as every other command does.
 - The setup text lists the whole job as numbered steps, from the question to
   the user to the clean-up, says what a missing or empty trace means, and
   names the CMake variable that takes a checkout on disk instead of the
-  download.
+  download. Its first way traces a project without editing any of its files:
+  the FetchContent lines and one `link_libraries` call in a file outside the
+  project, named on the configure line through
+  `CMAKE_PROJECT_<name>_INCLUDE`. Every target of the project is traced that
+  way, its library targets included. The second way is a block for the
+  project's own CMake file, for a project where only some targets should be
+  traced. It links through `$<BUILD_INTERFACE:...>` and sets policy CMP0079,
+  so it also works in a project that exports its targets and in one that
+  creates them in subdirectories.
+- The setup text also says what to do when the traced `Debug` build stops at
+  an assert that the user's release build does not have, how fast a trace
+  grows, and what a C-only project needs at the link step. The skill explains
+  the marks inside the duration brackets and the digest's summary lines, and
+  has three ways to find the place in a trace: one item of many fails, which
+  branch was taken, a value is wrong.
 - Sample programs with their traces under `tests/tools/samples/` (a null
   pointer dereference deep in a call chain, an uncaught exception, a caught
   one, two worker threads, a loop of 10,000 calls, `exit(1)` from a nested
@@ -84,6 +114,8 @@ types. A traced call takes a few instructions less.
   traced calls.
 - The FetchContent snippet pins `GIT_TAG v1.1`; the CMake project version is
   1.1.
+- A third integration method: tracing a project without editing it, through
+  a file named in `CMAKE_PROJECT_<name>_INCLUDE`.
 
 ### Fixes
 

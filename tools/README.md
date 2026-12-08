@@ -12,13 +12,17 @@ exception. The trace is long; these tools turn it into short answers:
   frame that was not the first call from its line, which call it was
   (`call 4 from this line`); the `!! terminate` line and the throw before it,
   or how to read the run's exit status when no exception ended it; the last
-  30 lines of that thread; one line per other thread.
-- `runtime-eyes digest <trace> [--budget CHARS] [--depth N] [--focus FUNCTION] [--thread ID]`:
+  30 lines of that thread; one line per other thread. For a run that returned
+  normally it says so, and how many exception events the run holds.
+- `runtime-eyes digest <trace> [--budget CHARS] [--depth N] [--focus FUNCTION] [--flat] [--thread ID]`:
   a call tree shortened by fixed rules to fit a size limit (8000 characters by
   default). Identical adjacent calls fold into one line marked `×N`; pending
   frames, exception events and the frames an exception left are never hidden.
-  `--focus FUNCTION` keeps the paths to the calls of one function and hides
-  those calls last.
+  `--focus FUNCTION` keeps the paths to the calls whose name contains
+  FUNCTION and hides those calls last; the header lists the functions that
+  matched, with the number of calls of each. `--focus FUNCTION --flat` prints
+  the matching calls as a list and no tree: one line per call in the order
+  they were made, with the function each was made in.
 - Both print names and call sites in a short form: `std::string` for the
   `basic_string` spelling a trace holds, containers without their default
   template arguments, call sites relative to the project's directory. A line
@@ -49,11 +53,11 @@ permanently. Python 3.10 or newer.
 ## The MCP server
 
 Four tools: `trace_crash_tail(path, full_names)`, `trace_digest(path, budget,
-depth, focus, thread, full_names)`, `trace_to_perfetto(path, output)` and
-`tracing_setup()`, which
-returns the instructions for adding call-stack-logger to a CMake project (how to
-ask the user first and why, which options to use, where the traces appear, the
-privacy note, how to remove it again).
+depth, focus, flat, thread, full_names)`, `trace_to_perfetto(path, output)` and
+`tracing_setup()`, which returns the instructions for tracing a CMake project
+(how to ask the user first and why, how to trace the project without editing
+it, which options to use, where the traces appear, the privacy note, how to
+remove everything again).
 
 Claude Code:
 
@@ -105,8 +109,9 @@ claude plugin install runtime-eyes@call-stack-logger
 ```
 
 The skill tells Claude Code when to use the scripts, how to read `[  pending ]`,
-`!!`, `!_` and `~_`, and how to add call-stack-logger to a CMake project, asking
-the user before any build file is changed.
+`!!`, `!_` and `~_`, and how to trace a CMake project with call-stack-logger.
+It tells Claude Code to ask the user first, and to trace the project without
+editing it where that works.
 
 One permission comes with the skill, and it is in its header for everyone to
 see (`allowed-tools` in `skills/runtime-eyes/SKILL.md`): while the skill is in
