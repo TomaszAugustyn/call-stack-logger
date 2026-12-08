@@ -112,9 +112,22 @@ class CrashTailSamplesTest(unittest.TestCase):
         self.assertEqual(len(short.splitlines()), len(lines) + 1)
 
     def test_normal_end(self):
-        text = crash_tail(support.sample("caught_exception.trace"))
-        self.assertEqual(text.splitlines()[1], cslg_crash_tail.RETURNED_NORMALLY)
-        self.assertEqual(len(text.splitlines()), 2)
+        # a run that returned and holds no exception: the one sentence
+        lines = crash_tail(support.sample("two_runs.trace")).splitlines()
+        self.assertEqual(lines[1:], [cslg_crash_tail.RETURNED_NORMALLY])
+
+    def test_normal_end_names_the_exceptions_of_the_run(self):
+        # the program caught its exception and returned: the events are the lead, so they are named
+        lines = crash_tail(support.sample("caught_exception.trace")).splitlines()
+        self.assertTrue(lines[1].startswith("Shortened for reading: "))
+        self.assertEqual(lines[2], cslg_crash_tail.RETURNED_NORMALLY)
+        self.assertEqual(lines[3], "The run recorded exception events: 1 throw, 1 catch. The last one:")
+        self.assertRegex(lines[4], r'^  !! catch std::invalid_argument ""x7" is not a number"  \(caught at: caught_exception\.cpp:\d+\)$')
+        self.assertEqual(lines[5], "The digest of this trace shows each of them with the calls around it.")
+        self.assertEqual(len(lines), 6)
+        # with several threads the sentence says whose event the last one was
+        text = crash_tail(support.sample("worker_threads.trace"))
+        self.assertRegex(text, r"\nThe run recorded exception events: 1 throw, 1 catch\. The last one, in Thread \d+ \(worker_threads\.trace_tid_\d+\):\n")
 
     def test_most_recent_run_is_used(self):
         text = crash_tail(support.sample("two_runs.trace"))
@@ -139,6 +152,9 @@ class CrashTailSamplesTest(unittest.TestCase):
         self.assertLess(text.index("Trace: "), normal)
         for name in ("caught_exception.trace", "two_runs.trace", "worker_threads.trace"):
             self.assertIn(name, text[normal:])
+        # a normal end with exceptions in the run says so in its line; one without does not
+        self.assertRegex(text[normal:], r"\n  caught_exception\.trace: run of [^\n]*no frames were active at the end; 2 exception events\n")
+        self.assertRegex(text[normal:], r"\n  two_runs\.trace: run of [^\n]*no frames were active at the end\n")
         # most recently modified first
         order = [os.path.basename(l.split(",")[0][len("Trace: "):]) for l in blocks]
         by_mtime = sorted(order, key=lambda n: -os.path.getmtime(support.sample(n)))
@@ -156,9 +172,28 @@ class CrashTailHandWrittenTest(unittest.TestCase):
         self.assertIn("no run header: read as one run", lines[0])
         self.assertIn("Malformed lines skipped: 1", text)
         self.assertIn("3 frames were active", text)
-        self.assertEqual(lines[3].strip(), "parse_header()  (called from: server.cpp:120)")
-        self.assertEqual(lines[5].strip(), "main  (called from: …)")
+        self.assertEqual(lines[4].strip(), "parse_header()  (called from: server.cpp:120)")
+        self.assertEqual(lines[6].strip(), "main  (called from: …)")
         self.assertLessEqual(len(lines), 80)
+
+    def test_a_run_with_very_few_calls_gets_a_question(self):
+        # three calls, as when the target that holds the program's code was not linked with the tracing target
+        path = support.write(self.dir, "readme.trace", support.README_CRASH)
+        lines = crash_tail(path).splitlines()
+        self.assertEqual(lines[2], "This run has only 3 calls. Only code compiled with the instrumented target is traced: is every "
+                         "target that holds the program's code linked with callstacklogger::instrumented, its library targets too?")
+        self.assertEqual(lines[2], trace.few_calls_hint(trace.select_latest_run(path).runs))
+        # five calls are a small program, not a sign of anything
+        self.assertEqual(trace.FEW_CALLS, 5)
+        self.assertNotIn("has only", crash_tail(support.sample("exit_from_nested.trace")))
+        self.assertIsNone(trace.few_calls_hint(trace.select_latest_run(support.sample("exit_from_nested.trace")).runs))
+        # a run that returned normally gets the question too, a run without any call line gets its own text
+        calls = ("[01-01-2026 10:00:00.000] [   2.000us] |_ main  (called from: start.c:1)\n"
+                 "[01-01-2026 10:00:00.000] [   1.000us] |  |_ parse(std::istream&)  (called from: parse.cpp:40)\n")
+        lines = crash_tail(support.write(self.dir, "two.trace", calls)).splitlines()
+        self.assertTrue(lines[-2].startswith("This run has only 2 calls. "), lines)
+        self.assertEqual(lines[-1], cslg_crash_tail.RETURNED_NORMALLY)
+        self.assertNotIn("has only", crash_tail(support.write(self.dir, "none.trace", support.header("01-01-2026 10:00:00.000", 1))))
 
     def test_readme_uncaught_example(self):
         path = support.write(self.dir, "u.trace", support.README_UNCAUGHT)
@@ -247,10 +282,28 @@ class CrashTailHandWrittenTest(unittest.TestCase):
         # nothing caught has pending frames and no terminate line, like the trace of a crash.
         path = support.write(self.dir, "readme.trace", support.README_CRASH)
         text = crash_tail(path)
-        self.assertIn("no terminate line: no uncaught exception was recorded (a build without "
-                      "-DLOG_EXCEPTIONS=ON records none).", text)
+        self.assertIn("no terminate line: no uncaught exception was recorded, and the trace does not say whether this "
+                      "build records exceptions (only a build with -DLOG_EXCEPTIONS=ON does).", text)
         self.assertNotIn("so no uncaught exception", text)
         self.assertIn("134 is SIGABRT from abort(), a failed assert or an exception nothing caught", text)
+
+    def test_a_run_that_shows_exceptions_is_known_to_record_them(self):
+        # an exception line earlier in the run, or a frame marked as left: the build has LOG_EXCEPTIONS,
+        # so the missing terminate line does mean that no uncaught exception ended the run
+        caught = ("[01-01-2026 10:00:00.000] [  pending ] |_ main  (called from: start.c:1)\n"
+                  "[01-01-2026 10:00:00.000] [!  1.000us] |  !_ try_it()  (called from: m.cpp:5)\n"
+                  '[01-01-2026 10:00:00.000] [  throw   ] |  |  !! throw std::runtime_error "bad"  (thrown at: m.cpp:9)\n'
+                  '[01-01-2026 10:00:00.000] [  catch   ] |  !! catch std::runtime_error "bad"  (caught at: m.cpp:6)\n'
+                  "[01-01-2026 10:00:00.001] [  pending ] |  |_ crash_here()  (called from: m.cpp:7)\n")
+        jumped = ("[01-01-2026 10:00:00.000] [  pending ] |_ main  (called from: start.c:1)\n"
+                  "[01-01-2026 10:00:00.000] [~ unwound ] |  ~_ jump_out()  (called from: m.cpp:5)\n"
+                  "[01-01-2026 10:00:00.001] [  pending ] |  |_ crash_here()  (called from: m.cpp:7)\n")
+        for name, lines in (("caught.trace", caught), ("jumped.trace", jumped)):
+            text = crash_tail(support.write(self.dir, name, lines))
+            self.assertIn("\n".join(cslg_crash_tail.ENDED_WITHOUT_TERMINATE_RECORDED), text, name)
+            self.assertIn("no terminate line: this build records exceptions, and no uncaught one ended the run.", text)
+            self.assertNotIn("does not say whether", text)
+        self.assertEqual(cslg_crash_tail.ENDED_WITHOUT_TERMINATE[1], cslg_crash_tail.ENDED_WITHOUT_TERMINATE_RECORDED[1])
 
     def test_directory_without_traces(self):
         self.assertEqual(crash_tail(self.dir), "No call-stack-logger trace files in %s" % self.dir)

@@ -4,9 +4,10 @@
 Reads the most recent run of a call-stack-logger trace (with the worker files of
 that run) and prints: the frames still `[  pending ]`, innermost first, each with
 its call site; the `!! terminate` line and the throw before it, if any; the last
-30 lines of that thread; one line per other thread. For a directory, one such
-block per trace whose latest run ended with frames still active, then one line
-per trace that returned normally.
+30 lines of that thread; one line per other thread. A run that returned
+normally gets one sentence, and its exception events if it has any. For a
+directory, one such block per trace whose latest run ended with frames still
+active, then one line per trace that returned normally.
 
     python3 cslg_crash_tail.py trace.out
     python3 cslg_crash_tail.py /path/to/traces/
@@ -59,16 +60,27 @@ CALL_COUNT_LEGEND = (
 )
 # Frames were active and no exception ended the run: the trace cannot say what
 # did, the exit status of the run can.
-ENDED_WITHOUT_TERMINATE = (
-    "  no terminate line: no uncaught exception was recorded (a build without "
-    "-DLOG_EXCEPTIONS=ON records none). Frames were still active, which a signal "
-    "(SIGSEGV, SIGABRT, ...), exit(), abort() or a failed assert leaves behind.",
+_LEFT_BEHIND = ("Frames were still active, which a signal (SIGSEGV, SIGABRT, ...), exit(), abort() "
+                "or a failed assert leaves behind.")
+_EXIT_STATUS = (
     "  The exit status of the run tells which: above 128 a signal ended it (`kill -l "
     "<status>` prints its name; 139 is SIGSEGV, 134 is SIGABRT from abort(), a failed "
     "assert or an exception nothing caught), a lower status is the program's own exit "
     "code. A sanitizer or a signal handler of the program reports its own status instead "
-    "(AddressSanitizer: 1).",
+    "(AddressSanitizer: 1)."
 )
+# The run holds no exception line and no marked frame: the build may not record exceptions at all.
+ENDED_WITHOUT_TERMINATE = (
+    "  no terminate line: no uncaught exception was recorded, and the trace does not say "
+    "whether this build records exceptions (only a build with -DLOG_EXCEPTIONS=ON does). " + _LEFT_BEHIND,
+    _EXIT_STATUS,
+)
+# The run holds exception lines or marked frames, so the build records exceptions.
+ENDED_WITHOUT_TERMINATE_RECORDED = (
+    "  no terminate line: this build records exceptions, and no uncaught one ended the run. " + _LEFT_BEHIND,
+    _EXIT_STATUS,
+)
+_EVENT_PLURALS = (("throw", "throws"), ("rethrow", "rethrows"), ("catch", "catches"), ("terminate", "terminate lines"))
 
 
 def crash_tail(path, full_names=False):
@@ -146,12 +158,41 @@ def _event_text(line, short):
     return "  !! " + short.body(line)
 
 
-def _with_note(out, short):
-    """Puts the sentence on what was shortened right after the first lines."""
-    note = short.note()
+def _with_note(out, short, hint=None):
+    """Puts the sentence on what was shortened right after the first lines,
+    and after it the question for a run with very few calls."""
+    lead = []
+    note = short.note() if short is not None else ""
     if note:
-        out.insert(1, "Shortened for reading: %s." % note)
+        lead.append("Shortened for reading: %s." % note)
+    if hint:
+        lead.append(hint)
+    out[1:1] = lead
     return out
+
+
+def _records_exceptions(runs):
+    """Whether the run shows that its build records exceptions: an event line
+    or a frame marked as left by one. Both need the LOG_EXCEPTIONS option."""
+    return any(line.is_event or line.left_by is not None for run in runs for line in run.lines)
+
+
+def _exception_summary(selection, short):
+    """For a run that returned normally: how many exception events it holds,
+    the last of them, and where to read more. Nothing for a run without any."""
+    runs = selection.runs
+    events = [(line.ts_ms, line.number, run, line) for run in runs for line in run.lines if line.is_event]
+    if not events:
+        return []
+    counts = {}
+    for _, _, _, line in events:
+        counts[line.event] = counts.get(line.event, 0) + 1
+    parts = ["%d %s" % (counts[one], one if counts[one] == 1 else many) for one, many in _EVENT_PLURALS if one in counts]
+    _, _, run, last = max(events, key=lambda event: event[:2])
+    where = "" if len(runs) == 1 else ", in %s" % _thread_label(run, selection)
+    return ["The run recorded exception events: %s. The last one%s:" % (", ".join(parts), where),
+            _event_text(last, short),
+            "The digest of this trace shows each of them with the calls around it."]
 
 
 def _report(selection, full_names=False):
@@ -161,8 +202,9 @@ def _report(selection, full_names=False):
         out.append(trace.NO_CALL_LINES)
         return out
     short = names.Shortener(runs, full_names)
+    hint = trace.few_calls_hint(runs)
     if not any(run.has_duration_field for run in runs):
-        return _with_note(out + _report_without_durations(selection, short), short)
+        return _with_note(out + _report_without_durations(selection, short), short, hint)
     ordered = _order_threads(selection)
     first = ordered[0]
     pending = first.pending_frames()
@@ -171,7 +213,8 @@ def _report(selection, full_names=False):
     any_terminate = any(run.terminate_line() is not None for run in runs)
     if not any_pending and not any_terminate:
         out.append(RETURNED_NORMALLY)
-        return out
+        summary = _exception_summary(selection, short)
+        return _with_note(out + summary, short if summary else None, hint)
 
     label = _thread_label(first, selection)
     if pending:
@@ -188,7 +231,7 @@ def _report(selection, full_names=False):
             out.append(_event_text(thrown, short))
         out.append(_event_text(terminate, short))
     elif pending:
-        out.extend(ENDED_WITHOUT_TERMINATE)
+        out.extend(ENDED_WITHOUT_TERMINATE_RECORDED if _records_exceptions(runs) else ENDED_WITHOUT_TERMINATE)
     else:
         out.append("  this thread ended normally; another thread had frames active (see below).")
 
@@ -207,7 +250,7 @@ def _report(selection, full_names=False):
                 _thread_label(run, selection), count, "" if count == 1 else "s", last))
         if len(others) > len(shown):
             out.append("  ... (%d more threads)" % (len(others) - len(shown)))
-    return _with_note(out, short)
+    return _with_note(out, short, hint)
 
 
 def _report_without_durations(selection, short):
@@ -269,9 +312,10 @@ def _directory_report(directory, full_names=False):
         for selection in normal:
             run = selection.run
             lines = sum(len(r.lines) for r in selection.runs)
-            out.append("  %s: run of %s, %d line%s, %s" % (
+            events = sum(1 for r in selection.runs for line in r.lines if line.is_event)
+            out.append("  %s: run of %s, %d line%s, %s%s" % (
                 os.path.basename(selection.path), run.start_text, lines, "" if lines == 1 else "s",
-                RETURNED_NORMALLY))
+                RETURNED_NORMALLY, "; %d exception event%s" % (events, "" if events == 1 else "s") if events else ""))
     for text in unreadable:
         out.append("  not read: %s" % text)
     return "\n".join(out)

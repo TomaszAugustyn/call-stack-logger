@@ -73,7 +73,9 @@ an empty one" of `setup.md` lists the causes.
   before it, if an exception ended the program; the last 30 lines of that
   thread; and one line per other thread. Read the active frames bottom-up as
   the chain of calls that led to the end, then read the block `Last 30 lines
-  of this thread's run` for what happened just before.
+  of this thread's run` for what happened just before. For a run that
+  returned normally it prints one sentence and, when the run holds exception
+  events, how many and the last one: go on with the digest then.
 - **The program ran but did something unexpected:** run `cslg_digest.py`. It
   prints a call tree shortened by fixed rules to fit `--budget` characters
   (default 8000). `--focus FUNCTION` keeps the paths to every call whose name

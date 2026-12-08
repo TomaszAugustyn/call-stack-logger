@@ -611,6 +611,9 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
     if short.note():
         notes += "; " + short.note()
     header.append(notes)
+    hint = trace.few_calls_hint(selection.runs)
+    if hint:
+        header.append(hint)
     if wanted is not None and len(selection.runs) > 1:
         header.append("Thread %d only (the run has %d threads)" % (wanted, len(selection.runs)))
     hits = 0

@@ -412,6 +412,15 @@ class DigestFocusBudgetTest(unittest.TestCase):
         self.assertIn("below depth", text.splitlines()[-1])
 
 
+class DigestHintTest(unittest.TestCase):
+    def test_a_run_with_very_few_calls_gets_a_question(self):
+        path = support.write(support.make_tempdir(self), "readme.trace", support.README_CRASH)
+        lines = digest(path).splitlines()
+        self.assertEqual(lines[3], trace.few_calls_hint(trace.select_latest_run(path).runs))
+        self.assertTrue(lines[3].startswith("This run has only 3 calls. "))
+        self.assertNotIn("has only", digest(support.sample("exit_from_nested.trace")))
+
+
 class DigestFocusListTest(unittest.TestCase):
     """`--focus`: which functions matched, the matches as a list, and never nothing."""
 

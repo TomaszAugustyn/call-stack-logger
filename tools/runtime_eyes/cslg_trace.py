@@ -39,7 +39,9 @@ __all__ = [
     "ms_text",
     "call_ordinal",
     "call_ordinals",
+    "few_calls_hint",
     "NO_CALL_LINES",
+    "FEW_CALLS",
 ]
 
 # What the readers print for a run that has a header and nothing after it.
@@ -50,6 +52,12 @@ NO_CALL_LINES = (
     "WARNING when it starts. Build with debug information and do not strip the binary, "
     "or keep its .debug file next to it."
 )
+
+
+# A run with fewer calls than this gets a question from the readers: a program
+# whose code lies in a library target that was not linked with the tracing
+# target leaves a trace of `main` and little else.
+FEW_CALLS = 5
 
 
 class TraceError(Exception):
@@ -281,6 +289,18 @@ def call_ordinal(line, counted):
             seen[key] = seen.get(key, 0) + 1
             numbers[id(call)] = seen[key]
     return numbers[id(line)]
+
+
+def few_calls_hint(runs):
+    """The question the readers put under their first lines for a run with
+    very few calls, or None. A small program has few calls for a good reason,
+    so it is a question and not a finding."""
+    calls = sum(1 for run in runs for line in run.lines if not line.is_event)
+    if not 0 < calls < FEW_CALLS:
+        return None
+    return ("This run has only %d call%s. Only code compiled with the instrumented target is traced: is "
+            "every target that holds the program's code linked with callstacklogger::instrumented, its "
+            "library targets too?" % (calls, "" if calls == 1 else "s"))
 
 
 def call_ordinals(frames):
