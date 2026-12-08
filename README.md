@@ -538,7 +538,7 @@ claude mcp add --transport stdio runtime-eyes -- uvx runtime-eyes mcp   # the MC
 - VS Code, in `.vscode/mcp.json`: `{"servers": {"runtime-eyes": {"type": "stdio", "command": "uvx", "args": ["runtime-eyes", "mcp"]}}}`
 - Cursor, in `.cursor/mcp.json`: `{"mcpServers": {"runtime-eyes": {"command": "uvx", "args": ["runtime-eyes", "mcp"]}}}`
 - Claude Desktop: the same `mcpServers` entry in `claude_desktop_config.json` (Settings → Developer → Edit Config), with the full path of `uvx` as the command
-- Without a marketplace, copy the `tools/` folder to `~/.claude/skills/runtime-eyes/`; `pipx install runtime-eyes` gives the scripts as the `runtime-eyes` command
+- Without a marketplace, `claude --plugin-dir <checkout>/tools` loads the skill from a checkout of this repository for one session; `pipx install runtime-eyes` gives the scripts as the `runtime-eyes` command
 
 The first lines `cslg_crash_tail.py` prints for `tests/tools/samples/null_deref.cpp`, a program that reads through a null pointer:
 

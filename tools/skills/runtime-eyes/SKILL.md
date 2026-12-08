@@ -27,7 +27,9 @@ folder should be, the plugin's folder was not filled in. The scripts and
 The first two scripts only read a trace and print text, so this skill lets
 Claude Code run them without asking the user, while the skill is in use. Write
 each as one command of its own, exactly as above, or the question comes back.
-The third script writes a file and asks as every other command does.
+Where the plugin's folder was not filled in, this permission does not apply,
+and Claude Code asks before each command. The third script writes a file and
+asks as every other command does.
 
 Use the scripts, never read a whole trace file: a trace has one line per call
 and often holds millions of lines.

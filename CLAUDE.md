@@ -4045,7 +4045,24 @@ which is what lets one file serve both as a package module and as a plain script
   exporter writes a file wherever `-o` points. Tried in Claude Code 2.1.332 without any
   permission flag on 30 November 2026: a reader ran; the exporter, a reader chained with
   `&&` to another command, a reader with `$(...)` in its arguments and a reader with its
-  output redirected into a file were each refused. Run as plain scripts, the three scripts
+  output redirected into a file were each refused. **Without the plugin form the
+  permission does not apply** (tried on 8 December 2026 with Claude Code 2.1.335, in
+  sessions started with `--permission-mode manual --permission-prompts none`, where a
+  command that needs a question is refused and listed under `permission_denials`). In a
+  skill that Claude Code finds in a `.claude/skills/<name>/` folder, the plugin's folder
+  variable is replaced neither in the text nor in `allowed-tools`, so the rule matches no
+  command, and a reader is asked for like every other command; the skill says so. The
+  variable for the skill's own folder, `${CLAUDE_SKILL_DIR}`, is replaced in both kinds of
+  skill, and a rule written with it and two `..` steps let a command with the same
+  spelling run. The same file named without the `..` steps was refused: a rule matches by
+  text. The skill keeps the plugin's variable all the same. Its commands stay short, and
+  a model that tidies such a path would lose the permission without a sign of why. The
+  README had advised copying `tools/` to `~/.claude/skills/runtime-eyes/` for use without
+  a marketplace. Copied that way into a project's `.claude/skills/`, the folder is not
+  found as a skill, since `SKILL.md` lies two folders too deep in it. The README now names
+  `claude --plugin-dir <checkout>/tools`, which loads the plugin for one session with
+  the permission at work. The folder `~/.claude/skills/` itself was not tried, so as not
+  to change the user's configuration for a test. Run as plain scripts, the three scripts
   set `sys.dont_write_bytecode` before they import their sibling modules, so that "the
   readers write nothing" holds for Python's `__pycache__` folder too (an agent told to
   leave a checkout untouched had prefixed `PYTHONDONTWRITEBYTECODE=1`, and a command with
