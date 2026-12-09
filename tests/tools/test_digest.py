@@ -751,6 +751,59 @@ class DigestFocusListTest(unittest.TestCase):
                       "    their numbers in the list: 1, 2, 3, 4, 5\n", text)
         self.assertEqual(text.splitlines()[-1], "Listed all 5 matching calls.")  # not the sixth, made from another line
 
+    def test_a_focus_takes_several_texts(self):
+        path = self.make()
+        # the calls of two functions in one list, in the order they were made
+        text = digest(path, focus=["Order::check", "price_of"], flat=True)
+        self.assertIn("\nFocus on calls whose name contains 'Order::check' or 'price_of': 9 matching calls of 2 functions:\n"
+                      "  6  price_of(Item const&)\n  3  Order::check() const\n", text)
+        listed = [re.match(r"^  \d\. \[.{10}\] ([\w:]+)", line) for line in text.splitlines()]
+        self.assertEqual([found.group(1) for found in listed if found], ["Order::check", "price_of", "price_of"] * 3)
+        self.assertEqual(text.splitlines()[-1], "Listed all 9 matching calls.")
+        # one text in a list is the one text, and a text given twice counts once
+        self.assertEqual(digest(path, focus=["price_of"], flat=True), digest(path, focus="price_of", flat=True))
+        self.assertEqual(digest(path, focus=["price_of", "price_of"], flat=True), digest(path, focus="price_of", flat=True))
+        self.assertIn("'Order::check', 'price_of' or 'Catalog': 15 matching calls of 3 functions:",
+                      digest(path, focus=["Order::check", "price_of", "Catalog"]))
+        # several call sites: the calls made from each of them
+        text = digest(path, called_from=["order.cpp:40", "price.cpp:12"], flat=True)
+        self.assertIn("\nFocus on calls made from 'order.cpp:40' or 'price.cpp:12': 9 matching calls of 2 functions:\n", text)
+        self.assertNotIn("price_of(Item const&)  (called from: order.cpp:44", text)
+        # names and call sites: a call needs one of each kind
+        text = digest(path, focus=["check", "price_of"], called_from=["order.cpp:40", "order.cpp:44"], flat=True)
+        self.assertIn("\nFocus on calls whose name contains 'check' or 'price_of' and that were made from 'order.cpp:40' or "
+                      "'order.cpp:44': 9 matching calls of 2 functions:\n", text)
+        self.assertNotIn("Catalog::check", text)
+        # the tree takes them too, and `only` the numbers of the one list
+        tree = digest(path, focus=["Order::check", "Catalog::check"])
+        self.assertIn("|_ Order::check() const  (called from: order.cpp:40)", tree)
+        self.assertIn("|_ Catalog::check(int) const  (called from: price.cpp:12)", tree)
+        lines = digest(path, focus=["Order::check", "price_of"], only=4).splitlines()
+        at = lines.index("Focus on call 4 of the 9 calls whose name contains 'Order::check' or 'price_of', as --flat numbers them:")
+        self.assertIn("Order::check() const  (called from: order.cpp:40)  in handle_order (call 2 from main.cpp:20)", lines[at + 1])
+
+    def test_a_text_of_several_that_matches_nothing_is_named(self):
+        # with one text, no match is the whole answer; with two, the other one's list would hide a misspelled name
+        path = self.make()
+        text = digest(path, focus=["price_of", "Ordr::check"], flat=True)
+        self.assertIn("\nFocus on calls whose name contains 'price_of' or 'Ordr::check': 6 matching calls\n"
+                      "Nothing matches 'Ordr::check' alone: no function with this text in its name ran in this run. "
+                      "Check its spelling against the source.\n", text)
+        self.assertEqual(text.splitlines()[-1], "Listed all 6 matching calls.")
+        text = digest(path, called_from=["order.cpp:44", "order.cpp:4"])
+        self.assertIn("\nNothing matches 'order.cpp:4' alone: no call of this run was made from a call site with this text.\n",
+                      text)
+        self.assertIn("\nNothing matches 'Ordr::check' alone: ", digest(path, focus=["price_of", "Ordr::check"], only=2))
+        # every text has calls: no such line, also when the two kinds together leave one of them without a call
+        self.assertNotIn("Nothing matches", digest(path, focus=["price_of", "Order::check"], called_from="order.cpp:44"))
+        # no text has calls: the line of a focus without a match, in the words for several
+        text = digest(path, focus=["nope", "neither"])
+        self.assertIn(": 0 matching calls\nNo call matches: no function with one of these texts in its name ran in this run. ",
+                      text)
+        self.assertNotIn("Nothing matches", text)
+        self.assertIn(": 0 matching calls\nNo call matches: no call of this run was made from a call site with one of these "
+                      "texts. ", digest(path, called_from=["a.cpp:1", "b.cpp:2"]))
+
     def make_items(self, stores, alike=False):
         """One call of load() that handles len(stores) items from one line; item
         number i stores stores[i] times, two levels below it. The items take

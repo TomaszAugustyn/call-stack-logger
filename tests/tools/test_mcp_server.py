@@ -67,6 +67,10 @@ class McpServerTest(unittest.TestCase):
                 self.assertEqual(result.content[0].text, digest(sample))
                 result = await client.call_tool("trace_digest", {"path": sample, "focus": "process_chunk", "flat": True})
                 self.assertEqual(result.content[0].text, digest(sample, focus="process_chunk", flat=True))
+                result = await client.call_tool("trace_digest", {"path": sample, "focus": ["process_chunk", "check_chunk"],
+                                                                 "flat": True})
+                self.assertEqual(result.content[0].text, digest(sample, focus=["process_chunk", "check_chunk"], flat=True))
+                self.assertIn("'process_chunk' or 'check_chunk': 20 matching calls of 2 functions:", result.content[0].text)
                 result = await client.call_tool("trace_digest", {"path": sample, "flat": True})
                 self.assertTrue(result.is_error)  # a list of matches needs something to match
                 self.assertIn("give a focus as well", result.content[0].text)

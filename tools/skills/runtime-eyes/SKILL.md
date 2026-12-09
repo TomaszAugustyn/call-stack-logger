@@ -15,7 +15,7 @@ newer); they need no installation and no network:
 
 ```bash
 python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_crash_tail.py <trace file or directory> [--full-names]
-python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_digest.py <trace file> [--budget CHARS] [--depth N] [--focus FUNCTION] [--called-from FILE:LINE] [--flat] [--count FUNCTION] [--compare] [--only N] [--thread ID] [--slowest N] [--frequent N] [--full-names]
+python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_digest.py <trace file> [--budget CHARS] [--depth N] [--focus FUNCTION]... [--called-from FILE:LINE]... [--flat] [--count FUNCTION] [--compare] [--only N] [--thread ID] [--slowest N] [--frequent N] [--full-names]
 python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_to_perfetto.py <trace file or directory> [-o OUTPUT]
 ```
 
@@ -112,13 +112,18 @@ says how the run ended.
     the header lists up to eight of them with their counts; a narrower focus
     lists the rest. When some matching calls do not fit, the line that stands
     for them says `N of them matching` and the last line gives the total, so
-    raise `--budget` to see them.
+    raise `--budget` to see them. Give the option once for each function when
+    you want the calls of several: with `--flat` they come as one list in the
+    order they were made, which shows how the calls of one lie between those
+    of another. A text that matches nothing by itself is named under the
+    header, so a misspelled name does not read as a function that never ran.
   - `--called-from FILE:LINE` is a focus by call site: it takes the calls
     made from that line, written as the output writes it in `(called from:
     ...)`, whatever function they call. Without a line number it takes every
     call made from that file. Alone it works like `--focus`; with `--focus` a
     call has to match both, which leaves out a function's calls from other
-    places. The options below take either focus.
+    places. Given several times, it takes the calls made from each of the
+    lines. The options below take either focus.
   - `--flat`, with a focus, prints the matching calls as a list and no tree:
     one line per call in the order they were made, with the function each
     was made in and which call from its line that was. Use it for the order
@@ -283,7 +288,8 @@ says how the run ended.
 - **A value is wrong.** A trace holds no values: no arguments, no return
   values, no variables. It says which code ran, in which order and from
   where, and so where to read the source. List the calls of the functions
-  that change the value (`--focus FUNCTION --flat`) and compare them with
+  that change the value (`--focus FUNCTION --flat`, with one `--focus` for
+  each function) and compare them with
   what the input should cause: how many there are, in which order, and which
   function made each. A call too many, a missing one or one made by an
   unexpected function is the place to read. Where the program walks a value

@@ -73,8 +73,8 @@ def trace_digest(
     path: str,
     budget: int = 8000,
     depth: int | None = None,
-    focus: str | None = None,
-    called_from: str | None = None,
+    focus: str | list[str] | None = None,
+    called_from: str | list[str] | None = None,
     flat: bool = False,
     count: str | None = None,
     compare: bool = False,
@@ -94,10 +94,13 @@ def trace_digest(
     contains that text, with their subtrees, and hides those calls last when the budget
     is tight (a summary line that stands for some of them says how many). When `focus`
     matches several functions, the header lists them with their counts: choose the
-    narrowest name, a name with its class works. `called_from` is a focus by call site,
+    narrowest name, a name with its class works. `focus` can also be a list of such
+    texts: the calls of each of them, which with `flat` gives one list of the calls of
+    several functions in the order they were made; a text that matches nothing by
+    itself is named in the header. `called_from` is a focus by call site,
     `file.cpp:187` as the output writes it in `(called from: ...)`: the calls made from
-    that line, whatever they call; with `focus`, the calls that match both. What is
-    said of `focus` here holds for either. `flat`, with a focus, returns the
+    that line, whatever they call, or a list of such places; with `focus`, the calls
+    that match both. What is said of `focus` here holds for either. `flat`, with a focus, returns the
     matching calls as a list and no tree: one line per call in the order they were
     made, with the function each was made in and which call from its line that was.
     `count`, with `flat`, is a part of another function's name: each listed call then
