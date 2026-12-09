@@ -53,6 +53,7 @@ NO_DURATION_COLUMN = (
     "the trace does show follows."
 )
 RETURNED_NORMALLY = "the program returned normally; no frames were active at the end"
+NO_EXCEPTION_EVENTS = "The run holds no exception event. A build without LOG_EXCEPTIONS records none."
 # Printed under the active frames when one of them carries a count.
 CALL_COUNT_LEGEND = (
     "  (call N from this line: the Nth time the caller called this function from that "
@@ -220,7 +221,10 @@ def _report(selection, full_names=False):
     if not any_pending and not any_terminate:
         out.append(RETURNED_NORMALLY)
         summary = _exception_summary(selection, short)
-        return _with_note(out + summary, short if summary else None, hint)
+        if not summary:
+            # said in words: a program that catches its exception and returns looks the same from outside
+            return _with_note(out + [NO_EXCEPTION_EVENTS], None, hint)
+        return _with_note(out + summary, short, hint)
 
     label = _thread_label(first, selection)
     if pending:

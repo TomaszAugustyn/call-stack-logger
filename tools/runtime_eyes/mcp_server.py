@@ -57,7 +57,7 @@ def trace_crash_tail(path: str, full_names: bool = False) -> str:
     of that thread; one line per other thread. The trace does not record a signal or an
     exit code: when no exception ended the run, the output says how to read the run's
     exit status. A run that returned normally gets one sentence and, if it holds
-    exception events, their count and the last one. For a directory: one such block per trace whose latest run ended with
+    exception events, their count and the last one; if it holds none, it says so. For a directory: one such block per trace whose latest run ended with
     frames active, then one line per trace that returned normally. Use it first when a
     traced program crashed, aborted, hit a failed assert or exited unexpectedly. `path`:
     a trace file (trace.out, or a worker file trace.out_tid_<id>) or a directory of

@@ -106,6 +106,9 @@ FLAT_POSITIONS = 2  # --flat: how many of the nearest repeated calls around a ma
 GROUPS_LISTED = 6  # --count: at most this many groups of calls from one line are named when their counts differ
 COUNTS_LISTED = 24  # --count: a group's counts are written out up to this many, runs of equal ones as `0 x5`
 NUMBERS_LISTED = 12  # --count: a group's numbers in the list are all named up to this many calls
+COUNTED_NAMED = 4  # --count: the functions its word matches are named up to this many, when there are several
+COMPARED_NAME = 140  # --compare: a name longer than this is cut in the middle
+RUNS_NOTE = "`0 \u00d75` stands for five calls in a row with the count 0"
 COMPARED_LISTED = 12  # --compare: at most this many functions and events are named for one group of calls
 ODD_CALLS_NAMED = 3  # --compare, a long group: a row names the calls that differ when they are at most this many
 NOTHING_TO_COMPARE = ("None of the listed calls was made from the same line as another by one call of their caller, "
@@ -739,6 +742,8 @@ def _differing_counts(runs, matches, short, inside):
     rest = len(differing) - GROUPS_LISTED
     if rest > 0:
         out.append("  %s and %s" % (ELLIPSIS, _plural(rest, "more such group")))
+    if any("\u00d7" in line for line in out[1:]):
+        out[0] = out[0][:-1] + " (%s):" % RUNS_NOTE
     return out
 
 
@@ -850,6 +855,8 @@ def _compared(runs, matches, short):
                 name = "!! " + key[1] + (" " + short.name(key[2]) if key[2] else "")
             else:
                 name = short.name(key)
+            if len(name) > COMPARED_NAME:  # a template's name can fill three lines and hide the rows around it
+                name = name[:80] + ELLIPSIS + name[-(COMPARED_NAME - 81):]
             text = "    %s: %s" % (name, _counts_text(counts))
             if long_group:
                 usual = _usual(counts)
@@ -871,6 +878,8 @@ def _compared(runs, matches, short):
     for block in blocks:
         if block is not None:
             out.extend(block)
+    if any("\u00d7" in line for line in out[1:]):
+        out[0] += " " + RUNS_NOTE + "."
     rest = sum(1 for block in blocks if block is None)
     if rest:
         out.append("  %s and %s whose calls differ" % (ELLIPSIS, _plural(rest, "more such group")))
@@ -958,12 +967,21 @@ def _flat(header, tail, runs, selection, matches, short, hits, budget, count=Non
     if count:
         counts = _focus_matcher(count, short)
         inside, total = _calls_inside(runs, counts)
-        functions = len(set(line.name for run in runs for line in run.lines
-                            if not line.is_event and counts(line)))
+        counted = {}
+        for run in runs:
+            for line in run.lines:
+                if not line.is_event and counts(line):
+                    counted[line.name] = counted.get(line.name, 0) + 1
         if total:
+            which = ""
+            if len(counted) > 1:  # a word that counts two functions together gives numbers that fit neither
+                ranked = sorted(counted.items(), key=lambda item: (-item[1], item[0]))
+                which = ": " + ", ".join("%d %s" % (number, short.name(name)) for name, number in ranked[:COUNTED_NAMED])
+                if len(ranked) > COUNTED_NAMED:
+                    which += ", " + ELLIPSIS
             out.append("`N inside`: how many calls whose name contains %r the listed call made inside it, at any "
-                       "depth. The run has %s of %s." % (count, _plural(total, "such call"),
-                                                         _plural(functions, "function")))
+                       "depth. The run has %s of %s%s." % (count, _plural(total, "such call"),
+                                                           _plural(len(counted), "function"), which))
             out.extend(_differing_counts(runs, matches, short, inside))
         else:
             out.append("`N inside`: how many calls whose name contains %r the listed call made inside it, at any "
@@ -1146,6 +1164,14 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
                 break
         header.append("Focus on call %d of the %d %s, as --flat numbers them:" % (only, len(matching), words))
         header.append("  " + entry)
+        levels = 0  # --depth counts from the root line, and a reader wants "two levels below this call"
+        outer = the_one.parent
+        while outer is not None:
+            levels += 1
+            outer = outer.parent
+        if levels:
+            header.append("  That call lies %s below the root line: --depth %d shows two levels of what it did inside." % (
+                _plural(levels, "level"), levels + 2))
     elif focused:
         hits = sum(root.focus_calls for _, roots in forest for root in roots)
         header.extend(_focus_header(words, hits, runs, matches, short,
@@ -1344,6 +1370,17 @@ def _what_is_hidden(render, depth_limit, max_depth, matching=0, listed=0):
     return text
 
 
+class _Once(argparse.Action):
+    """For an option that takes one text. Given twice, argparse would keep the
+    last text and drop the first without a word."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            parser.error("%s was given twice and takes one text: give a text that both share, or run the digest "
+                         "once for each" % option_string)
+        setattr(namespace, self.dest, values)
+
+
 def main(argv=None, prog=None):
     parser = argparse.ArgumentParser(
         prog=prog or os.path.basename(sys.argv[0]),
@@ -1372,11 +1409,11 @@ def main(argv=None, prog=None):
     parser.add_argument("--depth", type=int, default=None, metavar="N",
                         help="show the root line and N levels below it; deeper subtrees become one "
                         "line each (default: no limit)")
-    parser.add_argument("--focus", default=None, metavar="FUNCTION",
+    parser.add_argument("--focus", default=None, metavar="FUNCTION", action=_Once,
                         help="show only the paths to calls whose name contains FUNCTION, with "
                         "those calls' subtrees; under a tight budget these calls are hidden last. "
                         "The header names the functions that matched when there are several")
-    parser.add_argument("--called-from", default=None, metavar="FILE:LINE",
+    parser.add_argument("--called-from", default=None, metavar="FILE:LINE", action=_Once,
                         help="a focus by call site: the calls made from FILE:LINE, as a line of the output "
                         "names it in `(called from: ...)`. A text without a line number takes every call made "
                         "from a file whose path contains it. With --focus: the calls that match both. "
@@ -1386,7 +1423,7 @@ def main(argv=None, prog=None):
                         "call in the order of the trace: its duration, the call with its call site, "
                         "the function it was made in, and which call from its line it was when it "
                         "was not the first")
-    parser.add_argument("--count", default=None, metavar="FUNCTION",
+    parser.add_argument("--count", default=None, metavar="FUNCTION", action=_Once,
                         help="with a focus and --flat: say for each listed call how many calls whose "
                         "name contains FUNCTION were made inside it, at any depth. For a loop over "
                         "items: put the focus on the function that runs once per item and count a "

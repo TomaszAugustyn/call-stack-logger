@@ -42,7 +42,8 @@ much memory it needs, and their output says how to get a smaller trace.
 If the user already has a trace of the run in question, go on with section 2.
 Otherwise look for `callstacklogger` in the project's CMake files. A project
 that was traced without an edit has no such line; its sign is a trace build
-directory outside the project. If the program is not traced yet,
+directory outside the project, whose `CMakeCache.txt` has a line that starts
+with `CMAKE_PROJECT_` and names a file `trace-inject.cmake`. If the program is not traced yet,
 read `${CLAUDE_PLUGIN_ROOT}/runtime_eyes/setup.md` and follow it. It lists the
 whole job as numbered steps, from reproducing the problem to the clean-up. It
 says to **ask the user before you trace their project** and why: the library
@@ -94,51 +95,70 @@ says how the run ended.
   thread; and one line per other thread. Read the active frames bottom-up as
   the chain of calls that led to the end, then read the block `Last 30 lines
   of this thread's run` for what happened just before. For a run that
-  returned normally it prints one sentence and, when the run holds exception
-  events, how many, the last throw and the last event: go on with the digest
-  then.
+  returned normally it prints one sentence, and either how many exception
+  events the run holds, with the last throw and the last event, or that it
+  holds none: go on with the digest then.
 - **The program ran but did something unexpected:** run `cslg_digest.py`. It
   prints a call tree shortened by fixed rules to fit `--budget` characters
   (default 8000). Frames still pending, exception lines and marked frames are
   always shown, each with the path to it, so an output with many of them can
-  be longer than the budget; the line before the last one then says so.
-  `--focus FUNCTION` keeps the paths to every call whose name contains
-  FUNCTION and hides those calls last. Choose the narrowest name that fits. A
-  name with its class works, as in `--focus Inventory::reserve`,
-  and so does a name copied from the output with its parameter list; upper
-  and lower case make no difference. When the word matches several functions
-  the header lists up to eight of them with their counts; a narrower focus
-  lists the rest. `--called-from FILE:LINE` is a focus by call site: it takes
-  the calls made from that line, written as the output writes it in `(called
-  from: ...)`, whatever function they call. Alone it works like `--focus`;
-  with `--focus` a call has to match both, which leaves out a function's
-  calls from other places. What follows holds for either focus. When some matching calls do not fit, the line that stands for
-  them says `N of them matching` and the last line gives the total, so raise
-  `--budget` to see them. `--focus FUNCTION --flat` prints the matching calls
-  as a list and no tree: one line per call in the order they were made, with
-  the function each was made in and which call from its line that was. Use
-  it for the order of the calls and for the pass of a loop a call belongs to.
-  `--count OTHER` adds to each listed call how many calls of the function
-  OTHER were made inside it, at any depth, and the lines in front of the list
-  name the calls from one line whose counts differ, as in `3, 3, 3, 0`, with
-  the numbers those calls have in the list. Only calls that one call of their
-  caller made from one line are compared that way, so put the focus on the
-  function that the loop itself calls; for a function further down, read the
-  column. `--compare` needs no name: for the same groups of calls it names
-  every function that ran a different number of times inside them, with one
-  count per call, and exception events the same way. What differs in the
-  fewest calls comes first, and of that what did not run at all in some of
-  them, as in `3, 3, 3, 0` or `0, 0, 0, 1`. Take it when you do not know yet
-  what the odd call did differently. `--focus FUNCTION --only N` prints the tree for the one call that
-  the list numbers N: the path to it and what it did inside. The other
-  matching calls are hidden, unless one lies on the path to a pending frame
-  or an exception line. `--depth N` shows the root line and N levels below
-  it, as far as the budget allows: when fewer levels appear than you asked
-  for, raise `--budget`. `--thread ID` picks one thread. `--slowest N` lists
-  the calls with the largest own time. `--frequent N` lists the functions
-  with the most calls and their share of the run: what a large trace is made
-  of. The section "When the trace is too large" of `setup.md` says how to
-  leave such functions out of the tracing.
+  be longer than the budget; the line before the last one then says so. Its
+  options:
+  - `--focus FUNCTION` keeps the paths to every call whose name contains
+    FUNCTION and hides those calls last. Choose the narrowest name that fits.
+    A name with its class works, as in `--focus Inventory::reserve`, and so
+    does a name copied from the output with its parameter list; upper and
+    lower case make no difference. When the word matches several functions
+    the header lists up to eight of them with their counts; a narrower focus
+    lists the rest. When some matching calls do not fit, the line that stands
+    for them says `N of them matching` and the last line gives the total, so
+    raise `--budget` to see them.
+  - `--called-from FILE:LINE` is a focus by call site: it takes the calls
+    made from that line, written as the output writes it in `(called from:
+    ...)`, whatever function they call. Without a line number it takes every
+    call made from that file. Alone it works like `--focus`; with `--focus` a
+    call has to match both, which leaves out a function's calls from other
+    places. The options below take either focus.
+  - `--flat`, with a focus, prints the matching calls as a list and no tree:
+    one line per call in the order they were made, with the function each
+    was made in and which call from its line that was. Use it for the order
+    of the calls and for the pass of a loop a call belongs to.
+  - `--count OTHER`, with `--flat`, adds to each listed call how many calls
+    of the function OTHER were made inside it, at any depth. OTHER is a part
+    of a name and is matched as a focus is. When it matches several
+    functions, their calls are counted together and the output names them:
+    take a longer part then. The lines in front of the list name the calls
+    from one line whose counts differ, as in `3, 3, 3, 0`, with the numbers
+    those calls have in the list. Only calls that one call of their caller
+    made from one line are compared that way, so put the focus on the
+    function that the loop itself calls; for a function further down, read
+    the column.
+  - `--compare`, with `--flat`, needs no name: for the same groups of calls
+    it names every function that ran a different number of times inside
+    them, with one count per call, and exception events the same way. What
+    differs in the fewest calls comes first, and of that what did not run at
+    all in some of them, as in `3, 3, 3, 0` or `0, 0, 0, 1`. Take it when you
+    do not know yet what the odd call did differently. In such a row `0 ×5`
+    stands for five calls in a row with the count 0, and a very long name is
+    cut in the middle.
+  - `--only N`, with a focus and without `--flat`, prints the tree for the
+    one call that the list numbers N: the path to it and what it did inside.
+    The other matching calls are hidden, unless one lies on the path to a
+    pending frame or an exception line.
+  - `--depth N` shows the root line and N levels below it, as far as the
+    budget allows: when fewer levels appear than you asked for, raise
+    `--budget`. With `--only` it still counts from the root line; the header
+    then says how deep the chosen call lies and which `--depth` shows what it
+    did inside.
+  - `--budget CHARS` also decides whether the middle of a long run of
+    siblings is shown. `(+S siblings, N calls)` goes away only with a budget
+    large enough for all of them, not a few at a time.
+  - `--thread ID` picks one thread. `--slowest N` lists the calls with the
+    largest own time. `--frequent N` lists the functions with the most calls
+    and their share of the run: what a large trace is made of. The section
+    "When the trace is too large" of `setup.md` says how to leave such
+    functions out of the tracing. `--full-names` prints names and call sites
+    as the trace has them (section 4).
 - **The user wants a timeline:** run `cslg_to_perfetto.py`; it writes
   `<trace>.perfetto.json`, which the user opens in the browser at
   https://ui.perfetto.dev. Times below one millisecond are approximate. The
@@ -266,8 +286,15 @@ says how the run ended.
   that change the value (`--focus FUNCTION --flat`) and compare them with
   what the input should cause: how many there are, in which order, and which
   function made each. A call too many, a missing one or one made by an
-  unexpected function is the place to read. The value itself takes a
-  debugger or a print.
+  unexpected function is the place to read. Where the program walks a value
+  piece by piece, the number of calls from a line of that loop measures it:
+  count them where the value is used (`--called-from FILE:LINE --flat`, or
+  `--count`), which tells whether the value was already wrong when it
+  arrived. Code that calls only the standard library, string and container
+  operations for instance, leaves no line in a trace: the last traced call
+  before it bounds the place to read. The value itself takes a debugger or a
+  print, or an assert of the program: a `Debug` build has them switched on
+  ("When the traced run ends differently" in `setup.md`).
 
 ## Privacy
 
@@ -285,7 +312,8 @@ Leave a trace that the user made. If you traced the project without
 editing it, delete the file you wrote for that too, and the project is as it
 was. If you added a block to a build file, delete the block (the FetchContent
 lines and the `target_link_libraries` lines) or switch off the option that
-guards it. `git status --short --ignored` shows what is left; the last
+guards it. `git --no-optional-locks status --short --ignored` shows what is
+left; the last
 section of `setup.md` has the details. A project that keeps the block can
 configure with
 `-DDISABLE_INSTRUMENTATION=ON` instead: the program is then the same binary as

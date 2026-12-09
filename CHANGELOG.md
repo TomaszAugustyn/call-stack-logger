@@ -47,7 +47,7 @@ types. A traced call takes a few instructions less.
   behind, is reported as that.
 - For a run that returned normally, the crash tail says how many exception
   events the run holds and shows the last throw, which has the place, and
-  the last event. For a run with fewer than five calls, both readers ask
+  the last event; a run without any says that in words. For a run with fewer than five calls, both readers ask
   whether every target that holds the program's code is linked with the
   instrumented target: a program whose code lies in a library target that was
   not linked leaves a trace of `main` and a call or two.
@@ -70,10 +70,12 @@ types. A traced call takes a few instructions less.
   that one call of their caller made from one line are compared. A group
   whose counts differ is named with them, as in `3, 3, 3, 0`, and with the
   numbers its calls have in the list. That shows the one item of a loop that
-  did something the others did not.
+  did something the others did not. When OTHER matches several functions,
+  the output names them.
 - `--focus FUNCTION --only N` opens the one call that the list numbers N: the
   tree shows the path to it and what it did inside, and every other call of
-  the function is hidden.
+  the function is hidden. The header says how deep that call lies, since
+  `--depth` counts from the root line.
 - `--compare`, with `--flat`, needs no function name. For the listed calls
   that one call of their caller made from one line, it names every function
   that ran a different number of times inside them, with one count per call,

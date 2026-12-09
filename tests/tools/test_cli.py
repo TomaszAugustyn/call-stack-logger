@@ -66,6 +66,10 @@ class PlainScriptsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.rstrip("\n"), digest(sample, called_from=site, flat=True))
         self.assertIn("Focus on calls made from %r: " % site, result.stdout)
+        # an option that takes one text says so when it is given twice: argparse would drop the first without a word
+        result = run([os.path.join(SCRIPTS, "cslg_digest.py"), sample, "--focus", "price_of", "--focus", "order_total", "--flat"])
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--focus was given twice and takes one text", result.stderr)
         # a list needs a focus of one kind or the other
         result = run([os.path.join(SCRIPTS, "cslg_digest.py"), sample, "--flat"])
         self.assertEqual(result.returncode, 2)

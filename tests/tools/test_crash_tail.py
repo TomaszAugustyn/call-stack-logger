@@ -116,7 +116,8 @@ class CrashTailSamplesTest(unittest.TestCase):
     def test_normal_end(self):
         # a run that returned and holds no exception: the one sentence
         lines = crash_tail(support.sample("two_runs.trace")).splitlines()
-        self.assertEqual(lines[1:], [cslg_crash_tail.RETURNED_NORMALLY])
+        # and that no exception is in it: a program that catches one and returns looks the same from outside
+        self.assertEqual(lines[1:], [cslg_crash_tail.RETURNED_NORMALLY, cslg_crash_tail.NO_EXCEPTION_EVENTS])
 
     def test_normal_end_names_the_exceptions_of_the_run(self):
         # the program caught its exception and returned: the events are the lead, so they are named
@@ -196,8 +197,8 @@ class CrashTailHandWrittenTest(unittest.TestCase):
         calls = ("[01-01-2026 10:00:00.000] [   2.000us] |_ main  (called from: start.c:1)\n"
                  "[01-01-2026 10:00:00.000] [   1.000us] |  |_ parse(std::istream&)  (called from: parse.cpp:40)\n")
         lines = crash_tail(support.write(self.dir, "two.trace", calls)).splitlines()
-        self.assertTrue(lines[-2].startswith("This run has only 2 calls. "), lines)
-        self.assertEqual(lines[-1], cslg_crash_tail.RETURNED_NORMALLY)
+        self.assertTrue(lines[-3].startswith("This run has only 2 calls. "), lines)
+        self.assertEqual(lines[-2:], [cslg_crash_tail.RETURNED_NORMALLY, cslg_crash_tail.NO_EXCEPTION_EVENTS])
         self.assertNotIn("has only", crash_tail(support.write(self.dir, "none.trace", support.header("01-01-2026 10:00:00.000", 1))))
 
     def test_readme_uncaught_example(self):

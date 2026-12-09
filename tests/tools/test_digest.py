@@ -803,7 +803,7 @@ class DigestFocusListTest(unittest.TestCase):
         self.assertEqual(text.count(" 0 inside  "), 4)
         # a word that matches several functions says so
         text = digest(path, focus="load", flat=True, count="a")
-        self.assertIn("The run has 9 such calls of 4 functions.", text)
+        self.assertIn("The run has 9 such calls of 4 functions: 4 handle_item(int), 3 validate(int), 1 load(), 1 main.", text)
         self.assertEqual(text.splitlines()[-1], "Listed the one matching call.")
         # every validate() is the only call from its line in its caller: there is nothing to compare, and the output says so
         text = digest(path, focus="validate", flat=True, count="put")
@@ -821,6 +821,10 @@ class DigestFocusListTest(unittest.TestCase):
         # a long loop: the numbers of the calls that stand out against the count most of them have
         self.assertEqual(lines[lines.index(group[0]) + 1],
                          "    the numbers in the list of the calls whose count is not 4: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, \u2026")
+        # the short form of a run of equal counts is explained where it is printed, and only there
+        self.assertTrue(any(line.endswith("in the order of the calls (`0 \u00d75` stands for five calls in a row with the "
+                                          "count 0):") for line in lines))
+        self.assertNotIn("stands for five calls", digest(self.make_items([1, 2, 1, 0, 1]), focus="handle_item", flat=True, count="put"))
         self.assertEqual(cslg_digest._counts_text(list(range(40))), ", ".join(str(n) for n in range(24)) + ", \u2026")
 
     def test_count_needs_the_list(self):
@@ -891,6 +895,7 @@ class DigestFocusListTest(unittest.TestCase):
     def test_compare_on_a_long_group_and_many_functions(self):
         # 31 passes: the count most of them have is 2, and the one pass that differs is named by its number
         text = digest(self.make_items([2] * 20 + [0] + [2] * 10), focus="handle_item", flat=True, compare=True, budget=10 ** 6)
+        self.assertIn("in some of them. `0 \u00d75` stands for five calls in a row with the count 0.\n", text)
         self.assertIn("\n  handle_item(int)  (called from: load.cpp:31)  in load, 31 calls, numbers 1 to 31 of the list:\n"
                       "    Store::put(int): 2 \u00d720, 0, 2 \u00d710  (call 21 of the list)\n", text)
         # more than three passes differ: the row stays as it is
@@ -905,6 +910,18 @@ class DigestFocusListTest(unittest.TestCase):
         text = digest(support.write(self.dir, "many.trace", "".join(lines)), focus="step", flat=True, compare=True)
         self.assertIn("\n    work_11(): 0, 1\n    \u2026 and 8 more that differ, in more of the calls or further down\n", text)
         self.assertNotIn("work_12(): 0, 1", text)
+        self.assertNotIn("stands for five calls", text)
+        # a name of 300 characters is cut in the middle, so that the rows around it stay in view
+        lines = [support.header("01-01-2026 10:00:00.000", 7), tree_line(0, "main", "start.c:1")]
+        long_name = "Matcher<%s>::match(int)" % ", ".join("Alternative<%d>" % i for i in range(20))
+        for number in range(2):
+            lines.append(tree_line(1, "step(int)", "/src/app/main.cpp:20"))
+            lines.extend(tree_line(2, long_name, "/src/app/step.cpp:7") for _ in range(number))
+        row = [line for line in digest(support.write(self.dir, "long.trace", "".join(lines)), focus="step", flat=True,
+                                       compare=True).splitlines() if line.endswith(": 0, 1")][0]
+        self.assertGreater(len(long_name), 300)
+        self.assertEqual(len(row), 4 + 140 + len(": 0, 1"))
+        self.assertTrue(row.startswith("    Matcher<Alternative<0>, ") and row.endswith(">::match(int): 0, 1") and "\u2026" in row, row)
 
     def test_only_opens_one_matching_call(self):
         path = self.make_items([1, 2, 1, 0, 1])
@@ -913,7 +930,10 @@ class DigestFocusListTest(unittest.TestCase):
         # the line the flat list has for that call
         flat = digest(path, focus="handle_item", flat=True).splitlines()
         self.assertEqual(lines[at + 1], [line for line in flat if line.startswith("  2. ")][0])
-        self.assertEqual([line[13:] for line in lines[at + 3:-2]], [
+        # how deep the call lies, since --depth counts from the root line
+        self.assertEqual(lines[at + 2], "  That call lies 2 levels below the root line: --depth 4 shows two levels of what "
+                                        "it did inside.")
+        self.assertEqual([line[13:] for line in lines[at + 4:-2]], [
             "main  (called from: start.c:1)",
             "|_ load()  (called from: main.cpp:20)",
             "|  \u2026 (+3 other calls)",  # the first item and what it did

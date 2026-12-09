@@ -4254,6 +4254,49 @@ which is what lets one file serve both as a package module and as a plain script
   differ between the passes of a loop, a part of a flat list, the first call named in a
   flat list when later ones are, and the last calls of a frame that threw in the crash
   tail.
+  **A comparison with a debugger, 9 December 2026**, which was the fifth trial at once,
+  after the digest got `--called-from`, `--compare` and `--frequent`. Three bugs in
+  yaml-cpp: the two planted ones of 2 December, and a real one, the code one commit before
+  the fix "Preserve trailing newlines in quoted scalars" (#1512), taken because it was the
+  most recent fix to the parsing code and not for what a trace can show of it. Each went
+  to an agent with gdb and no tracing, to an agent with the two texts and no debugger,
+  and to a Claude Code session with the plugin and a finished trace. All nine named the
+  cause. From its own start to the moment it was sure of it, the agent with gdb needed
+  246, 262 and 171 seconds (anchors, json, the real bug) and the agent with the texts 220,
+  310 and 281; the three sessions took 84, 172 and 225 seconds from start to answer. The
+  whole runs, reports included, took 464, 542 and 416 seconds with gdb and 770, 919 and 897
+  with the texts, which include a list of findings; on 2 December they had taken 668 and
+  648 against 1370 and 1348. None of the three hit a failed configure or build, where
+  both did on 2 December, and the first traced run came 86 seconds after the start.
+  `--compare` gave the json case its lead (`ScanValue(): 3, 3, 3, 0` with `DoubleQuoteEnd`
+  and `SingleQuoteEnd` beside it), and `--called-from` was the most used option of the
+  real bug's run, as a count of how often a source line ran. The real bug is the trace's
+  weak spot: an assignment and a string operation, neither of which makes a traced call;
+  the trace led to the function and cleared the printing side, the source held the
+  defect. So on a small project with a bug that shows on the spot, tracing is now about
+  as quick as a debugger where the bug shows in the flow of calls, and slower where it is
+  one wrong value. Limits: one run per arm, all nine at the same time on one machine, a
+  project the model knows, texts shaped on two of the three cases, and agents that carry
+  this guide. The findings changed the following. `--count` names the functions its word
+  matches when there are several (two agents got counts of two functions added up).
+  The header of `--only` says how deep the call lies and which `--depth` shows what it
+  did inside. `0 ×5` is explained where it is printed, and a name of more than 140
+  characters is cut in the middle in a comparison's row. `--focus`, `--called-from` and
+  `--count` refuse to be given twice, where argparse dropped the first without a word.
+  The crash tail says in words that a run that returned holds no exception event. In the
+  skill the digest's options are a list, one item each, where all three agents had found
+  one paragraph of about 45 lines hard to consult, and section 5 says how a count of calls from
+  one line measures a value and that code calling only the standard library leaves no
+  line. The setup text writes `git --no-optional-locks status`, since a plain `git status`
+  rewrote `.git/index` in all three projects, and `--parallel $(nproc)`, since without a
+  number `make` gets `-j` and no limit (both checked); it says that the cache holds
+  defaults too, where a smaller input goes and when none is needed, that the inject file
+  stays as it is with a checkout on disk, that the library needs a C compiler, what a
+  `ccache` wrapper means for the user's compiler cache, and when the run that stops at an
+  assert is enough. Asked for and not built: a switch that leaves the legends out (all
+  three agents; two of them counted about 10,000 and over 15,000 characters of repeated
+  text in their runs), several names in one list, the calls of one call counted by source line, a comparison of two calls, a
+  tree that starts at the chosen call, and a shorter flat list.
 - **Tests** (`tests/tools/`, `python3 -m unittest discover -s tests/tools`, no install
   needed: `support.py` puts `tools/` on `sys.path`): the README's examples as hand-written
   inputs, the committed sample traces, budget and protected-line checks for every sample at
@@ -4283,7 +4326,9 @@ which is what lets one file serve both as a package module and as a plain script
   its numbers for a long group and its cap of twelve rows; the list of the most frequent
   functions against counts made by hand; and the large-trace lines with the file sizes
   and the free memory replaced (`LargeTraceTest`), including what each tool's `main()`
-  prints on standard error. The
+  prints on standard error; the functions a counting word matches, the depth in the
+  header of `--only`, the note on `0 ×5`, the cut of a long name and an option given
+  twice. The
   speed bound is loose on purpose. The calls take 0.4 to
   1.1 s on the reference host and up to 1.6 s on Python 3.10, the CI job's version; a busy
   machine doubles their CPU time, and a slow CI machine must pass. A reader with a quadratic

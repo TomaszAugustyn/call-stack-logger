@@ -16,20 +16,28 @@ already starts at step 4, a trace file that exists already at step 6.
 
 1. If the user has a build of the program, reproduce the problem with it
    once. Note the command, its exit status and what it prints, on standard
-   output and on standard error. Make the input as small as it can be and
-   still show the problem: a trace grows fast. Look into that build's
-   `CMakeCache.txt` for what the user set: the project's own options (entries
-   whose names do not start with `CMAKE_`), the compiler, `CMAKE_CXX_FLAGS`, a
-   toolchain file. Give the trace build the same, except the build type,
-   which step 4 chooses. Note the user's build type all the same: a `Release`
+   output and on standard error. A trace grows fast, so make a large input
+   smaller, as far as it still shows the problem; a trace of 50 MB is read in
+   two seconds and needs no such work. Keep the smaller copy outside the
+   project. When the problem shows for one item of several, keep items that
+   work around the one that fails: the readers compare it with them. Look
+   into that build's `CMakeCache.txt` for how the user built: the project's
+   own options (entries whose names do not start with `CMAKE_`), the
+   compiler, `CMAKE_CXX_FLAGS`, a toolchain file. The cache holds defaults
+   too and does not mark what the user set, so pass the project's own options
+   as they stand there; what CTest adds (`BUILD_TESTING`, `DART_...`,
+   `MEMORYCHECK_...`) and entries that are paths can stay out. Give the trace
+   build the same, except the build type, which step 4 chooses. Note the user's build type all the same: a `Release`
    build has the program's asserts off. The traced run of step 5 must end the
    same way; if it does not, see "When the traced run ends differently".
 2. Ask the user ("Ask the user first"), and say in the same message what a
    trace holds and where it goes ("Privacy"). Without a yes, stop here. A yes
    that the request already holds counts: do not ask again, and put the points
    of both sections into your answer.
-3. If the project is a git repository, run `git status --short --ignored`
-   in it and keep what it prints: step 8 compares with it. Then decide how
+3. If the project is a git repository, run
+   `git --no-optional-locks status --short --ignored` in it and keep what it
+   prints: step 8 compares with it. The option keeps git from rewriting its
+   index file in the project, which a plain `git status` does. Then decide how
    the project gets traced ("Trace the project"): without editing it, or with
    a block in its CMake file.
 4. Configure and build in a build directory of its own, with `Debug`,
@@ -48,7 +56,8 @@ already starts at step 4, a trace file that exists already at step 6.
    trace, or an empty one". If the trace takes too long to make or to read,
    see "When the trace is too large".
 7. Only if the user asked for a fix: change the code, build and run again,
-   and read the new trace to confirm.
+   and read the new trace to confirm. To test a cause without a fix, change
+   a copy of the project outside it and build that.
 8. When the question is answered, remove what you added and check that
    nothing is left ("Removing the instrumentation afterwards"). Tell the user
    what you added and what you removed.
@@ -170,7 +179,7 @@ directory outside the project (`<work>` below):
 
 ```bash
 cmake -S <project> -B <work>/build-trace -DCMAKE_PROJECT_<name>_INCLUDE=<work>/trace-inject.cmake -DCMAKE_BUILD_TYPE=Debug -DLOG_ELAPSED=ON -DLOG_EXCEPTIONS=ON
-cmake --build <work>/build-trace --parallel
+cmake --build <work>/build-trace --parallel $(nproc)
 ```
 
 Give the file's complete path. If the configure step ends with `CMake
@@ -183,11 +192,12 @@ is:
 
 ```bash
 cmake -B build-trace -DMY_APP_TRACE=ON -DCMAKE_BUILD_TYPE=Debug -DLOG_ELAPSED=ON -DLOG_EXCEPTIONS=ON
-cmake --build build-trace --parallel
+cmake --build build-trace --parallel $(nproc)
 ```
 
 Either way the build directory is one of its own, so that the project's
-normal build stays as it is. Add the options the user's own build was
+normal build stays as it is. `--parallel` needs its number: without one,
+`make` starts every compile step at once. Add the options the user's own build was
 configured with (step 1). In a project with many targets,
 `--target <target>` builds only what the program needs. `<target>` is the
 name the project gives to `add_executable()`, which can differ from the name
@@ -215,10 +225,13 @@ of the program's file.
   copy, a machine without network) pass
   `-DFETCHCONTENT_SOURCE_DIR_CALL-STACK-LOGGER=<directory>`; the part after
   `FETCHCONTENT_SOURCE_DIR_` is the name given to `FetchContent_Declare`, in
-  capitals. For libbacktrace unpack the pinned commit and pass
+  capitals. `trace-inject.cmake` stays as it is; its `GIT_TAG` is then not
+  used. For libbacktrace unpack the pinned commit and pass
   `-DFETCHCONTENT_SOURCE_DIR_CSLG_LIBBACKTRACE=<directory>` (the README's
   "Requirements" section gives the commit and the archive). A copy on disk is
   not the pinned release: say in your answer which one you used.
+- The library needs a C compiler too: its configure step switches C on,
+  also in a project that is C++ only.
 - A project written in C alone stops at the link step with `undefined
   reference to` C++ names such as `operator new`: the library is C++, and a C
   program is linked without the C++ runtime. Add
@@ -266,8 +279,9 @@ a half times the file's size and 20 to 45 seconds for 1000 MB; the exporter
 needs more of both. Above 200 MB each tool says so before it starts. First
 make the input smaller (step 1). If the trace is still too large, look at
 what fills it: run the digest with `--frequent 15 --depth 1`, or
-`trace_digest` with `frequent` set to 15. The list names the functions with
-the most calls and each one's share of the run. A few small helpers often
+`trace_digest` with `frequent` set to 15. The list stands at the end of the
+output and names the functions with the most calls and each one's share of
+the run. A few small helpers often
 make half of a trace: in a parser, the functions that read one character.
 
 With GCC such functions can be left out of the tracing, without an edit.
@@ -309,7 +323,8 @@ assert that the user's run did not hit (exit status 134 and a line with
 place where the program notices the problem. Read the run with the crash
 tail, and keep the assert's text: it is not in the trace.
 
-To follow the user's flow past the assert, trace a `RelWithDebInfo` build
+When the assert already explains the user's symptom, this run is enough. To
+follow the user's flow past the assert, trace a `RelWithDebInfo` build
 instead. It has the asserts off, as a release build has. Or keep `Debug`, for
 the exact call sites, and add `-DCMAKE_CXX_FLAGS=-DNDEBUG` to the configure
 line; that replaces compiler flags the user set through the environment.
@@ -370,15 +385,20 @@ Without an edit there is little to remove: delete the build directory and
 elsewhere (`trace.out`, `trace.out_tid_*`) and any exported
 `*.perfetto.json`. Delete the notes you kept as well (the program's output,
 logs), once your answer holds what you need from them, and the directory you
-made for all of it. `git status --short --ignored` in the project shows what
-is left, also what an ignore rule such as `build*/` hides. It should print
-what it printed before you started (step 3).
+made for all of it. `git --no-optional-locks status --short --ignored` in
+the project shows what is left, also what an ignore rule such as `build*/`
+hides. It should print what it printed before you started (step 3). One
+thing lies outside all of this: when the user's compiler is a `ccache`
+wrapper (see `CMAKE_CXX_COMPILER` in their cache), the trace build adds its
+compile steps to the user's compiler cache. `CCACHE_DISABLE=1` in front of
+the build line keeps them out.
 
 With the block: delete the block you added (the FetchContent lines and the
 `target_link_libraries` lines), or switch off the option that guards it
 (`MY_APP_TRACE`); the library is then neither downloaded nor built. Delete
 the trace build directory (`build-trace`), the trace files and any exported
-`*.perfetto.json`, and check with `git status --short --ignored`. The build
+`*.perfetto.json`, and check with
+`git --no-optional-locks status --short --ignored`. The build
 file you edited has its old content again but a new modification time, so
 the user's own build directory would run CMake once more on its next build.
 Put the old time back with the copy you saved,
