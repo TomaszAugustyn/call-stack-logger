@@ -1570,9 +1570,14 @@ void __cyg_profile_func_enter(void *callee, void *caller) {
                 if (loggable) {
                     // The call site names this frame's direct parent; dead inlined
                     // frames above the parent's record are reclaimed before this
-                    // line's depth is fixed.
-                    reclaim_dead_inlined_records_above_parent(key, frame.caller_function_base,
-                                                              Reclaim::at_enter);
+                    // line's depth is fixed. Only on the debug information's word:
+                    // where it has nothing for the call site, the name is the symbol
+                    // table's, which is the physical function's. A call made from a
+                    // function inlined into that one would then find its parent's
+                    // record above the "parent" and reclaim it while it runs.
+                    reclaim_dead_inlined_records_above_parent(
+                            key, frame.caller_function_from_debug_info ? frame.caller_function_base : nullptr,
+                            Reclaim::at_enter);
                     // Timestamp only for frames that are actually logged; the view
                     // points at this stack buffer for the rest of the hook.
                     char timestamp[utils::PRETTY_TIME_BUF_SIZE];

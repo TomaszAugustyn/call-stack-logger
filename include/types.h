@@ -75,6 +75,13 @@ struct ResolvedFrameView {
     // location, so the enter hook reads it without another lookup; used by the
     // frame reconciliation in trace.cpp.
     const std::string* caller_function_base = nullptr;
+    // Whether the debug information gave that name. Only then is it the
+    // INNERMOST function at the call site. Where the debug information has
+    // nothing for the address, the name is the symbol table's, and the symbol
+    // table knows the physical function alone, whatever is inlined into it at
+    // that place. The frame reconciliation takes a frame's direct parent from
+    // the debug information only (see the enter hook in trace.cpp).
+    bool caller_function_from_debug_info = false;
 };
 
 } // namespace instrumentation

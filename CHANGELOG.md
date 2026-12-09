@@ -106,6 +106,29 @@
   function it called was drawn beside it: 200 times in the spdlog trace.
   `dwarf.c` is compiled from a corrected copy that prepares the list in one
   pass; see `THIRD_PARTY.md`.
+- **A program without debug information is drawn right where its inlined
+  functions make calls.** For a call site whose function the debug
+  information does not name (a program or plugin built without `-g`, a binary
+  stripped down to its symbol table or to MiniDebugInfo, a program built with
+  `-gsplit-dwarf`, whose `.dwo` files the resolver does not read), the
+  resolver takes the name of the function around it from the symbol table.
+  The symbol table knows the physical function only, whatever the optimizer
+  inlined into it at that place. The tracer took that name for the calling
+  frame's direct parent all the same, as it does with a name from the debug
+  information, and reclaimed
+  every record above the parent's: the record of the inlined function that was
+  making the call. With `LOG_EXCEPTIONS` that function's line was marked `~_`
+  although nothing had jumped, with `LOG_ELAPSED` it lost its duration, and in
+  every build the function it called was drawn beside it. The suite's `-O2`
+  driver for inlined functions, run without its debug information, had 14 of
+  its 45 lines wrong that way: seven inlined functions marked while they ran,
+  and the seven calls they made. A frame's parent is now taken from the debug
+  information only. The price is paid in such a program when a `longjmp`, or
+  with Clang an exception, leaves an inlined function: its record stays until
+  the function it was inlined into returns, and the lines in between sit one
+  level too deep. Before, they were right as soon as that function made a call
+  of its own, at the cost above. Nothing changes for a call site whose
+  function the debug information names.
 
 ## v1.0
 

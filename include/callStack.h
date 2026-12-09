@@ -298,12 +298,16 @@ private:
     };
 
     /// One memoized call-site location: the file (or a fallback text), the line
-    /// (none when unknown) and the base name of the innermost function containing
-    /// the address (empty when unknown; see ResolvedFrameView::caller_function_base).
+    /// (none when unknown), the base name of the innermost function containing
+    /// the address (empty when unknown; see ResolvedFrameView::caller_function_base)
+    /// and whether the debug information gave that name. When it did not, the
+    /// name is the symbol table's or the dynamic symbol's: the physical function,
+    /// which says nothing about a function inlined into it at that address.
     struct CachedLocation {
         std::string file;
         std::optional<unsigned int> line;
         std::string function_base;
+        bool function_from_debug_info = false;
     };
 
     /// Per-thread front caches of name_cache() and location_cache() for the

@@ -345,6 +345,12 @@ cslg_add_flag_variant(log_exceptions_inlined inlined_traced_program.cpp LOG_EXCE
 target_compile_options(cslg_traced_test_program_log_exceptions_inlined PRIVATE -O2)
 # Scenario D's C function (a C name has no DWARF linkage name on either compiler).
 target_sources(cslg_traced_test_program_log_exceptions_inlined PRIVATE inlined_c_part.c)
+# The same program without its debug information: the symbol table stays, the
+# inline chains are gone (see InlinedWithoutDebugInfoTest).
+add_custom_command(TARGET cslg_traced_test_program_log_exceptions_inlined POST_BUILD
+    COMMAND objcopy --strip-debug $<TARGET_FILE:cslg_traced_test_program_log_exceptions_inlined>
+            $<TARGET_FILE:cslg_traced_test_program_log_exceptions_inlined>_without_debug_info
+    COMMENT "Copying cslg_traced_test_program_log_exceptions_inlined without its debug information")
 
 # Inlined-constructor driver: shapes in which the chain of inlined functions at
 # an enter hook's call does not start at the function that is being entered (a
@@ -670,6 +676,7 @@ target_compile_definitions(cslg_integration_tests PRIVATE
     TRACED_PROGRAM_LOG_EXCEPTIONS_ALL_PATH="$<TARGET_FILE:cslg_traced_test_program_log_exceptions_all>"
     UNCAUGHT_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH="$<TARGET_FILE:cslg_uncaught_traced_program_log_exceptions_elapsed>"
     TRACED_PROGRAM_LOG_EXCEPTIONS_INLINED_PATH="$<TARGET_FILE:cslg_traced_test_program_log_exceptions_inlined>"
+    TRACED_PROGRAM_LOG_EXCEPTIONS_INLINED_WITHOUT_DEBUG_INFO_PATH="$<TARGET_FILE:cslg_traced_test_program_log_exceptions_inlined>_without_debug_info"
     INLINED_CONSTRUCTOR_PROGRAM_PATH="$<TARGET_FILE:cslg_inlined_constructor_traced_program>"
     INLINED_CONSTRUCTOR_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH="$<TARGET_FILE:cslg_inlined_constructor_traced_program_log_exceptions_elapsed>"
     INLINED_STD_HOST_PROGRAM_PATH="$<TARGET_FILE:cslg_inlined_std_host_traced_program>"

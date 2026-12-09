@@ -577,6 +577,12 @@ addressResolver::CachedLocation addressResolver::resolve_filename_and_line(void*
     const std::string base = innermost_base_name(lookup);
     if (!base.empty()) {
         location.function_base = base;
+        // innermost_base_name() falls back to the symbol table where DWARF
+        // names no function. That name is good for a text, and it is the
+        // physical function's: the reconciliation must not take it for the
+        // direct parent of a call (see ResolvedFrameView).
+        location.function_from_debug_info =
+                !lookup.entries.empty() && !lookup.entries.front().function.empty();
     }
     // A DWARF position needs both a file and a line: libbacktrace reports the
     // compilation unit's file with line 0 for an address no line row covers,
@@ -738,6 +744,7 @@ bool addressResolver::resolve_no_unwind(void* callee_address, void* caller_addre
     out.caller_filename = &location->file;
     out.caller_line_number = location->line;
     out.caller_function_base = &location->function_base;
+    out.caller_function_from_debug_info = location->function_from_debug_info;
 #ifdef LOG_ADDR
     out.callee_address = std::make_optional(callee_address);
 #endif
@@ -767,6 +774,7 @@ void addressResolver::resolve_location(void* address, ResolvedFrameView& out) {
             out.caller_filename = &loc_it->second.file;
             out.caller_line_number = loc_it->second.line;
             out.caller_function_base = &loc_it->second.function_base;
+            out.caller_function_from_debug_info = loc_it->second.function_from_debug_info;
             return;
         }
     }
@@ -779,6 +787,7 @@ void addressResolver::resolve_location(void* address, ResolvedFrameView& out) {
     out.caller_filename = &loc_it->second.file;
     out.caller_line_number = loc_it->second.line;
     out.caller_function_base = &loc_it->second.function_base;
+    out.caller_function_from_debug_info = loc_it->second.function_from_debug_info;
 }
 
 namespace {

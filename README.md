@@ -690,8 +690,12 @@ record above that function's record at the same level is dead; at an enter,
 the function that follows the entering one in the chain is its host, with the
 same rule; and the function containing a call site names a normal call's parent,
 so dead inlined frames above the parent's record are reclaimed before the call's
-line is written. The chains are resolved once per site and cached, from DWARF 4
-and DWARF 5 alike, so Clang's default debug format needs no option.
+line is written. That name has to come from the debug information. Where it
+says nothing about a call site, the symbol table still names a function for
+the text of the line, but only the physical one, whatever is inlined into it
+there, and nothing is reclaimed on its word. The chains are resolved once per
+site and cached, from DWARF 4 and DWARF 5 alike, so Clang's default debug
+format needs no option.
 
 At an enter the chain is read twice, inside the hook's call instruction and at
 the first instruction after it, and both are searched for the entering function
@@ -848,6 +852,16 @@ What this does not cover, and what happens instead:
   staircase, each try under the one before: the chain read after the hook call
   starts inside the callee and reads as if the function were inlined into
   itself.
+- **A program without debug information** (built without `-g`, or stripped
+  down to its symbol table or to MiniDebugInfo) has no inline chains. The same
+  goes for a program built with `-gsplit-dwarf` or with Clang's
+  `-gline-directives-only`: its trace has files and lines, but the entries of
+  its functions are not where the resolver reads. Its tree
+  is right as long as every frame returns. When a `longjmp`, or under Clang an
+  exception, leaves a function that the optimizer inlined, nothing tells its
+  record from that of an inlined function that is still running, so it stays
+  until the function it was inlined into returns, and the lines in between sit
+  one level too deep for each such frame.
 - **Fibers and stackful coroutines** switch stacks within one thread. The
   tracer's frame stack interleaves their frames, and the level rules never
   touch them: they only ever compare frames on the thread's own stack (found

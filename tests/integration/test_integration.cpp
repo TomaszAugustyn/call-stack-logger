@@ -2376,6 +2376,66 @@ protected:
         const size_t start = utils::PRETTY_TIME_LENGTH + 3;
         return line.size() >= start + 12 ? line.substr(start, 12) : std::string();
     }
+
+    // Every entry line whose CALLEE names `function`, in file order: the text in
+    // front of "(called from:". Without debug information a call site reads
+    // "function:???", so a function's name also stands on the lines of what it
+    // calls.
+    static std::vector<std::string> lines_of_callee(const std::vector<std::string>& lines,
+                                                    const std::string& function) {
+        std::vector<std::string> found;
+        for (const auto& line : lines) {
+            const size_t site = line.find("(called from:");
+            if (site != std::string::npos && line.substr(0, site).find(function) != std::string::npos) {
+                found.push_back(line);
+            }
+        }
+        return found;
+    }
+
+    // The last scenario of the inlined driver (inlined_traced_program.cpp):
+    // every call made from an inlined function sits under that function, the
+    // host's next call beside it, and no line carries a mark. Asked of the
+    // program as built and of its copy without debug information, where a
+    // call site reads "function:???": the hosts are looked for as callees.
+    void expect_calls_from_inlined_functions_under_them() const {
+        EXPECT_EQ(depth_of(trace_lines, "inl_anon_host()  (called from:"), 1) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "inl_static_host()  (called from:"), 1) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "inl_lambda_host()  (called from:"), 1) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "inl_anon_parent"), 2) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "inl_static_parent"), 2) << trace_content;
+        const std::vector<std::string> lambda_parent = lines_of_callee(trace_lines, "inl_lambda_host()::");
+        ASSERT_EQ(lambda_parent.size(), 1u) << trace_content;
+        EXPECT_EQ(count_indentation_depth(lambda_parent[0]), 2) << lambda_parent[0];
+        EXPECT_EQ(tree_glyph_of(lambda_parent[0]), '|') << "a live frame was reclaimed:\n"
+                                                        << lambda_parent[0];
+        EXPECT_EQ(depth_of(trace_lines, "inl_for_each_host()  (called from:"), 1) << trace_content;
+        std::vector<std::string> for_each_lambdas;
+        for (const auto& line : lines_of_callee(trace_lines, "inl_for_each_host()::")) {
+            for_each_lambdas.push_back(line);
+        }
+        ASSERT_EQ(for_each_lambdas.size(), 3u) << "one line per element of the std::for_each:\n"
+                                               << trace_content;
+        for (const auto& line : for_each_lambdas) {
+            EXPECT_EQ(count_indentation_depth(line), 2) << line;
+            EXPECT_EQ(tree_glyph_of(line), '|') << "a live frame was reclaimed:\n" << line;
+        }
+        EXPECT_EQ(depths_of(trace_lines, "inl_child"), (std::vector<int>{ 3, 3, 3, 3, 3, 3 }))
+                << "each call must sit under its inlined parent:\n" << trace_content;
+        EXPECT_EQ(depths_of(trace_lines, "inl_sibling"), (std::vector<int>{ 2, 2, 2, 2 })) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "inl_c_host  (called from:"), 1) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "inl_c_parent"), 2) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "inl_c_child"), 3)
+                << "the call must sit under the inlined C function:\n" << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "inl_c_sibling"), 2) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "inl_marker_d"), 1) << "at the end:\n" << trace_content;
+        for (const char* name : { "inl_anon_parent", "inl_static_parent", "inl_child", "inl_sibling",
+                                  "inl_c_parent", "inl_c_child", "inl_c_sibling" }) {
+            for (const auto& line : lines_of(trace_lines, name)) {
+                EXPECT_EQ(tree_glyph_of(line), '|') << "a live frame was reclaimed:\n" << line;
+            }
+        }
+    }
 };
 
 class LogExceptionsTest : public LogExceptionsRunner {
@@ -3238,40 +3298,7 @@ TEST_F(LogExceptionsInlinedTest, CallAfterCatchingAnInlinedLambdaSitsUnderTheCat
 // HOST, took the parent's live record for a dead one, and every later line sat
 // one or more levels too shallow.
 TEST_F(LogExceptionsInlinedTest, CallsFromInlinedInternalLinkageFunctionsSitUnderThem) {
-    EXPECT_EQ(depth_of(trace_lines, "inl_anon_host"), 1) << trace_content;
-    EXPECT_EQ(depth_of(trace_lines, "inl_static_host"), 1) << trace_content;
-    EXPECT_EQ(depth_of(trace_lines, "inl_lambda_host()  (called from:"), 1) << trace_content;
-    EXPECT_EQ(depth_of(trace_lines, "inl_anon_parent"), 2) << trace_content;
-    EXPECT_EQ(depth_of(trace_lines, "inl_static_parent"), 2) << trace_content;
-    const std::vector<std::string> lambda_parent = lines_of(trace_lines, "inl_lambda_host()::");
-    ASSERT_EQ(lambda_parent.size(), 1u) << trace_content;
-    EXPECT_EQ(count_indentation_depth(lambda_parent[0]), 2) << lambda_parent[0];
-    EXPECT_EQ(tree_glyph_of(lambda_parent[0]), '|') << "a live frame was reclaimed:\n" << lambda_parent[0];
-    EXPECT_EQ(depth_of(trace_lines, "inl_for_each_host()  (called from:"), 1) << trace_content;
-    std::vector<std::string> for_each_lambdas;
-    for (const auto& line : lines_of(trace_lines, "inl_for_each_host()::")) {
-        for_each_lambdas.push_back(line);
-    }
-    ASSERT_EQ(for_each_lambdas.size(), 3u) << "one line per element of the std::for_each:\n" << trace_content;
-    for (const auto& line : for_each_lambdas) {
-        EXPECT_EQ(count_indentation_depth(line), 2) << line;
-        EXPECT_EQ(tree_glyph_of(line), '|') << "a live frame was reclaimed:\n" << line;
-    }
-    EXPECT_EQ(depths_of(trace_lines, "inl_child"), (std::vector<int>{ 3, 3, 3, 3, 3, 3 }))
-            << "each call must sit under its inlined parent:\n" << trace_content;
-    EXPECT_EQ(depths_of(trace_lines, "inl_sibling"), (std::vector<int>{ 2, 2, 2, 2 })) << trace_content;
-    EXPECT_EQ(depth_of(trace_lines, "inl_c_host"), 1) << trace_content;
-    EXPECT_EQ(depth_of(trace_lines, "inl_c_parent"), 2) << trace_content;
-    EXPECT_EQ(depth_of(trace_lines, "inl_c_child"), 3) << "the call must sit under the inlined C function:\n"
-                                                        << trace_content;
-    EXPECT_EQ(depth_of(trace_lines, "inl_c_sibling"), 2) << trace_content;
-    EXPECT_EQ(depth_of(trace_lines, "inl_marker_d"), 1) << "at the end:\n" << trace_content;
-    for (const char* name : { "inl_anon_parent", "inl_static_parent", "inl_child", "inl_sibling",
-                              "inl_c_parent", "inl_c_child", "inl_c_sibling" }) {
-        for (const auto& line : lines_of(trace_lines, name)) {
-            EXPECT_EQ(tree_glyph_of(line), '|') << "a live frame was reclaimed:\n" << line;
-        }
-    }
+    expect_calls_from_inlined_functions_under_them();
 }
 
 // ============================================================================
@@ -4378,4 +4405,38 @@ TEST(StrippedExecutableTest, StrippedWithoutSymbolsDegradesGracefully) {
 #else
     EXPECT_TRUE(entries.empty()) << "only the hooks are exported, so no frame can be named. Trace:\n" << trace;
 #endif
+}
+
+// ============================================================================
+// A program without debug information. The symbol table is still there, so
+// every function has its name; what is gone is everything that describes
+// inlined functions. The symbol table knows a call site by the physical
+// function around it, whatever is inlined into that function at that place.
+// ============================================================================
+
+namespace {
+
+class InlinedWithoutDebugInfoTest : public LogExceptionsRunner {
+protected:
+    void SetUp() override { run_driver(TRACED_PROGRAM_LOG_EXCEPTIONS_INLINED_WITHOUT_DEBUG_INFO_PATH); }
+};
+
+} // namespace
+
+// The inlined driver after `objcopy --strip-debug`. Its inlined functions call
+// other functions, and for each such call the resolver has only the symbol
+// table's name of the call site's function: the HOST. The tracer used to take
+// that name for the calling frame's direct parent, as it does with a name from
+// the debug information, and reclaimed every record above the host's: the
+// record of the inlined function that was making the call. Its line was marked
+// as left by a jump, and the function it called was drawn beside it. A frame's
+// parent is taken from the debug information only, so the tree is the one of
+// the program with debug information, without a mark.
+TEST_F(InlinedWithoutDebugInfoTest, CallsFromInlinedFunctionsSitUnderThem) {
+    const char* const program = TRACED_PROGRAM_LOG_EXCEPTIONS_INLINED_WITHOUT_DEBUG_INFO_PATH;
+    ASSERT_FALSE(elf_has_section(program, ".debug_info"))
+            << "fixture kept its debug information: the post-build step did not run";
+    ASSERT_TRUE(elf_has_section(program, ".symtab"))
+            << "fixture lost its symbol table too";
+    expect_calls_from_inlined_functions_under_them();
 }

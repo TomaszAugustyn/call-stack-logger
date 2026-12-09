@@ -939,7 +939,39 @@ in `tests/unit/test_frame_reconcile.cpp`):
   memoized location and handed back in `ResolvedFrameView::caller_function_base`
   at zero extra cost — names the direct parent, and records at the parent's
   level above the parent's record are dead (an inlined leaf that longjmp'ed out
-  of a retry loop before the next call). An empty chain (no DWARF location)
+  of a retry loop before the next call). Only a name the debug information
+  gave counts (`CachedLocation::function_from_debug_info`, handed to the hook
+  as `ResolvedFrameView::caller_function_from_debug_info`: the innermost DWARF
+  entry at the call site names a function). `innermost_base_name()` falls back
+  to the symbol table where DWARF names none, for the texts that need a name
+  (the `function:???` call site, Clang's terminate stub), and the symbol table
+  knows the PHYSICAL function only, whatever is inlined into it at that place.
+  Taken for the direct parent, that name made every call from an inlined
+  function reclaim that function's own record while it ran: with
+  LOG_EXCEPTIONS its line was marked `~_`, with LOG_ELAPSED it read
+  `[~ unwound ]`, and in every build its callee was drawn beside it. It
+  happened wherever the debug information named no function for a call site:
+  in a program built without `-g` or stripped of it (the symbol table or
+  MiniDebugInfo kept), in one built with `-gsplit-dwarf` or Clang's
+  `-gline-directives-only` (the line table stays in the program and prints
+  file and line, the functions' entries are in `.dwo` files that libbacktrace
+  does not read, or absent; `-g1`, `-gmlt`, `-gline-tables-only` and `-flto`
+  keep them), and at the call sites libbacktrace lost before
+  correction (4) (200 false marks in a Debug trace of 61,657 calls, on fmt's
+  `always_inline` constructors). Measured on seven of the suite's programs
+  after `strip --strip-debug`, as lines whose depth or mark differs from the
+  same program's trace with debug information (GCC, default build type): 46
+  with the symbol table's name, 16 of them marks on running frames; 25 with
+  this rule, none of them a false mark. The price: where a `longjmp`, or under
+  Clang an exception, leaves a frame inlined into P and P then makes a call of
+  its own, the dead record above P's is no longer reclaimed on the symbol
+  table's word, because a running inlined frame looks exactly the same without
+  debug information. It stays until P returns, and the lines in between sit
+  one level too deep per such record (the 25 lines above). With debug
+  information nothing changes: every trace of the suite's 58 program runs has
+  the same tree before and after, in four configurations. Pinned by
+  `InlinedWithoutDebugInfoTest.CallsFromInlinedFunctionsSitUnderThem`.
+  An empty chain (no DWARF location)
   means nothing is known and nothing is popped; a name that is not found means
   the same. With a chain that starts at the function it is read for, none of
   the rules can pop a live record: a live host is always at or below the first
@@ -1163,7 +1195,9 @@ in `tests/unit/test_frame_reconcile.cpp`):
   when it read the inline chain. Pinned by
   `LogExceptionsInlinedTest.CallsFromInlinedInternalLinkageFunctionsSitUnderThem`
   (anonymous-namespace, static and lambda parents, a lambda passed to
-  `std::for_each`, and a C parent from `inlined_c_part.c`).
+  `std::for_each`, and a C parent from `inlined_c_part.c`). The symbol-table
+  name is still what a text gets where DWARF names nothing; the parent rule
+  does not act on it (see "Inline chains").
 - **Thread-stack confinement**: `pthread_getattr_np` bounds, resolved once per
   thread inside the enter hook's barrier (the main thread's lookup reads
   /proc/self/maps). Records off the thread stack (fibers, sigaltstack) are
@@ -1768,9 +1802,12 @@ The core implementation. Key functions:
   `inlined_copies_at_enter()` / `addressResolver::resolve_inlined_copies()` - which inlined
   copies the entries taken for the entering function are, read only when the namesake rule
   asks and memoized per hook site
-- The location cache stores `CachedLocation { file, line, function_base }`: the base
-  name of the innermost function containing each call site rides along with the
-  location and reaches the enter hook as `ResolvedFrameView::caller_function_base`
+- The location cache stores `CachedLocation { file, line, function_base,
+  function_from_debug_info }`: the base name of the innermost function containing each
+  call site rides along with the location and reaches the enter hook as
+  `ResolvedFrameView::caller_function_base`, together with whether the debug information
+  gave it (`caller_function_from_debug_info`; a name from the symbol table is the
+  physical function's and names no frame's parent)
 
 ### `src/exceptions.cpp`
 The LOG_EXCEPTIONS interposers (`cslg_cxa_throw`, `cslg_cxa_rethrow`,
@@ -2500,6 +2537,16 @@ Test pure/deterministic functions from the include headers:
   `discarded_section_unused.cpp`: in all four configurations with the first version
   of `cslg_resolve_unit_addrs_overlap()`, and with GCC without optimization with the
   pinned `dwarf.c` too, where upstream's own pass runs.
+- `InlinedWithoutDebugInfoTest.CallsFromInlinedFunctionsSitUnderThem` — the inlined
+  driver after `objcopy --strip-debug` (a post-build copy,
+  `cslg_traced_test_program_log_exceptions_inlined_without_debug_info`; the test first
+  requires that it has no `.debug_info` and still has `.symtab`). What
+  `LogExceptionsInlinedTest.CallsFromInlinedInternalLinkageFunctionsSitUnderThem`
+  expects of the program with debug information must hold without it (the two share
+  `expect_calls_from_inlined_functions_under_them()`): every call made from an inlined
+  function sits under that function, the host's next call beside it, no line is
+  marked. With a parent taken from the symbol table the seven inlined functions were
+  marked `~_` and their callees sat one level too shallow.
 - `StrippedExecutableTest` (3 tests) — the traced program after `strip --strip-all`
   with a `.gnu_debuglink` debug file next to it, produced by `cslg_keep_debug_info()`
   before the strip (trace equal to the default build's, no warning); stripped the way
@@ -2917,3 +2964,6 @@ The project evolved through these milestones (earliest first):
     an inline function the ranges lie inside each other, and libbacktrace found no unit
     for an address in three such layouts, so 8 to 11 % of a Debug trace's call sites
     read `function:???`.
+    A frame's parent is taken from a call site's function only when the debug
+    information names it: the symbol table's name is the physical function's, and
+    acting on it reclaimed the record of an inlined function that was making a call.
