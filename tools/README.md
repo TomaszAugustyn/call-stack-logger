@@ -14,7 +14,7 @@ exception. The trace is long; these tools turn it into short answers:
   or how to read the run's exit status when no exception ended it; the last
   30 lines of that thread; one line per other thread. For a run that returned
   normally it says so, and how many exception events the run holds.
-- `runtime-eyes digest <trace> [--budget CHARS] [--depth N] [--focus FUNCTION] [--flat] [--count FUNCTION] [--only N] [--thread ID]`:
+- `runtime-eyes digest <trace> [--budget CHARS] [--depth N] [--focus FUNCTION] [--called-from FILE:LINE] [--flat] [--count FUNCTION] [--compare] [--only N] [--thread ID] [--frequent N]`:
   a call tree shortened by fixed rules to fit a size limit (8000 characters by
   default). Identical adjacent calls fold into one line marked `×N`; pending
   frames, exception events and the frames an exception left are never hidden,
@@ -28,8 +28,13 @@ exception. The trace is long; these tools turn it into short answers:
   they were made, with the function each was made in. `--count OTHER` adds
   to each listed call how many calls of another function were made inside
   it, and names the calls from one line whose counts differ (`3, 3, 3, 0`):
-  the item of a loop that did something the others did not.
-  `--focus FUNCTION --only N` opens one call of the list alone in the tree.
+  the item of a loop that did something the others did not. `--compare`
+  needs no name: it lists every function that ran a different number of
+  times inside those calls. `--focus FUNCTION --only N` opens one call of
+  the list alone in the tree. `--called-from FILE:LINE` is a focus by call
+  site: the calls made from one line, alone or together with `--focus`.
+  `--frequent N` adds the functions with the most calls and their share of
+  the run, which is what a large trace is made of.
 - Both print names and call sites in a short form: `std::string` for the
   `basic_string` spelling a trace holds, containers without their default
   template arguments, call sites relative to the project's directory. A line
@@ -45,7 +50,9 @@ exception. The trace is long; these tools turn it into short answers:
 The three readers use Python's standard library only and also run as plain
 scripts (`cslg_crash_tail.py`, `cslg_digest.py`, `cslg_to_perfetto.py` in the
 `runtime_eyes` folder). They read files and write nothing, except the
-`.perfetto.json` file of the exporter. Nothing goes over the network.
+`.perfetto.json` file of the exporter. Nothing goes over the network. They
+load a whole trace into memory: above 200 MB each says first, on standard
+error, how long the read takes and how much memory it needs.
 
 ## Install
 
@@ -60,12 +67,13 @@ permanently. Python 3.10 or newer.
 ## The MCP server
 
 Four tools: `trace_crash_tail(path, full_names)`, `trace_digest(path, budget,
-depth, focus, flat, count, only, thread, full_names)`,
+depth, focus, called_from, flat, count, compare, only, thread, frequent,
+full_names)`,
 `trace_to_perfetto(path, output)` and
 `tracing_setup()`, which returns the instructions for tracing a CMake project
 (how to ask the user first and why, how to trace the project without editing
-it, which options to use, where the traces appear, the privacy note, how to
-remove everything again).
+it, which options to use, where the traces appear, what to do when a trace
+is too large, the privacy note, how to remove everything again).
 
 Claude Code:
 

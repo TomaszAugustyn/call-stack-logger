@@ -3795,7 +3795,8 @@ and the folder the MCP Registry entry (`server.json`) describes, so the installe
 `python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_*.py` with plain Python, the wheel ships
 the same files, and a plain checkout runs them as scripts. Each script's top-level code is
 a function returning the text it prints (`crash_tail(path, full_names)`, `digest(path,
-budget, depth, focus, thread, slowest, full_names, flat, count, only)`,
+budget, depth, focus, thread, slowest, full_names, flat, count, only, called_from, compare,
+frequent)`,
 `to_perfetto(path, output)` returning a one-line summary) plus an
 argparse wrapper; `cli.py` dispatches the `runtime-eyes` subcommands to those `main()`s and
 `mcp_server.py` wraps the functions as the four MCP tools (`trace_crash_tail`,
@@ -4001,6 +4002,57 @@ which is what lets one file serve both as a package module and as a plain script
   own, which its callers inherit through their children's keys, so neither it nor its path
   folds into a `×N` line with identical neighbours. No list of first matches is put under
   the tree when the path does not fit, since the header names the call already.
+  **`--called-from FILE:LINE`** (`_site_matcher`, `_focus_matcher`, `_focus_words`,
+  `_no_match`): a focus by call site. The test of a focus takes a line of the trace, no
+  longer a name, and passes it when the name matches (if `--focus` is given) and the call
+  site matches (if `--called-from` is given). A text that ends in a line number takes the
+  call sites that end with it, so `:4` is not line 44; a number alone is a line number; a
+  text without one takes the call sites whose file contains it. The site in the trace and
+  the short form the digest prints are both tried, without regard to case. Everything
+  that needed `--focus` (`--flat`, `--count`, `--compare`, `--only`) takes either kind,
+  and the header says which: `Focus on calls made from 'singledocparser.cpp:187'`. A
+  focus of both kinds that matches nothing says how many calls match each half alone.
+  The reason: `Scanner::empty()` in the yaml-cpp trace has 132 calls, of which the four
+  that a loop made from one line were the ones asked about.
+  **`--compare`** (`_compared`, `_differing_rows`, `_made_inside`, `_usual`; only with
+  `--flat`): `--count` for every function at once. The groups are the ones of `--count`:
+  the listed calls that one call of their caller made from one line. For each group,
+  every function called inside its calls at any depth is counted per call, and so is
+  every exception event, by its kind and type; what has the same count in all calls is
+  dropped, and the rest is printed one row each, `YAML::Scanner::ScanValue(): 3, 3, 3, 0`.
+  The order is the point, since in the yaml-cpp case 150 functions differ between the four
+  calls: first what differs in the fewest calls, measured against the count most of the
+  calls have (`_usual`); of that, first what did not happen at all in some of the calls,
+  which is a branch taken or not taken, where `14, 14, 14, 11` is the same work on less
+  input; then what stands closest to the calls; then the order of the trace. A first
+  version without the second key put `ScanValue: 3, 3, 3, 0` ninth of twelve. At most
+  `COMPARED_LISTED` (12) rows per group and `GROUPS_LISTED` groups; groups whose calls
+  did the same inside are counted in one line. In a group of more than `NUMBERS_LISTED`
+  calls, a row names the calls that differ by their numbers in the list when they are at
+  most `ODD_CALLS_NAMED` (3). The fourth trial asked for this: its agent ran `--count`
+  eight times with guessed names.
+  **`--frequent N`** (`_frequent`): under the tree or the list, the N functions with the
+  most calls and each one's share of the run's calls, with one line that sends the reader
+  to the setup text's section "When the trace is too large" (`SETUP_SECTION_ON_SIZE`; a
+  test keeps the heading, the digest's line and the skill's sentence the same). The list
+  is counted in the trace at hand, since which functions fill a trace differs from
+  project to project: in the yaml-cpp trace the ten most frequent of 352 functions make
+  45.3 % of the calls.
+- **Large traces** (`cslg_trace.py`: `LARGE_TRACE_BYTES`, `bytes_to_read`,
+  `large_trace_warning`, `_available_memory`; `READ_COST` in each tool). Every tool loads
+  the whole trace. Measured with Python 3.14 on traces of 49, 395 and 1563 MB: the two
+  readers need 4.4 times the file's size in memory and the exporter 7.5 times; the crash
+  tail takes 22 seconds for 1000 MB, the digest 26 to 42, the exporter 49. Above 200 MB
+  each `main()` prints one line on standard error before the read: the size, the time and
+  the memory to expect from the tool's own two numbers, and, when the memory is more than
+  `MemAvailable` in `/proc/meminfo`, that the system may stop the tool. Before the read,
+  because a tool the system stops prints nothing else. `Selection.describe()` puts the
+  size into the first lines of the crash tail and the digest as well, for a reader that
+  does not see standard error (the MCP server). Both lines say how to get a smaller
+  trace. For a directory the time is counted from all its traces and the memory from the
+  largest, since they are read one after the other. No tool refuses a trace: the numbers
+  are estimates, and a refusal would need a way around it. A crash tail that reads the
+  file in one pass and keeps only the open frames is the real remedy and is not built.
 - **Perfetto export.** Integer nanoseconds inside; `ts` and `dur` in microseconds with 3
   decimals (Perfetto rounds to integer ns). The lines are walked in the trace's order and
   **every start, end and event of a thread gets a time strictly later than the one before
@@ -4043,14 +4095,31 @@ which is what lets one file serve both as a package module and as a plain script
   becomes a `ToolError` (an error result with the message, e.g. "no such file" or "not a
   call-stack-logger trace"). `tracing_setup` returns `runtime_eyes/setup.md`, the one source
   the skill points to as well. `trace_crash_tail` and `trace_digest` take `full_names`,
-  and `trace_digest` takes `flat`, `count` and `only`.
+  and `trace_digest` takes `called_from`, `flat`, `count`, `compare`, `only` and
+  `frequent`.
 - **Skill and setup text.** `setup.md` opens with the whole job as numbered steps
   (reproduce the problem with the user's build, ask, decide how the project gets traced,
   configure, run and note the exit status, read, change code only if a fix was asked for,
   remove), has a section on a missing or empty trace (each cause checked on a
   real build: a missing output directory, a program that is not the traced one, a stripped
   binary, an older run, untraced targets), and names both FetchContent variables for copies
-  on disk. **Two ways to trace a project.** The first changes no file of the project: a
+  on disk. Its section **"When the trace is too large"** says what reading a trace costs,
+  sends the reader to the digest's `--frequent` list, and gives GCC's two options that
+  leave code out of the tracing without an edit, passed through `CMAKE_CXX_FLAGS`:
+  `-finstrument-functions-exclude-function-list=<parts of names>` and
+  `-finstrument-functions-exclude-file-list=<parts of paths>`. Checked on yaml-cpp with
+  GCC 16.2.1 on 9 December 2026: the four parts `Stream::ReadAheadTo`,
+  `StreamCharSource`, `Stream::CharAt` and `CharBitSet` cut the trace of the json case
+  from 26,067 lines to 11,765 and the traced run from 0.21 to 0.11 seconds; a part matches
+  a function's name with its class and template arguments and not its parameter list
+  (`int YAML::Byte<13>::Match<YAML::StreamCharSource>(...)` went,
+  `YAML::Empty::Match(YAML::StreamCharSource const&)` stayed); the file form takes a
+  header (`stream.h`: 21,187 lines left, the inline `Stream::ReadAheadTo` gone) and works
+  next to a second flag in one quoted value; both add to the library's own exclusions; the
+  calls of a function that is left out stand under its caller with a call site inside the
+  missing function; Clang stops at either option with `unknown argument`. Nothing about
+  which functions are noise is written into the texts: the list is counted in the trace at
+  hand. **Two ways to trace a project.** The first changes no file of the project: a
   file outside it, `trace-inject.cmake`, holds the FetchContent lines and
   `link_libraries($<BUILD_INTERFACE:callstacklogger::instrumented>)`, and the configure
   line names it in `CMAKE_PROJECT_<name>_INCLUDE`. CMake reads the file as the last step of
@@ -4207,7 +4276,14 @@ which is what lets one file serve both as a package module and as a plain script
   otherwise unchanged), the tree's call notes against a count made from the trace's lines
   and against the crash tail's notes for the same frames, the count column and the block
   of differing counts on a trace of five items of which one stores nothing, and `--only`
-  for every number of a list, for a call inside a fold and for numbers out of range. The
+  for every number of a list, for a call inside a fold and for numbers out of range; the
+  focus by call site in its forms (a line, a number alone, a file, the trace's own path,
+  together with a name) and with `--flat`, `--count` and `--only`; the comparison's rows
+  and their order on a loop of four passes whose last takes another branch and throws,
+  its numbers for a long group and its cap of twelve rows; the list of the most frequent
+  functions against counts made by hand; and the large-trace lines with the file sizes
+  and the free memory replaced (`LargeTraceTest`), including what each tool's `main()`
+  prints on standard error. The
   speed bound is loose on purpose. The calls take 0.4 to
   1.1 s on the reference host and up to 1.6 s on Python 3.10, the CI job's version; a busy
   machine doubles their CPU time, and a slow CI machine must pass. A reader with a quadratic
@@ -4369,4 +4445,7 @@ The project evolved through these milestones (earliest first):
     the digest's tree got the call count on its lines, a line for an output over the budget,
     a count of one function's calls inside each listed call (`--count`) and a way to open
     one matching call alone (`--only`), and a test showed that the skill's permission holds
-    only in the plugin form
+    only in the plugin form; then a focus by call site (`--called-from`), a comparison of
+    every function inside the calls a loop made (`--compare`), the list of a run's most
+    frequent functions (`--frequent`) with a setup section on leaving such functions out
+    of the tracing, and a line on what reading a large trace costs

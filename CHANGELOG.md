@@ -74,6 +74,22 @@ types. A traced call takes a few instructions less.
 - `--focus FUNCTION --only N` opens the one call that the list numbers N: the
   tree shows the path to it and what it did inside, and every other call of
   the function is hidden.
+- `--compare`, with `--flat`, needs no function name. For the listed calls
+  that one call of their caller made from one line, it names every function
+  that ran a different number of times inside them, with one count per call,
+  and exception events the same way. What differs in the fewest calls comes
+  first, and of that what did not run at all in some of them.
+- `--called-from FILE:LINE` is a focus by call site: the calls made from that
+  line, alone or narrowed further by `--focus`. It takes the four calls a
+  loop made from one line out of a function's 132 calls.
+- `--frequent N` lists the N functions with the most calls and each one's
+  share of the run. The setup text's new section "When the trace is too
+  large" says how to leave such functions out of the tracing with GCC, by a
+  part of their name or of their file's path, without an edit.
+- Above 200 MB, each reader says on standard error before it reads how long
+  the read takes and how much memory it needs, and whether that is more than
+  the machine has free. The first lines of the crash tail and of the digest
+  carry the size too.
 - A digest that is longer than its budget says so, and why: the frames still
   pending, the exception lines and the frames an exception or a `longjmp`
   left are never hidden, and the line names how many of each the run has.
