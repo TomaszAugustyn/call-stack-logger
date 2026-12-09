@@ -1,7 +1,7 @@
 """The `runtime-eyes` command: the three trace readers and the MCP server behind one name.
 
     runtime-eyes crash-tail <trace or directory> [--full-names]
-    runtime-eyes digest <trace> [--budget CHARS] [--depth N] [--focus NAME] [--called-from FILE:LINE] [--flat] [--count NAME] [--only N] [--thread ID] [--full-names]
+    runtime-eyes digest <trace> [--budget CHARS] [--depth N] [--focus NAME] [--called-from FILE:LINE] [--flat] [--count NAME] [--compare] [--only N] [--thread ID] [--full-names]
     runtime-eyes perfetto <trace> [-o OUTPUT]
     runtime-eyes mcp
 

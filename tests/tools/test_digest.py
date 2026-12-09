@@ -431,6 +431,11 @@ class DigestFocusBudgetTest(unittest.TestCase):
         text = digest(path, focus="tiny_work")
         self.assertLess(time.process_time() - started, support.SPEED_LIMIT_SECONDS)
         self.assertLessEqual(len(text), 8000)
+        # every function inside the 50,000 passes of one loop, compared
+        started = time.process_time()
+        text = digest(path, focus="step", flat=True, compare=True)
+        self.assertLess(time.process_time() - started, support.SPEED_LIMIT_SECONDS)
+        self.assertIn("\nCompared: where one call of a caller made several of the listed calls from one line", text)
         # the hard shape: thousands of matches that do not fold, nearly all of them to be dropped
         lines = [support.header("01-01-2026 12:00:00.000", 1), tree_line(0, "main", "start.c:1")]
         for i in range(10000):
@@ -793,6 +798,81 @@ class DigestFocusListTest(unittest.TestCase):
         self.assertIn("give a focus and flat as well", str(raised.exception))
         with self.assertRaises(trace.TraceError):
             digest(path, count="put")
+
+    def test_compare_names_what_the_calls_from_one_line_did_differently(self):
+        path = self.make_items([1, 2, 1, 0, 1])
+        lines = digest(path, focus="handle_item", flat=True, compare=True).splitlines()
+        at = next(i for i, line in enumerate(lines) if line.startswith("Compared: the listed calls that one call of "
+                                                                       "their caller made from one line, group by group."))
+        self.assertEqual(lines[at + 1:at + 3], [
+            "  handle_item(int)  (called from: load.cpp:31)  in load, calls 1, 2, 3, 4, 5 of the list:",
+            "    Store::put(int): 1, 2, 1, 0, 1"])  # validate(int) ran once in each: not named
+        self.assertTrue(lines[at + 3].startswith("The matching calls in the order they were made"))
+        # the list itself is the plain flat list
+        plain = digest(path, focus="handle_item", flat=True).splitlines()
+        self.assertEqual(lines[:at] + lines[at + 3:], plain)
+        # with --count as well, both stand in front of the list
+        both = digest(path, focus="handle_item", flat=True, compare=True, count="put")
+        self.assertIn("where the counts differ", both)
+        self.assertIn("\n    Store::put(int): 1, 2, 1, 0, 1\nThe matching calls", both)
+        # nothing differs, and nothing to compare
+        self.assertIn("\nCompared: where one call of a caller made several of the listed calls from one line, the same "
+                      "functions ran the same number of times inside each of them.\n",
+                      digest(self.make_items([2, 2, 2]), focus="handle_item", flat=True, compare=True))
+        self.assertIn("\n" + cslg_digest.NOTHING_TO_COMPARE + "\n", digest(path, focus="validate", flat=True, compare=True))
+        with self.assertRaises(trace.TraceError) as raised:
+            digest(path, focus="handle_item", compare=True)
+        self.assertIn("give a focus and flat as well", str(raised.exception))
+
+    def test_compare_puts_first_what_tells_most(self):
+        # four passes of a loop; the fourth takes another branch and throws
+        reads, checks = [3, 5, 2, 4], [2, 2, 2, 1]
+        lines = [support.header("01-01-2026 10:00:00.000", 7), tree_line(0, "main", "start.c:1"),
+                 tree_line(1, "run()", "/src/app/main.cpp:20")]
+        for number in range(4):
+            last = number == 3
+            lines.append(tree_line(2, "pass(int)", "/src/app/loop.cpp:10", "!  1.000us" if last else "   1.000us"))
+            lines.extend(tree_line(3, "read(int)", "/src/app/pass.cpp:5") for _ in range(reads[number]))
+            lines.extend(tree_line(3, "check(int)", "/src/app/pass.cpp:6") for _ in range(checks[number]))
+            lines.append(tree_line(3, "parse(int)", "/src/app/pass.cpp:7"))
+            lines.append(tree_line(4, "plain()" if last else "quoted()", "/src/app/parse.cpp:%d" % (31 if last else 30)))
+            if last:
+                lines.append("[01-01-2026 10:00:00.000] [  throw   ] |  |  !! throw std::runtime_error \"bad\"  "
+                             "(thrown at: /src/app/pass.cpp:9)\n")
+        lines.append("[01-01-2026 10:00:00.000] [  catch   ] |  !! catch std::runtime_error \"bad\"  "
+                     "(caught at: /src/app/main.cpp:21)\n")
+        path = support.write(self.dir, "passes.trace", "".join(lines))
+        text = digest(path, focus="pass(", flat=True, compare=True)
+        block = text.split("comes first, and of that what did not happen at all in some of them.\n", 1)[1]
+        self.assertEqual(block.split("\nThe matching calls", 1)[0].splitlines(), [
+            "  pass(int)  (called from: loop.cpp:10)  in run, calls 1, 2, 3, 4 of the list:",
+            # one call differs, and what it is about was not there at all in some: nearest to the call first
+            "    !! throw std::runtime_error: 0, 0, 0, 1",
+            "    quoted(): 1, 1, 1, 0",
+            "    plain(): 0, 0, 0, 1",
+            # one call differs, by a number
+            "    check(int): 2, 2, 2, 1",
+            # every call differs: the same work on more or less input
+            "    read(int): 3, 5, 2, 4",
+        ])  # parse(int) ran once in each pass and is not named; the catch lies outside the passes
+
+    def test_compare_on_a_long_group_and_many_functions(self):
+        # 31 passes: the count most of them have is 2, and the one pass that differs is named by its number
+        text = digest(self.make_items([2] * 20 + [0] + [2] * 10), focus="handle_item", flat=True, compare=True, budget=10 ** 6)
+        self.assertIn("\n  handle_item(int)  (called from: load.cpp:31)  in load, 31 calls, numbers 1 to 31 of the list:\n"
+                      "    Store::put(int): 2 \u00d720, 0, 2 \u00d710  (call 21 of the list)\n", text)
+        # more than three passes differ: the row stays as it is
+        text = digest(self.make_items([0] * 9 + [12] + [0] * 5 + [1, 2, 3] + [4] * 30), focus="handle_item", flat=True,
+                      compare=True, budget=10 ** 6)
+        self.assertIn("\n    Store::put(int): 0 \u00d79, 12, 0 \u00d75, 1, 2, 3, 4 \u00d730\nThe matching calls", text)
+        # twenty functions differ: twelve are named, the rest counted
+        lines = [support.header("01-01-2026 10:00:00.000", 7), tree_line(0, "main", "start.c:1")]
+        for number in range(2):
+            lines.append(tree_line(1, "step(int)", "/src/app/main.cpp:20"))
+            lines.extend(tree_line(2, "work_%02d()" % i, "/src/app/step.cpp:%d" % i) for i in range(20 if number else 0))
+        text = digest(support.write(self.dir, "many.trace", "".join(lines)), focus="step", flat=True, compare=True)
+        self.assertIn("\n    work_11(): 0, 1\n    \u2026 and 8 more that differ, in more of the calls or further down\n", text)
+        self.assertNotIn("work_12(): 0, 1", text)
 
     def test_only_opens_one_matching_call(self):
         path = self.make_items([1, 2, 1, 0, 1])

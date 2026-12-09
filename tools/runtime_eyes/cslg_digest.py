@@ -54,6 +54,12 @@ name contains OTHER were made inside it, at any depth. In front of the list it
 compares the listed calls that one call of their caller made from one line,
 and names a group whose counts differ: `3, 3, 3, 0`.
 
+`--compare`, with `--flat`, needs no name: for the listed calls that one call
+of their caller made from one line, it names every function that ran a
+different number of times inside them, with one count per call, and the
+exception events that differ the same way. What differs in the fewest calls
+comes first, and of that what did not happen at all in some of them.
+
 `--only N`, with `--focus` and without `--flat`, makes the call that the list
 numbers N the focus, and no other: the tree shows the path to that one call
 and what it did inside.
@@ -65,7 +71,8 @@ with `--focus` a call has to match both, so `--focus put --called-from
 item.cpp:50` leaves the calls of `put` from other places out.
 
 Standard library only; the logic is the function
-digest(path, budget, depth, focus, thread, slowest, full_names, flat, count, only, called_from) -> str.
+digest(path, budget, depth, focus, thread, slowest, full_names, flat, count, only, called_from,
+compare) -> str.
 """
 
 import argparse
@@ -95,6 +102,10 @@ FLAT_POSITIONS = 2  # --flat: how many of the nearest repeated calls around a ma
 GROUPS_LISTED = 6  # --count: at most this many groups of calls from one line are named when their counts differ
 COUNTS_LISTED = 24  # --count: a group's counts are written out up to this many, runs of equal ones as `0 x5`
 NUMBERS_LISTED = 12  # --count: a group's numbers in the list are all named up to this many calls
+COMPARED_LISTED = 12  # --compare: at most this many functions and events are named for one group of calls
+ODD_CALLS_NAMED = 3  # --compare, a long group: a row names the calls that differ when they are at most this many
+NOTHING_TO_COMPARE = ("None of the listed calls was made from the same line as another by one call of their caller, "
+                      "so there is no group to compare.")
 FIELD_BLANK = " " * 13  # the width of `[   1.234ms] ` for lines without a field
 ELLIPSIS = "\u2026"  # the summary marker, an ellipsis character
 
@@ -693,6 +704,143 @@ def _differing_counts(runs, matches, short, inside):
     return out
 
 
+def _made_inside(line):
+    """What happened inside one call, at any depth: {key: how often}, and for
+    every key the level below the call at which it first stands, with its place
+    in the order of first appearance. A key is a function's name, or for an
+    exception event the tuple ("!!", kind, type)."""
+    counts = {}
+    first = {}
+    stack = [(child, 1) for child in reversed(line.children)]
+    while stack:
+        call, level = stack.pop()
+        key = ("!!", call.event, call.type_name) if call.is_event else call.name
+        counts[key] = counts.get(key, 0) + 1
+        seen = first.get(key)
+        if seen is None:
+            first[key] = (level, len(first))
+        elif level < seen[0]:
+            first[key] = (level, seen[1])
+        stack.extend((child, level + 1) for child in reversed(call.children))
+    return counts, first
+
+
+def _differing_rows(calls):
+    """For the calls of one group: what happened a different number of times
+    inside them, as (key, counts) with one count per call. First what differs
+    in the fewest calls, measured against the count most of the calls have. Of
+    those, first what did not happen at all in some of the calls: a call that
+    is there in one pass and missing in another is a branch the code took or
+    did not take, where `14, 14, 14, 11` is the same work on less input. Then
+    what stands closest to the calls themselves, then the order of the trace.
+    A function that every pass calls as often as it has input to read differs
+    in all of them and comes last."""
+    inside = [_made_inside(call) for call in calls]
+    places = {}
+    for _, first in inside:
+        for key, (level, _) in first.items():
+            place = places.get(key)
+            if place is None:
+                places[key] = [level, len(places)]
+            elif level < place[0]:
+                place[0] = level
+    rows = []
+    for key, (level, seen) in places.items():
+        counts = [made.get(key, 0) for made, _ in inside]
+        if len(set(counts)) == 1:
+            continue
+        usual = _usual(counts)
+        odd = sum(1 for count in counts if count != usual)
+        rows.append((odd, 0 if 0 in counts else 1, level, seen, key, counts))
+    rows.sort(key=lambda row: row[:4])
+    return [(key, counts) for _, _, _, _, key, counts in rows]
+
+
+def _usual(counts):
+    """The count most of them have; of two equally frequent ones the smaller."""
+    return max(set(counts), key=lambda count: (counts.count(count), -count))
+
+
+def _compared(runs, matches, short):
+    """With `--compare`: the lines in front of the list.
+
+    The listed calls that one call of their caller made from one line are the
+    passes of a loop, most of the time. `--count` compares them by one
+    function, which the reader has to name; a reader who does not know yet
+    what the odd pass did differently has nothing to name. Here every function
+    that ran inside the calls of such a group is counted, and the ones whose
+    counts differ are named with one count per call. Exception events are
+    counted the same way, by their kind and type.
+    """
+    groups = {}
+    order = []
+    number = 0
+    for run in runs:
+        for line in run.lines:
+            if line.is_event or not matches(line):
+                continue
+            number += 1  # as _flat_entries numbers the calls
+            if line.parent is None or line.site_line is None:
+                continue
+            key = (id(line.parent), line.name, line.site)
+            if key not in groups:
+                groups[key] = ([], [])
+                order.append(key)
+            groups[key][0].append(line)
+            groups[key][1].append(number)
+    repeated = [groups[key] for key in order if len(groups[key][0]) > 1]
+    if not repeated:
+        return [NOTHING_TO_COMPARE]
+    blocks = []
+    alike = 0
+    for calls, numbers in repeated:
+        rows = _differing_rows(calls)
+        if not rows:
+            alike += 1
+            continue
+        if len(blocks) >= GROUPS_LISTED:
+            blocks.append(None)
+            continue
+        long_group = len(calls) > NUMBERS_LISTED
+        if long_group:
+            where = "%d calls, numbers %d to %d of the list" % (len(calls), numbers[0], numbers[-1])
+        else:
+            where = "calls %s of the list" % ", ".join(str(n) for n in numbers)
+        block = ["  %s  in %s, %s:" % (short.body(calls[0]), _bare(short.name(calls[0].parent.name)), where)]
+        for key, counts in rows[:COMPARED_LISTED]:
+            if isinstance(key, tuple):
+                name = "!! " + key[1] + (" " + short.name(key[2]) if key[2] else "")
+            else:
+                name = short.name(key)
+            text = "    %s: %s" % (name, _counts_text(counts))
+            if long_group:
+                usual = _usual(counts)
+                odd = [n for n, count in zip(numbers, counts) if count != usual]
+                if len(odd) <= ODD_CALLS_NAMED:
+                    text += "  (call%s %s of the list)" % ("" if len(odd) == 1 else "s", ", ".join(str(n) for n in odd))
+            block.append(text)
+        rest = len(rows) - COMPARED_LISTED
+        if rest > 0:
+            block.append("    %s and %d more that differ, in more of the calls or further down" % (ELLIPSIS, rest))
+        blocks.append(block)
+    if not blocks:
+        return ["Compared: where one call of a caller made several of the listed calls from one line, the same "
+                "functions ran the same number of times inside each of them."]
+    out = ["Compared: the listed calls that one call of their caller made from one line, group by group. Under each "
+           "group stands what happened a different number of times inside its calls, at any depth: a function that "
+           "ran, or an exception event (`!!`), with one count per call in the order of the calls. What differs in "
+           "the fewest calls comes first, and of that what did not happen at all in some of them."]
+    for block in blocks:
+        if block is not None:
+            out.extend(block)
+    rest = sum(1 for block in blocks if block is None)
+    if rest:
+        out.append("  %s and %s whose calls differ" % (ELLIPSIS, _plural(rest, "more such group")))
+    if alike:
+        out.append("  In %s the calls did the same inside." % _plural(alike, "other such group"))
+    return out
+
+
 def _flat_entries(runs, matches, short, hits, inside=None):
     """The matching calls in the order of the trace, as (run, text): one line
     per call with its number, its duration and mark, the call with its call
@@ -754,14 +902,15 @@ def _with_labels(entries, selection, several):
     return out
 
 
-def _flat(header, tail, runs, selection, matches, short, hits, budget, count=None):
+def _flat(header, tail, runs, selection, matches, short, hits, budget, count=None, compare=False):
     """`--flat`: the matching calls as a list instead of a tree.
 
     Under a tight budget the first calls and the last FLAT_LAST stay, and one
     line counts the ones between. With `count`, a part of a function's name,
     every listed call says how many calls of such functions were made inside
     it: the way to see that one item of many did something the others did
-    not, without opening each of them.
+    not, without opening each of them. With `compare`, the lines in front of
+    the list do that for every function at once (_compared).
     """
     several = len(runs) > 1
     out = list(header)
@@ -781,6 +930,8 @@ def _flat(header, tail, runs, selection, matches, short, hits, budget, count=Non
         else:
             out.append("`N inside`: how many calls whose name contains %r the listed call made inside it, at any "
                        "depth. No such call ran in this run: check the spelling against the source." % count)
+    if compare:
+        out.extend(_compared(runs, matches, short))
     out.append("The matching calls in the order they were made, one line each: number, duration, the call "
                "with its call site, then `in` the function it was made in. `call N from ...` says which "
                "call from its line a call was, when it was not the first: on the matching call itself, on "
@@ -877,7 +1028,7 @@ def _within_budget_or_said(text, budget, runs, flat=False):
 
 
 def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slowest=None, full_names=False,
-           flat=False, count=None, only=None, called_from=None):
+           flat=False, count=None, only=None, called_from=None, compare=False):
     """The shortened call tree of the most recent run of `path`, within `budget` characters.
 
     Standard-library type names and call sites are printed in their short form
@@ -886,8 +1037,10 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
     focus, and together a narrower one. With `flat` the calls that the focus
     matches are listed, one line each, and no tree; `count`, a part of a
     function's name, then adds to each listed call how many calls of that
-    function were made inside it. `only`, a number of that list, makes the one
-    call with that number the focus of the tree.
+    function were made inside it, and `compare` names every function that ran
+    a different number of times inside the listed calls from one line. `only`,
+    a number of that list, makes the one call with that number the focus of
+    the tree.
     """
     if os.path.isdir(path):
         return _directory_listing(path)
@@ -897,6 +1050,9 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
                                "`called_from` or both)")
     if count and not flat:
         raise trace.TraceError("`count` adds a column to the list that `flat` prints: give a focus and flat as well")
+    if compare and not flat:
+        raise trace.TraceError("`compare` puts a comparison in front of the list that `flat` prints: give a focus "
+                               "and flat as well")
     if only is not None and (flat or not focused):
         raise trace.TraceError("`only` opens one of the calls that a focus matches, in the tree: give a focus, "
                                "and no flat")
@@ -957,8 +1113,8 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
                                     None if hits else _no_match(focus, called_from, runs, short)))
     tail = _slowest(runs, selection, slowest, short) if slowest else []
     if flat:
-        return _within_budget_or_said(_flat(header, tail, runs, selection, matches, short, hits, budget, count),
-                                      budget, runs, flat=True)
+        return _within_budget_or_said(
+            _flat(header, tail, runs, selection, matches, short, hits, budget, count, compare), budget, runs, flat=True)
 
     fixed = sum(len(line) + 1 for line in header + tail)
 
@@ -1194,6 +1350,12 @@ def main(argv=None, prog=None):
                         "name contains FUNCTION were made inside it, at any depth. For a loop over "
                         "items: put the focus on the function that runs once per item and count a "
                         "function that it calls")
+    parser.add_argument("--compare", action="store_true",
+                        help="with a focus and --flat: compare the listed calls that one call of their caller "
+                        "made from one line, the passes of a loop. Every function that ran a different number "
+                        "of times inside them is named with one count per call, as in `3, 3, 3, 0`; what "
+                        "differs in the fewest calls comes first, and of that what did not run at all in some "
+                        "of them. --count does this for one function you name")
     parser.add_argument("--only", type=int, default=None, metavar="N",
                         help="with a focus, without --flat: make the Nth matching call the focus and no "
                         "other, by the number --flat gives it. The tree then shows the path to that one "
@@ -1215,12 +1377,14 @@ def main(argv=None, prog=None):
                      "FILE:LINE as well")
     if args.count and not args.flat:
         parser.error("--count adds a column to the list of --flat: give --focus FUNCTION --flat as well")
+    if args.compare and not args.flat:
+        parser.error("--compare puts a comparison in front of the list of --flat: give a focus and --flat as well")
     if args.only is not None and (args.flat or not focused):
         parser.error("--only opens one of the calls that a focus matches, in the tree: give --focus FUNCTION "
                      "or --called-from FILE:LINE, and no --flat")
     try:
         print(digest(args.path, args.budget, args.depth, args.focus, args.thread, args.slowest,
-                     args.full_names, args.flat, args.count, args.only, args.called_from))
+                     args.full_names, args.flat, args.count, args.only, args.called_from, args.compare))
     except trace.TraceError as error:
         print("cslg_digest: %s" % error, file=sys.stderr)
         return 2

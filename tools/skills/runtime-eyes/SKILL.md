@@ -15,7 +15,7 @@ newer); they need no installation and no network:
 
 ```bash
 python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_crash_tail.py <trace file or directory> [--full-names]
-python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_digest.py <trace file> [--budget CHARS] [--depth N] [--focus FUNCTION] [--called-from FILE:LINE] [--flat] [--count FUNCTION] [--only N] [--thread ID] [--slowest N] [--full-names]
+python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_digest.py <trace file> [--budget CHARS] [--depth N] [--focus FUNCTION] [--called-from FILE:LINE] [--flat] [--count FUNCTION] [--compare] [--only N] [--thread ID] [--slowest N] [--full-names]
 python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_to_perfetto.py <trace file or directory> [-o OUTPUT]
 ```
 
@@ -121,7 +121,12 @@ says how the run ended.
   the numbers those calls have in the list. Only calls that one call of their
   caller made from one line are compared that way, so put the focus on the
   function that the loop itself calls; for a function further down, read the
-  column. `--focus FUNCTION --only N` prints the tree for the one call that
+  column. `--compare` needs no name: for the same groups of calls it names
+  every function that ran a different number of times inside them, with one
+  count per call, and exception events the same way. What differs in the
+  fewest calls comes first, and of that what did not run at all in some of
+  them, as in `3, 3, 3, 0` or `0, 0, 0, 1`. Take it when you do not know yet
+  what the odd call did differently. `--focus FUNCTION --only N` prints the tree for the one call that
   the list numbers N: the path to it and what it did inside. The other
   matching calls are hidden, unless one lies on the path to a pending frame
   or an exception line. `--depth N` shows the root line and N levels below
@@ -226,9 +231,12 @@ says how the run ended.
 - **It works for some items and fails for one.** Find a function that runs
   once per item and list its calls: `--focus FUNCTION --flat`. The notes
   `call N from ...` tell the items apart. When the function is also called
-  from other places, add the loop's own line, `--called-from FILE:LINE`. Add `--count OTHER` for a function
-  that the items call: an item that called it more or less often than the
-  others stands out, as the `0` in `3, 3, 3, 0`. Open that item alone with
+  from other places, add the loop's own line, `--called-from FILE:LINE`.
+  Add `--compare`: it names what the items did a different number of times,
+  with one count per item, so the item that stands out shows as the `0` in
+  `3, 3, 3, 0`, and what it did instead as `0, 0, 0, 3`. `--count OTHER`
+  puts the count of one function on every line of the list. Open that item
+  alone with
   `--focus FUNCTION --only N`, N being its number in the list, then a
   neighbour that worked, and compare the two. Or print the tree with the same
   focus: what each item did stands below its line. At the default budget an

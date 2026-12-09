@@ -41,8 +41,8 @@ class McpServerTest(unittest.TestCase):
                 self.assertEqual(schemas["trace_crash_tail"]["required"], ["path"])
                 self.assertEqual(sorted(schemas["trace_crash_tail"]["properties"]), ["full_names", "path"])
                 self.assertEqual(sorted(schemas["trace_digest"]["properties"]),
-                                 ["budget", "called_from", "count", "depth", "flat", "focus", "full_names", "only", "path",
-                                  "thread"])
+                                 ["budget", "called_from", "compare", "count", "depth", "flat", "focus", "full_names", "only",
+                                  "path", "thread"])
                 self.assertEqual(sorted(schemas["trace_to_perfetto"]["properties"]), ["output", "path"])
                 self.assertEqual(schemas["tracing_setup"].get("properties", {}), {})
         run(check())
@@ -73,6 +73,10 @@ class McpServerTest(unittest.TestCase):
                 result = await client.call_tool("trace_digest", {"path": sample, "focus": "process_chunk", "flat": True,
                                                                  "count": "check_chunk"})
                 self.assertEqual(result.content[0].text, digest(sample, focus="process_chunk", flat=True, count="check_chunk"))
+                result = await client.call_tool("trace_digest", {"path": sample, "focus": "process_chunk", "flat": True,
+                                                                 "compare": True})
+                self.assertEqual(result.content[0].text, digest(sample, focus="process_chunk", flat=True, compare=True))
+                self.assertIn("\nCompared: ", result.content[0].text)
                 result = await client.call_tool("trace_digest", {"path": sample, "focus": "process_chunk", "count": "check_chunk"})
                 self.assertTrue(result.is_error)  # the count is a column of the list
                 self.assertIn("give a focus and flat as well", result.content[0].text)
