@@ -72,11 +72,12 @@
 // Initial capacity (in frames) of the per-thread frame stack. NOT a depth limit: the
 // stack is a std::vector that doubles whenever it fills up, so depth accounting stays
 // exact at any call depth and the hot path is allocation-free once the current
-// capacity covers the program's deepest call chain. A FrameRecord is 40 bytes in the
+// capacity covers the program's deepest call chain. A FrameRecord is 56 bytes in the
 // default build (the logged flag, the frame's site identity and level, its base
-// name) and 72 bytes with every option on (plus the uncaught-exception count, the
-// enter timestamp, the line offset and depth), so the first reservation costs a
-// tracing thread between 80 KB and 144 KB of heap. Growth can only fail under
+// name, its hook call and the summary of its level's hook calls) and 88 bytes with
+// every option on (plus the uncaught-exception count, the enter timestamp, the line
+// offset and depth), so the first reservation costs a tracing thread between
+// 112 KB and 176 KB of heap. Growth can only fail under
 // OOM — see frame_overflow_count for how that fallback keeps enter/exit pairing
 // exact.
 static constexpr std::size_t INITIAL_FRAME_CAPACITY = 2048;
@@ -109,12 +110,21 @@ struct FrameRecord {
     // was not asked (no trace file for the thread) or the enter hook's barrier
     // was left early; an empty string when nothing names the callee.
     const std::string* name_base;
-    // The return address of the enter hook's call for this frame. With the
-    // callee it names the frame's place in the code, which the resolver can
-    // turn into the inlined copy the frame is: that tells a running inline
-    // host from a dead frame of the same name (namesake_may_be_running, asked
-    // only when such a record is about to be reclaimed).
+    // The return address of the enter hook's call for this frame: the frame's
+    // place in the code. A frame that enters through the same hook call at
+    // the same level proves this one dead (dead_records_from_same_hook_call).
+    // With the callee, the resolver can also turn the place into the inlined
+    // copy the frame is: that tells a running inline host from a dead frame of
+    // the same name (namesake_may_be_running, asked only when such a record is
+    // about to be reclaimed).
     const void* hook_site;
+    // One bit per hook call (hook_site_bit) of this record and of the records
+    // below it that share its level without a gap: a summary of the hook calls
+    // the frames of this physical frame came through. An enter whose hook
+    // call has no bit in the top record's summary cannot have an earlier run
+    // among them, which spares it the search (reclaim_earlier_runs_on_enter);
+    // a bit that is set says "perhaps", and the search decides.
+    std::uint64_t level_sites;
 #ifdef LOG_EXCEPTIONS
     // std::uncaught_exceptions() at enter. GCC runs the exit hook of a frame the
     // unwinder passes through while the exception is still in flight, so a
@@ -699,18 +709,77 @@ void reclaim_dead_inlined_records_above_parent(const instrumentation::FrameKey& 
                          where);
 }
 
+// The bit that stands for a hook call in FrameRecord::level_sites: one of 64,
+// chosen by the top bits of the address times the 64-bit golden-ratio constant,
+// so that hook calls a few instructions apart get different bits.
+NO_INSTRUMENT
+inline std::uint64_t hook_site_bit(const void* hook_site) {
+    const std::uint64_t hash = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(hook_site))
+                             * UINT64_C(0x9E3779B97F4A7C15);
+    return UINT64_C(1) << (hash >> 58);
+}
+
+// Reclaims the records that a frame ENTERING through the hook call that returns
+// to `hook_site` proves dead: a record that came through this very hook call
+// at this level is an earlier run of the same code in the same physical
+// frame, and it never reached its exit hook (a setjmp/longjmp retry loop;
+// under Clang a loop that catches what its body throws). It is dead, and
+// every record above it with it (dead_records_from_same_hook_call in
+// frameReconcile.h). For a function that is not inlined this needs no debug
+// information. Runs for every frame, before the other rules of the level.
+// Under Clang the inlined functions of the standard library run the hooks
+// too, several levels of them in one physical frame, so a search through the
+// records of the level at every such enter cost 2 % of a traced run; the
+// summary on the top record (see FrameRecord::level_sites) answers "none"
+// for nearly all of them at once.
+NO_INSTRUMENT
+void reclaim_earlier_runs_on_enter(const instrumentation::FrameKey& key, const void* hook_site,
+                                   std::uint64_t site_bit, Reclaim where) {
+    // One look at the thread's state: this runs at every enter.
+    const PerThreadState& state = t_state;
+    if (state.frames.empty()) {
+        return;
+    }
+    const FrameRecord& top = state.frames.back();
+    if (top.level != key.level || (top.level_sites & site_bit) == 0
+        || !instrumentation::on_thread_stack(state.stack_bounds, key.level)) {
+        return;
+    }
+    const std::size_t dead = instrumentation::dead_records_from_same_hook_call(
+            state.frames.data(), state.frames.size(), key,
+            [hook_site](const FrameRecord& record) { return record.hook_site == hook_site; });
+    if (dead == 0) {
+        return;
+    }
+    // The rule is about a hook call the compiler wrote for the entering
+    // function. A program that calls the hooks by hand, from one place for
+    // frames of its own making, enters through the hook call of a frame that is
+    // still running. So the hook call has to be known as the function's own:
+    // an inline chain names the function there, or the symbol table puts the
+    // call inside the function. Asked only here, where a record is about to
+    // go; the answer is cached per hook call.
+    const instrumentation::InlineEnterEvidence* evidence = instrumentation::inline_evidence_at_enter(
+            const_cast<void*>(hook_site), const_cast<void*>(key.callee));
+    if (evidence == nullptr || !(evidence->names_function || evidence->hook_call_in_function)) {
+        return;
+    }
+    reclaim_dead_records(dead, where);
+}
+
 // Reclaims dead records that share the level of the frame ENTERING through the
 // hook call that returns to `hook_site` — frames inlined into the same physical
 // frame that an exception unwound or a longjmp skipped, which the level rules
-// alone cannot tell from live inline hosts. What DWARF says about the entering
-// function at that site is the evidence (InlineEnterEvidence in
-// frameReconcile.h, cached per site); when no inline chain there names the
-// function, nothing is known and nothing is touched. Otherwise:
+// alone cannot tell from live inline hosts. An earlier run of the entering
+// code itself is gone by now (reclaim_earlier_runs_on_enter). For the rest,
+// what DWARF says about the entering function at that site is the evidence
+// (InlineEnterEvidence in frameReconcile.h, cached per site); when no inline
+// chain there names the function, nothing is known and nothing is touched.
+// Otherwise:
 //   * a top record with the entering frame's own callee, caller and level is a
-//     dead frame that was re-called from the same site after leaving without an
-//     exit hook (a setjmp/longjmp retry loop) — unless a chain shows the
-//     entering function inlined into itself, a recursive inlined copy whose
-//     outer activation that record may be;
+//     dead frame of another inlined copy of the function, entered in this
+//     physical frame before and left without an exit hook — unless a chain
+//     shows the entering function inlined into itself, a recursive inlined
+//     copy whose outer activation that record may be;
 //   * then every record of the group that lies above the record of the
 //     entering function's inline host is a dead inlined frame. Where the chains
 //     leave more than one candidate for the host, only the records above ALL of
@@ -1513,6 +1582,8 @@ void __cyg_profile_func_enter(void *callee, void *caller) {
         // first sight of this hook site caches its distance (frame_level()).
         const void* const hook_site = __builtin_return_address(0);
         const void* const hook_frame = __builtin_frame_address(0);
+        // The hook call's bit in the records' summaries (FrameRecord::level_sites).
+        const std::uint64_t site_bit = hook_site_bit(hook_site);
         instrumentation::FrameKey key{ callee, caller, nullptr };
         const std::string* frame_base_name = nullptr;
         // Exception barrier: a tracing hook must never inject an exception into the
@@ -1554,9 +1625,11 @@ void __cyg_profile_func_enter(void *callee, void *caller) {
                                          t_state.frames.data(), t_state.frames.size(), key,
                                          t_state.stack_bounds),
                                  Reclaim::at_enter);
-            // Records at this frame's own level (inlined activations, retry loops)
-            // need the DWARF inline chains around the hook call to be told apart —
+            // Records at this frame's own level (inlined activations, retry loops):
+            // one that came through this very hook call is dead, the others need
+            // the DWARF inline chains around the hook call to be told apart —
             // cold, cached per hook site.
+            reclaim_earlier_runs_on_enter(key, hook_site, site_bit, Reclaim::at_enter);
             reclaim_dead_inlined_records_on_enter(key, hook_site, Reclaim::at_enter);
 
             FILE* fp = get_thread_fp();
@@ -1654,6 +1727,13 @@ void __cyg_profile_func_enter(void *callee, void *caller) {
             record.level = key.level;
             record.name_base = frame_base_name;
             record.hook_site = hook_site;
+            // The top record is this frame's neighbour below: whatever the rules
+            // above reclaimed is gone by now.
+            std::vector<FrameRecord>& frames = t_state.frames;
+            record.level_sites = site_bit
+                               | (!frames.empty() && frames.back().level == key.level
+                                          ? frames.back().level_sites
+                                          : 0);
 #ifdef LOG_EXCEPTIONS
             record.uncaught_at_enter = std::uncaught_exceptions();
 #endif
@@ -1684,7 +1764,7 @@ void __cyg_profile_func_enter(void *callee, void *caller) {
 #endif
             // Capacity was reserved inside the barrier and FrameRecord is trivially
             // copyable, so this push cannot reallocate or throw.
-            t_state.frames.push_back(record);
+            frames.push_back(record);
         }
     }
     t_in_instrumentation = false;

@@ -129,6 +129,40 @@
   level too deep. Before, they were right as soon as that function made a call
   of its own, at the cost above. Nothing changes for a call site whose
   function the debug information names.
+- **The tries of a retry loop are drawn as siblings wherever the loop's
+  function is entered again through the same hook call.** A frame that leaves
+  by `longjmp`, or with Clang by an exception, and is entered again from the
+  same place leaves a record behind that looks like a running inline host:
+  same level, same caller. Telling the two apart took the debug
+  information's inline chains and a rule that looked at the record on top.
+  Each try was drawn under the one before, until the function with the loop
+  returned, in three cases: when a function inlined into the one that is
+  called again had left with it (its record lay on top); in a program without
+  debug information; and where one overload only calls another of its name,
+  which GCC's debug information reads as a function inlined into itself. The
+  first is the common one, and it happened with complete debug information.
+  With Clang, a loop that catches what its body throws,
+
+  ```cpp
+  for (const auto& item : items) {
+      try { parse(item); } catch (const std::exception&) {}
+  }
+  ```
+
+  drifted two levels deeper for every exception that an inlined function of
+  `parse()` threw. The tracer now looks at the hook call a frame enters
+  through. A record that came through the same hook call at the same level is
+  the same code, run before in the same physical frame, and it never reached
+  its exit hook: it is dead, and so is everything entered since. The tracer
+  acts on that where the hook call is known to be the entering function's own:
+  an inline chain names the function there, or the symbol table puts the call
+  inside the function. The second works without debug information, for a
+  function that is not inlined. A program that calls the hooks by hand from
+  one place, for frames of its own making, is left alone. The rule costs every
+  record one more word and every traced call a few instructions: 0.4 to 0.6 %
+  more instructions for a traced run of yaml-cpp's parser built by GCC, 0.8 to
+  0.9 % built by Clang, and 20 to 45 ns more per traced call (1 to 2 %) in a
+  tight loop.
 
 ## v1.0
 

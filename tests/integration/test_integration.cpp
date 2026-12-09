@@ -1109,6 +1109,50 @@ TEST(ExceptionUnwindTest, DepthConsistentAfterCatch) {
             << " — the frames the exception unwound were not reclaimed. Trace:\n" << content;
 }
 
+// A loop that catches what its body throws, in the same driver:
+// exception_loop() calls loop_parse() three times from one place, and each
+// call ends in an exception thrown by loop_checked(), which is inlined into
+// loop_parse(). GCC runs the exit hooks of both while the exception unwinds.
+// Clang runs none: when loop_parse() is entered again, its earlier record has
+// the new frame's level and caller, like a running inline host, and lies under
+// the record of loop_checked(), where the rule that looks at the record on top
+// did not find it. Each try was drawn under the one before, two levels deeper
+// per exception, until exception_loop() returned. A frame that enters through
+// the hook call an earlier record came through proves that record dead, and
+// what lies above it: three siblings on both compilers.
+TEST(ExceptionUnwindTest, TriesOfALoopThatCatchesAreSiblings) {
+    char tmp_path[] = "/tmp/cslg_exception_XXXXXX";
+    int fd = mkstemp(tmp_path);
+    ASSERT_GE(fd, 0) << "mkstemp failed";
+    close(fd);
+
+    std::string cmd = "CSLG_OUTPUT_FILE=\"" + std::string(tmp_path) + "\" \""
+                    + EXCEPTION_TRACED_PROGRAM_PATH + "\" > /dev/null 2>&1";
+    int ret = system(cmd.c_str());
+    ASSERT_EQ(ret, 0) << "exception_traced_program failed, exit=" << ret;
+
+    std::string content = read_file(tmp_path);
+    unlink(tmp_path);
+
+    // The depths of the lines whose CALLEE is `function`, in file order.
+    const auto depths_of_callee = [&content](const std::string& function) {
+        std::vector<int> depths;
+        for (const auto& line : split_lines(content)) {
+            if (line.find("_ " + function + "  (called from:") != std::string::npos) {
+                depths.push_back(count_indentation_depth(line));
+            }
+        }
+        return depths;
+    };
+    EXPECT_EQ(depths_of_callee("exception_loop()"), (std::vector<int>{ 1 })) << content;
+    EXPECT_EQ(depths_of_callee("loop_parse(int)"), (std::vector<int>{ 2, 2, 2 }))
+            << "a try was drawn under the try before it:\n" << content;
+    EXPECT_EQ(depths_of_callee("loop_checked(int)"), (std::vector<int>{ 3, 3, 3 })) << content;
+    EXPECT_EQ(depths_of_callee("after_loop_marker()"), (std::vector<int>{ 2 }))
+            << "the call after the loop sits under exception_loop:\n" << content;
+    EXPECT_EQ(depths_of_callee("post_loop_marker()"), (std::vector<int>{ 1 })) << content;
+}
+
 // ============================================================================
 // longjmp() over instrumented frames: their exit hooks never run, on either
 // compiler. The reconciliation reclaims the jumped-over records at the next
@@ -1130,14 +1174,18 @@ int first_depth_of(const std::vector<std::string>& lines, const std::string& fun
 
 } // namespace
 
-TEST(LongjmpTest, CallsAfterAJumpSitAtTheirTrueDepth) {
+namespace {
+
+// Runs the longjmp driver at `program_path` and checks the depth of every call:
+// the tree is the same with and without the program's debug information.
+void expect_calls_after_a_jump_at_their_depth(const std::string& program_path) {
     char tmp_path[] = "/tmp/cslg_longjmp_XXXXXX";
     int fd = mkstemp(tmp_path);
     ASSERT_GE(fd, 0) << "mkstemp failed";
     close(fd);
 
     std::string cmd = "CSLG_OUTPUT_FILE=\"" + std::string(tmp_path) + "\" \""
-                    + LONGJMP_TRACED_PROGRAM_PATH + "\" > /dev/null 2>&1";
+                    + program_path + "\" > /dev/null 2>&1";
     int ret = system(cmd.c_str());
     ASSERT_EQ(ret, 0) << "longjmp_traced_program failed, exit=" << ret;
 
@@ -1169,6 +1217,12 @@ TEST(LongjmpTest, CallsAfterAJumpSitAtTheirTrueDepth) {
     EXPECT_EQ(first_depth_of(lines, "loop_marker"), 2) << "the call after the loop sits under jump_loop:\n"
                                                         << content;
     EXPECT_EQ(first_depth_of(lines, "final_marker"), 1) << content;
+}
+
+} // namespace
+
+TEST(LongjmpTest, CallsAfterAJumpSitAtTheirTrueDepth) {
+    expect_calls_after_a_jump_at_their_depth(LONGJMP_TRACED_PROGRAM_PATH);
 }
 
 // ============================================================================
@@ -3332,7 +3386,7 @@ namespace {
 
 class InlinedConstructorRunner : public LogExceptionsRunner {
 protected:
-    // The tree of the ten scenarios, the same in every build of the driver.
+    // The tree of the eleven scenarios, the same in every build of the driver.
     void expect_every_call_at_its_depth() const {
         // A: three calls of ConState::started from main, each with the inlined
         // constructor, the constructor inlined into that, and a normal call.
@@ -3432,7 +3486,18 @@ protected:
         EXPECT_EQ(depth_of(trace_lines, "con_lap_child()"), second_lap + 1) << trace_content;
         EXPECT_EQ(depth_of(trace_lines, "con_lap_after()"), 2)
                 << "the record of the function that jumped out was still there:\n" << trace_content;
-        EXPECT_EQ(depth_of(trace_lines, "con_marker_j()"), 1) << "at the end:\n" << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_marker_j()"), 1) << trace_content;
+        // K: a retry loop through an overload that only calls another one of
+        // its name. The chains read as if the function were inlined into
+        // itself and say nothing; the hook call the function enters through
+        // shows that its earlier frame is dead: three siblings.
+        EXPECT_EQ(depth_of(trace_lines, "con_attempt_host(int)"), 1) << trace_content;
+        EXPECT_EQ(depths_of(trace_lines, "con_attempt(int)"), (std::vector<int>{ 2, 2, 2 }))
+                << "a retry was drawn under the try before it:\n" << trace_content;
+        EXPECT_EQ(depths_of(trace_lines, "con_attempt(long)"), (std::vector<int>{ 3, 3, 3 }))
+                << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_attempt_after()"), 2) << trace_content;
+        EXPECT_EQ(depth_of(trace_lines, "con_marker_k()"), 1) << "at the end:\n" << trace_content;
     }
 };
 
@@ -3458,10 +3523,10 @@ TEST_F(InlinedConstructorMarksTest, EveryCallSitsAtItsDepth) {
 
 // Only the functions a longjmp left ended without their exit hook: con_jumper
 // (D), the three tries of con_leave (E), con_leaper (F), the first con_pace
-// (H), the three tries of the two con_trial functions (I) and the first
-// con_lap (J). A mark on any other line means a live record was reclaimed; a
-// placeholder that stayed means an exit hook found another frame's record on
-// top.
+// (H), the three tries of the two con_trial functions (I), the first con_lap
+// (J) and the three tries of the two con_attempt functions (K). A mark on any
+// other line means a live record was reclaimed; a placeholder that stayed
+// means an exit hook found another frame's record on top.
 TEST_F(InlinedConstructorMarksTest, OnlyTheFramesThatJumpedOutAreMarked) {
     int entries = 0;
     int jumpers = 0;
@@ -3473,7 +3538,8 @@ TEST_F(InlinedConstructorMarksTest, OnlyTheFramesThatJumpedOutAreMarked) {
                          || line.find("con_leaper(int)") != std::string::npos
                          || line.find("con_first::con_pace(int)") != std::string::npos
                          || line.find("::con_trial(int)") != std::string::npos
-                         || line.find("con_one::con_lap(int)") != std::string::npos;
+                         || line.find("con_one::con_lap(int)") != std::string::npos
+                         || line.find("::con_attempt(") != std::string::npos;
         jumpers += jumper ? 1 : 0;
         if (count_indentation_depth(line) > 0) {
             EXPECT_EQ(tree_glyph_of(line), jumper ? '~' : '|') << line;
@@ -3482,8 +3548,8 @@ TEST_F(InlinedConstructorMarksTest, OnlyTheFramesThatJumpedOutAreMarked) {
                 << "an exit hook did not patch its line:\n" << line;
         EXPECT_EQ(line.find("unwound") != std::string::npos, jumper) << line;
     }
-    EXPECT_EQ(jumpers, 13) << trace_content;
-    EXPECT_GT(entries, 55) << trace_content;
+    EXPECT_EQ(jumpers, 19) << trace_content;
+    EXPECT_GT(entries, 60) << trace_content;
 }
 
 // Each exit hook patched the line of its own frame: a constructor cannot take
@@ -4439,4 +4505,81 @@ TEST_F(InlinedWithoutDebugInfoTest, CallsFromInlinedFunctionsSitUnderThem) {
     ASSERT_TRUE(elf_has_section(program, ".symtab"))
             << "fixture lost its symbol table too";
     expect_calls_from_inlined_functions_under_them();
+}
+
+// The longjmp driver after `objcopy --strip-debug`, against the default
+// library. Its retry loop calls a function that is not inlined, three times
+// from one place. The record of a try that jumped out has the level and the
+// caller of the next try, which is also what a running inline host looks like,
+// so the level rules keep it. The hook call tells the two apart without debug
+// information: the next try enters through the hook call the record came
+// through, and the symbol table shows that this call stands in the function's
+// own code. (A function that was inlined into the loop's function has no such
+// proof without debug information, and its tries stay a staircase there.)
+TEST(LongjmpTest, CallsAfterAJumpSitAtTheirTrueDepthWithoutDebugInformation) {
+    ASSERT_FALSE(elf_has_section(LONGJMP_TRACED_PROGRAM_WITHOUT_DEBUG_INFO_PATH, ".debug_info"))
+            << "fixture kept its debug information: the post-build step did not run";
+    ASSERT_TRUE(elf_has_section(LONGJMP_TRACED_PROGRAM_WITHOUT_DEBUG_INFO_PATH, ".symtab"))
+            << "fixture lost its symbol table too";
+    expect_calls_after_a_jump_at_their_depth(LONGJMP_TRACED_PROGRAM_WITHOUT_DEBUG_INFO_PATH);
+}
+
+// ============================================================================
+// Hooks called by hand (hand_called_hooks_traced_program.cpp). run_script()
+// calls the enter hook from one place for every function of a script, and the
+// script's fact() calls itself: the hook call is entered again, at the same
+// stack level and with the same arguments, while the outer fact() runs. For
+// a hook call the compiler wrote that proves the earlier frame dead; a rule
+// that took every hook call for the compiler's reclaimed the three running
+// frames and drew the script flat. The tracer acts only where the hook call
+// is known to be the entering function's own: an inline chain names the
+// function there, or the symbol table puts the call inside it. Neither holds
+// here, with or without debug information.
+// ============================================================================
+
+namespace {
+
+// Runs the driver at `program_path` and checks that the script's frames are
+// nested as the script runs them.
+void expect_the_scripts_frames_nested(const std::string& program_path) {
+    char tmp_path[] = "/tmp/cslg_hand_called_XXXXXX";
+    int fd = mkstemp(tmp_path);
+    ASSERT_GE(fd, 0) << "mkstemp failed";
+    close(fd);
+
+    std::string cmd = "CSLG_OUTPUT_FILE=\"" + std::string(tmp_path) + "\" \"" + program_path
+                    + "\" > /dev/null 2>&1";
+    int ret = system(cmd.c_str());
+    ASSERT_EQ(ret, 0) << "hand_called_hooks_traced_program failed, exit=" << ret;
+
+    std::string content = read_file(tmp_path);
+    unlink(tmp_path);
+
+    std::vector<int> fact_depths;
+    std::vector<int> print_depths;
+    for (const auto& line : split_lines(content)) {
+        if (line.find("_ script_fact()  (called from:") != std::string::npos) {
+            fact_depths.push_back(count_indentation_depth(line));
+        }
+        if (line.find("_ script_print()  (called from:") != std::string::npos) {
+            print_depths.push_back(count_indentation_depth(line));
+        }
+    }
+    EXPECT_EQ(fact_depths, (std::vector<int>{ 1, 2, 3, 4, 1 }))
+            << "a running frame of the script was taken for one that was left:\n" << content;
+    EXPECT_EQ(print_depths, (std::vector<int>{ 5 })) << content;
+}
+
+} // namespace
+
+TEST(HandCalledHooksTest, FramesEnteredThroughOneHookCallStayNested) {
+    expect_the_scripts_frames_nested(HAND_CALLED_HOOKS_PROGRAM_PATH);
+}
+
+TEST(HandCalledHooksTest, FramesEnteredThroughOneHookCallStayNestedWithoutDebugInformation) {
+    ASSERT_FALSE(elf_has_section(HAND_CALLED_HOOKS_PROGRAM_WITHOUT_DEBUG_INFO_PATH, ".debug_info"))
+            << "fixture kept its debug information: the post-build step did not run";
+    ASSERT_TRUE(elf_has_section(HAND_CALLED_HOOKS_PROGRAM_WITHOUT_DEBUG_INFO_PATH, ".symtab"))
+            << "fixture lost its symbol table too";
+    expect_the_scripts_frames_nested(HAND_CALLED_HOOKS_PROGRAM_WITHOUT_DEBUG_INFO_PATH);
 }

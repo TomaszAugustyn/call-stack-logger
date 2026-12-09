@@ -739,8 +739,9 @@ site — useful debugging signal that's hard to get otherwise. See README's
 
 **Per-frame state.** `FrameRecord` (the element type of the per-thread
 `frames` stack) always carries the `logged` flag and the frame's `callee`,
-`caller`, `level`, `name_base` and `hook_site` for the reconciliation (48 bytes per record
-in the default build, 80 with every option on; it was one byte before the
+`caller`, `level`, `name_base`, `hook_site` and `level_sites` for the
+reconciliation (56 bytes per record in the default build, 88 with every option
+on; it was one byte before the
 reconciliation ran in every build). With LOG_ELAPSED
 it also carries `std::chrono::steady_clock::time_point enter_time`, and —
 shared with LOG_EXCEPTIONS under `CSLG_LINE_PATCHING` — the line's `off_t
@@ -873,9 +874,105 @@ in `tests/unit/test_frame_reconcile.cpp`):
   entering frame's (deeper, cannot be alive) and records at the SAME level with
   a DIFFERENT caller (reused stack slot after longjmp). Equal level with equal
   caller is kept: that is a live inline host or a recursive inlined copy — and
-  also a frame re-called from the same site after longjmp'ing out, which is
-  therefore reclaimed only when its host exits (one extra indentation level
-  per iteration meanwhile; documented).
+  also a frame re-called from the same site after longjmp'ing out, which the
+  hook call it came through tells from the other two (next bullet).
+- **The hook call a frame enters through** (`dead_records_from_same_hook_call`
+  in `frameReconcile.h`; `reclaim_earlier_runs_on_enter`, `hook_site_bit`,
+  `FrameRecord::hook_site` and `FrameRecord::level_sites` in `trace.cpp`).
+  Every record keeps the return address of its enter hook's call. One such
+  address belongs to one copy of one function: the function's own code, or one
+  copy of it inlined into another function. So when a frame enters through a
+  hook call that a record of its own level, callee and caller came through,
+  that record is an earlier run of the same code in the same physical frame.
+  Its exit hook has not run, or the record would be gone, and it cannot be
+  running still: from inside a function its first instruction is reached again
+  only by a call, and a call makes a deeper frame with another level. (Where
+  GCC inlines a function into itself, every level is a copy of its own with a
+  hook call of its own. Neither compiler turns recursion into a loop in an
+  instrumented function, since the exit hook stands behind the call: checked
+  on a tail-recursive function with GCC 16.2 and Clang 22.1, which both loop
+  without the hooks and call with them.) So that record is dead, left by a
+  longjmp or by an exception that ran no exit hook, and every record above it
+  as well: a frame of this level that runs now contains this hook call, so its
+  code ran when the earlier record was made, too; either that was the frame
+  itself, whose record then lies below, or an earlier run of its code, whose
+  record this rule reclaimed, with everything above it, when the frame was
+  entered.
+  All of that is about a hook call the COMPILER wrote for the entering
+  function, so the rule acts only where the hook call is known to be that:
+  an inline chain names the function there
+  (`InlineEnterEvidence::names_function`), or the symbol table's function at
+  the call starts at the callee (`hook_call_in_function`, filled by
+  `resolve_enter_site()` from the lookup it makes anyway). The second needs no
+  debug information and holds for a function that was not inlined. The
+  evidence is asked only when a record is about to go, and is cached per hook
+  call. Why the condition: a program can call the hooks by hand, from one
+  place, for frames of its own making (an interpreter that traces its
+  script's functions and keeps their frames in its own data, a loop that runs
+  tasks). There a frame enters through the hook call of a frame that is still
+  running, with the same level and the same two arguments. The first version
+  of the rule took every hook call for the compiler's and reclaimed the
+  running frames (the independent review's finding; a recursive script
+  function was drawn flat, three lines marked `~_`). With the condition such
+  a program is drawn as before the rule, with and without debug information.
+  What is left to it: a hand-written hook call that stands inside the very
+  function it names.
+  It runs before the chains are read. What the chains did not
+  settle, each drawn as a staircase (every try under the one before, until the
+  function with the loop returned): (1) a function that is called again from
+  the same place after a function INLINED INTO IT had left with it. The dead
+  inlined record lies on top of the function's own, the rule that looked at
+  the top record did not see it, and a function that is not inlined has no
+  inline host to find it by. With Clang this is a loop that catches what its
+  body throws (`for (...) { try { parse(x); } catch (...) {} }`, an inlined
+  function of `parse()` throwing): two levels deeper per exception in a build
+  without LOG_EXCEPTIONS, whose catch interposer reclaims by level. With both
+  compilers it is a setjmp/longjmp retry loop of that shape. (2) A retry loop
+  in a program without debug information, where the function that is called
+  again was not inlined (the symbol table shows the hook call as its own; for
+  an inlined one nothing does, and its tries stay a staircase there). (3) A
+  retry loop through an overload that only calls another of its name, where
+  GCC's bare names read as if the function were inlined into itself (README
+  listed it as a limit, as it did the loop without a DWARF location). What
+  the rule cannot see: a loop the compiler UNROLLED has a hook call of its own
+  for every round (Clang at -O2 does that to a catch loop with a small,
+  known number of rounds), so nothing enters twice through one hook call;
+  with debug information the chains put such rounds beside each other,
+  without it they stay a staircase. A record of the entering
+  frame's callee, caller and level that came through ANOTHER hook call is
+  another inlined copy of the function (inlined at two places of one
+  function, or into itself); it may be running, and the chains decide about
+  it as before.
+  Cost. A search through the records of the entering frame's level at every
+  such enter was too much under Clang, where the inlined functions of the
+  standard library run the hooks as well, several levels of them in one
+  physical frame (452,474 hook calls for 136,048 trace lines in the run
+  below): 2.0 % more instructions. So every record carries `level_sites`, 64
+  bits with one bit per hook call (the top six bits of the address times the
+  golden-ratio constant) of the record and of the records below it that share
+  its level without a gap. An enter whose bit is not in the top record's
+  summary has no earlier run there and skips the search; a set bit means
+  "perhaps". The record grew by one word, to 56 bytes in the default build and
+  88 with every option. Counted with callgrind on a traced run of yaml-cpp's
+  `parse` at RelWithDebInfo, the library with all three changes of history
+  item 15 against the one before: 984.0 against 978.0 million instructions
+  and 736.4 against 733.3 with GCC (two inputs; +0.6 % and +0.4 %), 1,536.1
+  against 1,521.9 and 1,049.1 against 1,040.5 with Clang (+0.9 % and +0.8 %).
+  Nearly all of it is this rule; the other two changes cost one instruction
+  per call and nothing per call. In time, a million traced calls of a leaf in
+  a loop (trace to `/dev/null`, one core, three rounds): 20 to 45 ns more per
+  call, 1 to 2 % of the 2.0 to 3.0 µs a call costs, with the library built
+  with and without optimization, with both compilers. Seen on the way and not changed: with GCC
+  every access to the per-thread state in the hooks is a call of `__tls_init`
+  (39 call sites in the enter hook, 2.5 % of all instructions of that run).
+  Pinned by the unit tests, by `ExceptionUnwindTest.TriesOfALoopThatCatchesAreSiblings`
+  (the catch loop; fails with Clang without the rule), by scenario K of
+  `InlinedConstructorTest` and `InlinedConstructorMarksTest` (the overload
+  loop; fails with both compilers without the rule), by
+  `LongjmpTest.CallsAfterAJumpSitAtTheirTrueDepthWithoutDebugInformation` (a
+  function that is not inlined, no debug information) and by
+  `HandCalledHooksTest` (hooks called by hand, with and without debug
+  information; fails without the condition).
 - **Exit** (`exiting_record_index`): candidates are records with the same
   (callee, caller); a normally called hook takes the one with the identical
   level, a TAIL-CALLED hook (both compilers emit `jmp __cyg_profile_func_exit`
@@ -930,10 +1027,11 @@ in `tests/unit/test_frame_reconcile.cpp`):
   level above the first record (from the top) whose base name is the chain's
   innermost entry are dead; at an ENTER whose level equals the top record's
   (the evidence rule, next bullet), a top record with the entering frame's own
-  callee/caller/level is a dead retry-loop frame unless a chain shows the
-  function inlined into itself (GCC's recursive inlining; LLVM never inlines
-  recursively), then records above the record of the entering function's
-  inline host are dead;
+  callee/caller/level is a dead frame of another inlined copy of the function
+  (a record that came through the SAME hook call is gone by then, see the
+  bullet above) unless a chain shows the function inlined into itself (GCC's
+  recursive inlining; LLVM never inlines recursively), then records above the
+  record of the entering function's inline host are dead;
   at an ENTER by a normal call, `CachedLocation::function_base` — the base name
   of the innermost function containing the CALL SITE, stored with every
   memoized location and handed back in `ResolvedFrameView::caller_function_base`
@@ -962,12 +1060,15 @@ in `tests/unit/test_frame_reconcile.cpp`):
   after `strip --strip-debug`, as lines whose depth or mark differs from the
   same program's trace with debug information (GCC, default build type): 46
   with the symbol table's name, 16 of them marks on running frames; 25 with
-  this rule, none of them a false mark. The price: where a `longjmp`, or under
+  this rule, none of them a false mark, and 19 with the rule on hook calls as
+  well (in the four configurations of GCC and Clang, default build type and
+  RelWithDebInfo: 46 to 54 before, 19 with GCC and 32 with Clang after, where
+  the frames exceptions leave add to them). The price: where a `longjmp`, or under
   Clang an exception, leaves a frame inlined into P and P then makes a call of
   its own, the dead record above P's is no longer reclaimed on the symbol
   table's word, because a running inlined frame looks exactly the same without
   debug information. It stays until P returns, and the lines in between sit
-  one level too deep per such record (the 25 lines above). With debug
+  one level too deep per such record (the lines that are left above). With debug
   information nothing changes: every trace of the suite's 58 program runs has
   the same tree before and after, in four configurations. Pinned by
   `InlinedWithoutDebugInfoTest.CallsFromInlinedFunctionsSitUnderThem`.
@@ -1123,10 +1224,11 @@ in `tests/unit/test_frame_reconcile.cpp`):
   of the price on top. A probe of the review showed it with the first version
   of the rule and `-gno-statement-frontiers`; with the copies it is drawn
   right, where the code before the rule marks the running host.
-  (c) The older limit of bare names: a retry loop in which one
-  overload does nothing but call another of the same name is drawn as a
+  A third limit is gone since the rule on hook calls: a retry loop in which
+  one overload does nothing but call another of the same name was drawn as a
   staircase, because the chain after the call starts inside the callee and
-  reads as if the function were inlined into itself. The evidence is cached per hook site
+  reads as if the function were inlined into itself (scenario K of the driver
+  below). The evidence is cached per hook site
   like every other answer of the resolver, so `dlclose` + `dlopen` at the same
   addresses serves stale evidence. Pinned by
   `InlinedConstructorTest` and `InlinedConstructorMarksTest` (driver
@@ -1516,8 +1618,9 @@ call-stack-logger/
 |       |-- overflow_depth_program.cpp # Instrumented; recursion past the frame stack's initial capacity
 |       |-- filtered_overflow_lib.cpp  # Instrumented shared lib, stripped post-build; its file-local helper is never logged
 |       |-- filtered_overflow_program.cpp # Instrumented; same recursion with an unlogged frame at every level
-|       |-- exception_traced_program.cpp # Instrumented; throw/catch through instrumented frames (both compilers)
+|       |-- exception_traced_program.cpp # Instrumented; throw/catch through instrumented frames, and a loop that catches what an inlined function throws (both compilers)
 |       |-- longjmp_traced_program.cpp # Instrumented; longjmp over two frames and out of a retry loop (reconciliation)
+|       |-- hand_called_hooks_traced_program.cpp # Instrumented; calls the two hooks by hand from one place for the nested frames of a script
 |       |-- stray_exit_traced_program.cpp # Instrumented; calls the exit hook for a function that never entered
 |       |-- split_function_traced_program.cpp # Instrumented at -O2; a function GCC splits, whose two hooks pass different callers
 |       |-- exceptions_traced_program.cpp # Instrumented LOG_EXCEPTIONS driver: every kind of non-local exit + markers
@@ -1525,7 +1628,7 @@ call-stack-logger/
 |       |-- uncaught_traced_program.cpp # Instrumented, LOG_EXCEPTIONS + LOG_ELAPSED; every path to std::terminate, one per mode (terminate line), incl. a std::thread
 |       |-- inlined_traced_program.cpp # Instrumented at -O2, LOG_EXCEPTIONS; always_inline thrower chain and retry leaf (inline chains)
 |       |-- inlined_c_part.c    # C part of the inlined driver: a C function (no DWARF linkage name) inlined into its host
-|       |-- inlined_constructor_traced_program.cpp # Instrumented at -O2; inlined constructors, a delegating one, a forwarding overload, an inlined enter after a jump, templates with internal linkage, functions of one name
+|       |-- inlined_constructor_traced_program.cpp # Instrumented at -O2; inlined constructors, a delegating one, a forwarding overload, an inlined enter after a jump, templates with internal linkage, functions of one name, a retry loop through two overloads
 |       |-- inlined_std_host_traced_program.cpp # Instrumented at -O2; std functions as inline hosts (unlogged under Clang): same-named user function, unlogged frame above a dead record
 |       |-- crash_traced_program.cpp # Instrumented, LOG_ELAPSED; abort()s mid-chain (pending-placeholder crash diagnostics)
 |       |-- global_dtor_traced_program.cpp # Instrumented; global object dtor calls traced code during exit()
@@ -1667,7 +1770,10 @@ LOG_ELAPSED is enabled.
 The LOG_EXCEPTIONS reconciliation rules as pure `NO_INSTRUMENT inline` templates over
 any record type with `callee`, `caller` and `level` fields: `FrameKey`, `StackBounds`,
 `on_thread_stack()`, `dead_records_on_enter()`, `dead_records_on_catch()`,
-`exiting_record_index()`, and for inlined frames `function_base_name()`,
+`exiting_record_index()`, `dead_records_from_same_hook_call()` (a frame entered again
+through the hook call of a record of its level; acted on only where
+`InlineEnterEvidence` shows the hook call as the entering function's own), and for
+inlined frames `function_base_name()`,
 `dead_records_above_match()` and the evidence at an enter: `ChainFunction`,
 `chain_names_function()`, `InlineEnterEvidence`, `add_inline_reading()`,
 `dead_records_above_hosts()`, and for functions of one name `InlinedCopies`,
@@ -2057,7 +2163,15 @@ Test pure/deterministic functions from the include headers:
   namesake; another copy does not count; an earlier frame of the entering
   function among them makes the namesake dead), plus the shapes end to end: the
   host taken for the entering function keeps its record, a dead namesake called
-  from another place goes, and so does a dead record of another name
+  from another place goes, and so does a dead record of another name;
+  `dead_records_from_same_hook_call`, with a record type that also has the hook
+  call: a record from the entering frame's hook call at its level is dead, for an
+  inlined function and for one that is called again from the same place (which the
+  level rule keeps), with everything above it; the lowest such record decides;
+  another copy of the function (another hook call) is not proven dead; the same hook
+  call at another level is a running frame (recursion); the search stays in the top
+  group of the level; the hook call alone is not enough (another callee or caller);
+  a host that is called again takes its inlined frames along
 
 - `test_front_cache.cpp` — `instrumentation::FrontCache` with integers as values and
   made-up addresses as keys: an empty cache misses every key, a null key included;
@@ -2141,7 +2255,9 @@ Test pure/deterministic functions from the include headers:
   (instrumented; the same recursion calling into that helper at every level),
   `cslg_exception_traced_program` (instrumented; throws and catches through
   instrumented frames), `cslg_longjmp_traced_program` (instrumented; `longjmp`s
-  over two frames and out of a retry loop), `cslg_stray_exit_traced_program`
+  over two frames and out of a retry loop), `cslg_hand_called_hooks_traced_program`
+  (instrumented; calls the hooks by hand from one place for nested frames),
+  `cslg_stray_exit_traced_program`
   (instrumented; calls the exit hook for a function that never entered),
   `cslg_split_function_traced_program` and
   `cslg_split_function_traced_program_log_exceptions_elapsed` (instrumented at -O2; a
@@ -2199,6 +2315,13 @@ Test pure/deterministic functions from the include headers:
   Clang they do not and the reconciliation reclaims the two stale records at the
   marker's enter (it used to be skipped under Clang, where the drift was a
   documented limitation).
+- `ExceptionUnwindTest.TriesOfALoopThatCatchesAreSiblings` — the same driver's
+  `exception_loop()` calls `loop_parse()` three times from one place, and each call
+  ends in an exception thrown by `loop_checked()`, which is `always_inline` and so
+  inlined into `loop_parse()` in every build type. The three tries must sit at depth
+  2 with their inlined frame at 3, and the call after the loop at 2. GCC runs the
+  exit hooks while the exception unwinds; with Clang the records stay, and without
+  the rule on hook calls the tries sat at depths 2, 4 and 6.
 - `LongjmpTest.CallsAfterAJumpSitAtTheirTrueDepth` — runs
   `cslg_longjmp_traced_program`: a `longjmp` over two instrumented frames followed
   by a call at the jumper's level, and a retry loop whose leaf jumps out three times
@@ -2206,6 +2329,12 @@ Test pure/deterministic functions from the include headers:
   records are reclaimed at the next hook on both compilers, in the default build.
   (`CSLG_COMPILER_IS_GNU` still exists for the LOG_EXCEPTIONS tests that expect
   GCC's measured, marked durations on unwound frames.)
+  `LongjmpTest.CallsAfterAJumpSitAtTheirTrueDepthWithoutDebugInformation` asks the same
+  of the program after `objcopy --strip-debug` (a post-build copy,
+  `cslg_longjmp_traced_program_without_debug_info`): the three tries of the retry loop
+  are told from a running inline host by their hook call, which the symbol table shows
+  to stand in the tried function's own code. Without the rule on hook calls they sat
+  at depths 2, 3 and 4.
 - `StrayExitTest.ExitHookWithoutARecordLeavesTheOtherFramesAlone` — runs
   `cslg_stray_exit_traced_program`: `stray_host()` calls `__cyg_profile_func_exit` by
   hand for a function that never entered, then calls `stray_child()`. The child must
@@ -2241,15 +2370,22 @@ Test pure/deterministic functions from the include headers:
   retry loop through both, three siblings; J is H with both calls on one source
   line, the price that is left (the second function one level too deep with GCC
   until the host's next call, which the test expects, and at its depth with
-  Clang). Both fixtures assert the depth of every call and
+  Clang). K is a retry loop in which one overload only calls another of its name
+  and that one jumps out: three pairs of siblings, which only the hook call can say
+  (with GCC's bare names the chains read as if the function were inlined into
+  itself; without the rule on hook calls the tries sat at depths 2, 4 and 6 with GCC
+  and Clang alike, since the inlined overload's dead record lies on top of the
+  other's). Both fixtures assert the depth of every call and
   marker; the marks
-  fixture also that only the thirteen frames a `longjmp` left are marked (`~_`,
+  fixture also that only the nineteen frames a `longjmp` left are marked (`~_`,
   `[~ unwound ]`), that no placeholder stayed `[  pending ]`, and that the durations
-  of the three nested frames of A are ordered. On the unfixed code all four fail
+  of the three nested frames of A are ordered. On the code before the first fix all four fail
   with GCC 13.3 and 16.2 (depths `{1, 0, 0}` for the three `started` calls) and pass
   with Clang. Without the namesake rule three of the four fail with GCC on scenario
-  G; without its retry exception two fail on scenario I (depths `{2, 4, 6}`); without
-  the comparison of the inlined copies two fail on scenario H.
+  G; without the comparison of the inlined copies two fail on scenario H. (Scenario
+  I failed without the namesake rule's retry exception, depths `{2, 4, 6}`, until
+  the rule on hook calls: its outer function now proves its earlier frame dead
+  before the chains are read.)
 - `InlinedStdHostTest` (1 test, default library) and `InlinedStdHostMarksTest` (2 tests,
   LOG_EXCEPTIONS + LOG_ELAPSED variant) — drive `inlined_std_host_traced_program.cpp`,
   compiled at -O2. Scenario A: `StdHostQueue::empty()` inlines `std::queue::empty()`
@@ -2547,6 +2683,18 @@ Test pure/deterministic functions from the include headers:
   function sits under that function, the host's next call beside it, no line is
   marked. With a parent taken from the symbol table the seven inlined functions were
   marked `~_` and their callees sat one level too shallow.
+  (The driver's retry loop, whose leaf is inlined, is not asked about there: without
+  debug information nothing shows the leaf's hook call as its own, and its three
+  tries are a staircase, as before the rule on hook calls.)
+- `HandCalledHooksTest` (2 tests) — `cslg_hand_called_hooks_traced_program`:
+  `run_script()` calls the two hooks by hand, each from one place, for the functions
+  of a small script whose `fact()` calls itself three levels deep and then `print()`;
+  the machine does not recurse, so every enter comes through one hook call at one
+  stack level with the same arguments while the outer frames run. The script's frames
+  must sit at depths 1, 2, 3, 4 and `print()` at 5, then the next `fact()` at 1 again:
+  for the program as built and for its copy without debug information
+  (`_without_debug_info`, made after the build). With a rule that takes every hook
+  call for the compiler's, all five `fact()` lines sat at depth 1.
 - `StrippedExecutableTest` (3 tests) — the traced program after `strip --strip-all`
   with a `.gnu_debuglink` debug file next to it, produced by `cslg_keep_debug_info()`
   before the strip (trace equal to the default build's, no warning); stripped the way
@@ -2967,3 +3115,13 @@ The project evolved through these milestones (earliest first):
     A frame's parent is taken from a call site's function only when the debug
     information names it: the symbol table's name is the physical function's, and
     acting on it reclaimed the record of an inlined function that was making a call.
+    A frame that enters through the hook call a record of its level came through
+    proves that record dead, and what lies above it, where the hook call is known to be
+    the entering function's own: the tries of a retry loop are siblings also where a
+    function inlined into the retried one left with it (with Clang: a loop that catches
+    what its body throws), for a function that is not inlined in a program without
+    debug information, and through an overload that calls another.
+    An independent review of the three changes found two cases in which their first
+    versions were worse than the code before (ranges that discarded sections leave in
+    the debug information of a position-independent file, hooks called by hand from one
+    place); both were corrected before the changes went in, and each has a test.

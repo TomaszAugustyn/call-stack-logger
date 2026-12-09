@@ -164,6 +164,25 @@ add_executable(cslg_longjmp_traced_program longjmp_traced_program.cpp)
 target_compile_features(cslg_longjmp_traced_program PRIVATE cxx_std_17)
 target_link_libraries(cslg_longjmp_traced_program PRIVATE callstacklogger_instrumented)
 cslg_apply_sanitizers(cslg_longjmp_traced_program)
+# The same program without its debug information (the symbol table stays): its
+# retry loop must be drawn right all the same (see LongjmpTest).
+add_custom_command(TARGET cslg_longjmp_traced_program POST_BUILD
+    COMMAND objcopy --strip-debug $<TARGET_FILE:cslg_longjmp_traced_program>
+            $<TARGET_FILE:cslg_longjmp_traced_program>_without_debug_info
+    COMMENT "Copying cslg_longjmp_traced_program without its debug information")
+
+# Hand-called-hooks driver: a program that calls the two hooks itself, from one
+# place, for frames of its own making. A second entry through that hook call
+# is no sign of a frame that was left (see HandCalledHooksTest). With a copy
+# without debug information, where the symbol table has to show it.
+add_executable(cslg_hand_called_hooks_traced_program hand_called_hooks_traced_program.cpp)
+target_compile_features(cslg_hand_called_hooks_traced_program PRIVATE cxx_std_17)
+target_link_libraries(cslg_hand_called_hooks_traced_program PRIVATE callstacklogger_instrumented)
+cslg_apply_sanitizers(cslg_hand_called_hooks_traced_program)
+add_custom_command(TARGET cslg_hand_called_hooks_traced_program POST_BUILD
+    COMMAND objcopy --strip-debug $<TARGET_FILE:cslg_hand_called_hooks_traced_program>
+            $<TARGET_FILE:cslg_hand_called_hooks_traced_program>_without_debug_info
+    COMMENT "Copying cslg_hand_called_hooks_traced_program without its debug information")
 
 # Stray-exit driver: calls the exit hook by hand for a function that was never
 # entered. An exit that finds no record of its frame must leave the other
@@ -659,6 +678,9 @@ target_compile_definitions(cslg_integration_tests PRIVATE
     FILTERED_OVERFLOW_PROGRAM_PATH="$<TARGET_FILE:cslg_filtered_overflow_program>"
     EXCEPTION_TRACED_PROGRAM_PATH="$<TARGET_FILE:cslg_exception_traced_program>"
     LONGJMP_TRACED_PROGRAM_PATH="$<TARGET_FILE:cslg_longjmp_traced_program>"
+    LONGJMP_TRACED_PROGRAM_WITHOUT_DEBUG_INFO_PATH="$<TARGET_FILE:cslg_longjmp_traced_program>_without_debug_info"
+    HAND_CALLED_HOOKS_PROGRAM_PATH="$<TARGET_FILE:cslg_hand_called_hooks_traced_program>"
+    HAND_CALLED_HOOKS_PROGRAM_WITHOUT_DEBUG_INFO_PATH="$<TARGET_FILE:cslg_hand_called_hooks_traced_program>_without_debug_info"
     STRAY_EXIT_PROGRAM_PATH="$<TARGET_FILE:cslg_stray_exit_traced_program>"
     SPLIT_FUNCTION_PROGRAM_PATH="$<TARGET_FILE:cslg_split_function_traced_program>"
     SPLIT_FUNCTION_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH="$<TARGET_FILE:cslg_split_function_traced_program_log_exceptions_elapsed>"

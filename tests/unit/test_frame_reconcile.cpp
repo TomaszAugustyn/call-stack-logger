@@ -461,6 +461,146 @@ TEST(FrameReconcileTest, DeadRecordsAboveMatchIsZeroWithoutAMatchOrWhenTheMatchI
     EXPECT_EQ(instrumentation::dead_records_above_match(records.data(), records.size(), frame(1), only_a), 0u);
 }
 
+// -------- a frame entered again through the same hook call --------
+
+namespace {
+
+// A record with the place its enter hook was called from. The tracer's own
+// record has that field as well; the rule under test gets it through a
+// predicate, so the three-field Rec above stays as it is.
+struct HookRec {
+    const void* callee;
+    const void* caller;
+    const void* level;
+    const void* hook;
+};
+
+// Synthetic return addresses of enter hook calls: one per copy of a function.
+const void* const HOOK_HOST = ptr(0x4010);
+const void* const HOOK_LEAF = ptr(0x4110);
+const void* const HOOK_LEAF_SECOND_COPY = ptr(0x4210);
+const void* const HOOK_INNER = ptr(0x4310);
+const void* const HOOK_OTHER = ptr(0x4410);
+
+// What a frame of `callee`, called from `caller`, proves dead when it enters
+// at `level` through the hook call that returns to `hook`.
+std::size_t dead_from_same_hook_call(const std::vector<HookRec>& records, const void* callee,
+                                     const void* caller, const void* level, const void* hook) {
+    return instrumentation::dead_records_from_same_hook_call(
+            records.data(), records.size(), key(callee, caller, level),
+            [hook](const HookRec& record) { return record.hook == hook; });
+}
+
+} // namespace
+
+TEST(FrameReconcileTest, SameHookCallWithNoRecordsPopsNothing) {
+    EXPECT_EQ(dead_from_same_hook_call({}, FN_B, SITE_1, frame(1), HOOK_LEAF), 0u);
+}
+
+// A retry loop whose leaf is inlined into the host: [H(1), X(1)], and X is
+// entered again through its own hook call in H's physical frame. The earlier
+// X never reached its exit hook.
+TEST(FrameReconcileTest, ARecordFromTheSameHookCallAtTheSameLevelIsDead) {
+    const std::vector<HookRec> records = { { FN_A, SITE_1, frame(1), HOOK_HOST },
+                                           { FN_B, SITE_1, frame(1), HOOK_LEAF } };
+    EXPECT_EQ(dead_from_same_hook_call(records, FN_B, SITE_1, frame(1), HOOK_LEAF), 1u);
+}
+
+// The same loop with a leaf that is not inlined: [H(1), X(2)], and X is called
+// again from the same place. The level rule keeps a record with the entering
+// frame's level and caller, since a live inline host looks like that; the hook
+// call tells the two apart.
+TEST(FrameReconcileTest, AFrameCalledAgainFromTheSamePlaceLeavesItsEarlierRecordDead) {
+    const std::vector<HookRec> records = { { FN_A, SITE_1, frame(1), HOOK_HOST },
+                                           { FN_B, SITE_2, frame(2), HOOK_LEAF } };
+    EXPECT_EQ(instrumentation::dead_records_on_enter(records.data(), records.size(),
+                                                     key(FN_B, SITE_2, frame(2)), whole_stack()),
+              0u);
+    EXPECT_EQ(dead_from_same_hook_call(records, FN_B, SITE_2, frame(2), HOOK_LEAF), 1u);
+}
+
+// [H(1), X(1), Y(1), Z(1)]: Y ran inside X and Z inside Y when the jump left
+// all three. X enters again: the records above its earlier one go with it.
+TEST(FrameReconcileTest, EverythingAboveTheEarlierRecordIsDeadToo) {
+    const std::vector<HookRec> records = { { FN_A, SITE_1, frame(1), HOOK_HOST },
+                                           { FN_B, SITE_1, frame(1), HOOK_LEAF },
+                                           { FN_C, SITE_1, frame(1), HOOK_INNER },
+                                           { FN_C, SITE_1, frame(1), HOOK_OTHER } };
+    EXPECT_EQ(dead_from_same_hook_call(records, FN_B, SITE_1, frame(1), HOOK_LEAF), 3u);
+    // Entered through the hook call of the middle one, only that one and what
+    // lies above it are known to be dead.
+    EXPECT_EQ(dead_from_same_hook_call(records, FN_C, SITE_1, frame(1), HOOK_INNER), 2u);
+}
+
+// Two earlier records of the entering code cannot both be there where the rule
+// ran at every entry. Should it happen all the same, the lower one decides.
+TEST(FrameReconcileTest, TheLowestRecordFromTheHookCallDecides) {
+    const std::vector<HookRec> records = { { FN_A, SITE_1, frame(1), HOOK_HOST },
+                                           { FN_B, SITE_1, frame(1), HOOK_LEAF },
+                                           { FN_C, SITE_1, frame(1), HOOK_INNER },
+                                           { FN_B, SITE_1, frame(1), HOOK_LEAF } };
+    EXPECT_EQ(dead_from_same_hook_call(records, FN_B, SITE_1, frame(1), HOOK_LEAF), 3u);
+}
+
+// The same function inlined at two places of the host, or inlined into itself:
+// the record has the entering frame's callee, caller and level and came through
+// ANOTHER hook call. It may be the running outer copy, so this rule says
+// nothing; the inline chains decide.
+TEST(FrameReconcileTest, AnotherCopyOfTheFunctionIsNotProvenDead) {
+    const std::vector<HookRec> records = { { FN_A, SITE_1, frame(1), HOOK_HOST },
+                                           { FN_B, SITE_1, frame(1), HOOK_LEAF } };
+    EXPECT_EQ(dead_from_same_hook_call(records, FN_B, SITE_1, frame(1), HOOK_LEAF_SECOND_COPY), 0u);
+}
+
+// Recursion by calls: every level runs the same hook call in a frame of its
+// own. A record of another level is a frame further out, and it is running.
+TEST(FrameReconcileTest, TheSameHookCallAtAnotherLevelIsARunningFrame) {
+    const std::vector<HookRec> records = { { FN_B, SITE_2, frame(1), HOOK_LEAF },
+                                           { FN_B, SITE_2, frame(2), HOOK_LEAF } };
+    EXPECT_EQ(dead_from_same_hook_call(records, FN_B, SITE_2, frame(3), HOOK_LEAF), 0u);
+}
+
+// Only the records of the entering frame's level at the top are looked at: a
+// record below one of another level belongs to an outer physical frame.
+TEST(FrameReconcileTest, TheSearchForTheHookCallStaysInTheTopGroupOfTheLevel) {
+    const std::vector<HookRec> records = { { FN_B, SITE_1, frame(2), HOOK_LEAF },
+                                           { FN_A, SITE_3, frame(1), HOOK_HOST },
+                                           { FN_C, SITE_1, frame(2), HOOK_INNER } };
+    EXPECT_EQ(dead_from_same_hook_call(records, FN_B, SITE_1, frame(2), HOOK_LEAF), 0u);
+    // With the group's own records it is found.
+    const std::vector<HookRec> group = { { FN_A, SITE_3, frame(1), HOOK_HOST },
+                                         { FN_B, SITE_1, frame(2), HOOK_LEAF },
+                                         { FN_C, SITE_1, frame(2), HOOK_INNER } };
+    EXPECT_EQ(dead_from_same_hook_call(group, FN_B, SITE_1, frame(2), HOOK_LEAF), 2u);
+}
+
+// A hook call that two functions share (a compiler that moves identical call
+// sequences into one place could make one), or a record whose caller differs:
+// not the entering frame's code in the entering frame's physical frame.
+TEST(FrameReconcileTest, TheHookCallAloneIsNotEnough) {
+    const std::vector<HookRec> other_callee = { { FN_A, SITE_1, frame(1), HOOK_HOST },
+                                                { FN_C, SITE_1, frame(1), HOOK_LEAF } };
+    EXPECT_EQ(dead_from_same_hook_call(other_callee, FN_B, SITE_1, frame(1), HOOK_LEAF), 0u);
+    const std::vector<HookRec> other_caller = { { FN_A, SITE_1, frame(1), HOOK_HOST },
+                                                { FN_B, SITE_2, frame(1), HOOK_LEAF } };
+    EXPECT_EQ(dead_from_same_hook_call(other_caller, FN_B, SITE_1, frame(1), HOOK_LEAF), 0u);
+}
+
+// The host of a retry loop called again from the same place after a jump left
+// it and the leaf inlined into it: [C(0), H(1), X(1)], and H enters at level 1
+// through its own hook call. Its earlier record and the leaf's go, so the
+// leaf's next entry finds no record of an earlier run above the NEW host,
+// which is running.
+TEST(FrameReconcileTest, AHostCalledAgainTakesItsInlinedFramesAlong) {
+    std::vector<HookRec> records = { { FN_C, SITE_3, frame(0), HOOK_OTHER },
+                                     { FN_A, SITE_1, frame(1), HOOK_HOST },
+                                     { FN_B, SITE_1, frame(1), HOOK_LEAF } };
+    EXPECT_EQ(dead_from_same_hook_call(records, FN_A, SITE_1, frame(1), HOOK_HOST), 2u);
+    records.resize(1);
+    records.push_back({ FN_A, SITE_1, frame(1), HOOK_HOST });
+    EXPECT_EQ(dead_from_same_hook_call(records, FN_B, SITE_1, frame(1), HOOK_LEAF), 0u);
+}
+
 // -------- the inline chains around an enter hook's call --------
 
 namespace {

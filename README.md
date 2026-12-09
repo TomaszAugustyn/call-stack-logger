@@ -656,6 +656,20 @@ running shallower one. The hooks use that to reclaim what is gone:
   same level that was called from a different place (the frame's stack slot is
   being reused after a `longjmp`). They are popped before the new line is
   written, so the line lands at its true depth.
+- **At an enter through the hook call that a record of the same level came
+  through**, that record is dead as well, when the hook call is the one the
+  compiler wrote for the entering function. The record is then the same code,
+  run before in the same physical frame, and it is still on the stack, so its
+  exit hook never ran; from inside a function its first instruction is reached
+  again only by a call, which makes a deeper frame. Everything entered since
+  is dead with it. This keeps the tries of a retry loop beside each other, and
+  the rounds of a loop that catches what its body throws under Clang. The
+  tracer takes a hook call for the function's own when an inline chain names
+  the function there, or when the symbol table puts the call inside the
+  function; the second needs no debug information. A program that calls the
+  hooks by hand, from one place for frames of its own making (an interpreter
+  that traces its script's functions), has neither, and its frames are left
+  as they are.
 - **At every exit**, the hook looks for the record carrying its own callee,
   caller and level instead of blindly taking the top one; whatever sits above it
   is dead and is popped along. When no record carries the callee and the
@@ -830,13 +844,6 @@ spread of the numbers shown.
 
 What this does not cover, and what happens instead:
 
-- A frame that `longjmp`s out and is then called again **from the very same call
-  site** at the same level is reclaimed on re-entry, DWARF permitting: the
-  inline chain shows whether the re-entered function is a recursive inlined
-  copy of the stale record (kept) or a fresh activation (the stale record is
-  dead). Where the site has no DWARF location, or no chain read there names the
-  function, the record is kept until the frame containing the loop returns, with
-  one extra indentation level per iteration meanwhile.
 - **Two functions of one name with internal linkage, compiled by GCC**, both
   inlined into the same function and **called on the same source line**
   there: when the first is left by `longjmp` and the second is entered right
@@ -847,11 +854,6 @@ What this does not cover, and what happens instead:
   lines the two are told apart. Clang's debug information has a signature for
   every C++ function, so there it takes a function with C linkage among the
   two.
-- **A retry loop in which one overload does nothing but call another of the
-  same name**, both with internal linkage and compiled by GCC, is drawn as a
-  staircase, each try under the one before: the chain read after the hook call
-  starts inside the callee and reads as if the function were inlined into
-  itself.
 - **A program without debug information** (built without `-g`, or stripped
   down to its symbol table or to MiniDebugInfo) has no inline chains. The same
   goes for a program built with `-gsplit-dwarf` or with Clang's
@@ -861,7 +863,12 @@ What this does not cover, and what happens instead:
   exception, leaves a function that the optimizer inlined, nothing tells its
   record from that of an inlined function that is still running, so it stays
   until the function it was inlined into returns, and the lines in between sit
-  one level too deep for each such frame.
+  one level too deep for each such frame. One case needs no debug information:
+  a function that is not inlined and is called again from the same place, as
+  in a retry loop, since the symbol table is enough to see that its hook call
+  is its own. A function that was inlined into the loop's function has no such
+  proof, and neither has a loop the compiler unrolled, which has a hook call
+  of its own for every round; their tries are drawn each under the one before.
 - **Fibers and stackful coroutines** switch stacks within one thread. The
   tracer's frame stack interleaves their frames, and the level rules never
   touch them: they only ever compare frames on the thread's own stack (found

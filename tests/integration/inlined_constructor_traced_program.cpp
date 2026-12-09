@@ -24,10 +24,11 @@
  * another name than the debug information has for them, which the search of
  * the chains has to cope with. Scenarios G to J are two functions of one name
  * that the debug information cannot tell apart by their names: in G the one
- * that looks dead is running, in H, I and J it is dead.
+ * that looks dead is running, in H, I and J it is dead. Scenario K is a retry
+ * loop about which the chains say nothing, and the hook call does.
  *
  * The functions under test are inlined by the optimizer's own choice in A, B
- * and G (as in real code) and by always_inline in C, D, F, H, I and J. The
+ * and G (as in real code) and by always_inline in C, D, F, H, I, J and K. The
  * empty asm statement after a call keeps that call from becoming a tail call,
  * as in the other drivers.
  */
@@ -426,6 +427,52 @@ NOINLINE void con_marker_j() {
     std::puts("con_marker_j");
 }
 
+// --- K. a retry loop in which one overload only calls another of its name ---
+// con_attempt(int) does nothing but call con_attempt(long), which is inlined
+// into it and leaves by longjmp; the host calls con_attempt(int) again from the
+// same place. The chain read behind the hook call of con_attempt(int) starts
+// inside the inlined callee, and GCC's DWARF has one bare name for the two
+// functions, so con_attempt reads as if it were inlined into itself: the
+// chains cannot say that the earlier frame is dead, and each try was drawn
+// under the one before. The hook call says it without them. A frame that
+// enters through the hook call an earlier record came through, in the same
+// physical frame, is the same code run again, and that record never reached
+// its exit hook.
+
+namespace {
+
+ALWAYS_INLINE void con_attempt(long value) {
+    con_sink = con_sink + static_cast<int>(value);
+    if (value >= 0) {
+        longjmp(con_retry_buffer, 1);
+    }
+}
+
+NOINLINE void con_attempt(int value) {
+    con_attempt(static_cast<long>(value));
+    __asm__ volatile("");
+}
+
+} // namespace
+
+NOINLINE void con_attempt_after() {
+    std::puts("con_attempt_after");
+}
+
+NOINLINE void con_attempt_host(int value) {
+    volatile int attempts = 0;
+    setjmp(con_retry_buffer);
+    if (attempts < 3) {
+        attempts = attempts + 1;
+        con_attempt(value);
+    }
+    con_attempt_after();
+}
+
+NOINLINE void con_marker_k() {
+    std::puts("con_marker_k");
+}
+
 // clang-format on
 
 int main(int argc, char**) {
@@ -462,5 +509,7 @@ int main(int argc, char**) {
     con_marker_i();
     con_lap_host(argc);
     con_marker_j();
+    con_attempt_host(argc);
+    con_marker_k();
     return 0;
 }

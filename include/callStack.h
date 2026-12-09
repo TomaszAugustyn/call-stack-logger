@@ -347,10 +347,13 @@ private:
     /// inlined copy it is: a hash of the call sites DWARF records for the copy
     /// and for every copy around it, outward (InlinedCopies::numbers). 0 for
     /// the outermost function, which is no copy, and where a call site is
-    /// missing. Must be called with s_resolver_mutex held.
+    /// missing. `symbol_value`, when given, gets the start address of the
+    /// symbol table's function at `address` (0 when it has none). Must be
+    /// called with s_resolver_mutex held.
     NO_INSTRUMENT
     static std::vector<ChainFunction> read_chain_functions(const ObjectFile& object, void* address,
-                                                           std::vector<std::uint64_t>* numbers = nullptr);
+                                                           std::vector<std::uint64_t>* numbers = nullptr,
+                                                           uintptr_t* symbol_value = nullptr);
 
     NO_INSTRUMENT
     static std::string get_argv0();

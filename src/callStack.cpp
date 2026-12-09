@@ -933,9 +933,14 @@ const std::vector<std::string>* addressResolver::resolve_inline_chain(void* addr
 }
 
 std::vector<ChainFunction> addressResolver::read_chain_functions(const ObjectFile& object, void* address,
-                                                                 std::vector<std::uint64_t>* numbers) {
+                                                                 std::vector<std::uint64_t>* numbers,
+                                                                 uintptr_t* symbol_value) {
     std::vector<ChainFunction> chain;
-    const std::vector<DwarfEntry> entries = look_up(object, address).entries;
+    const Lookup lookup = look_up(object, address);
+    if (symbol_value != nullptr) {
+        *symbol_value = lookup.symbol_value;
+    }
+    const std::vector<DwarfEntry>& entries = lookup.entries;
     if (numbers == nullptr) {
         for (const DwarfEntry& entry : entries) {
             if (!entry.function.empty()) {
@@ -1013,8 +1018,15 @@ const InlineEnterEvidence* addressResolver::resolve_enter_site(void* hook_site, 
         if (site_object != nullptr && callee_object != nullptr) {
             const Lookup at_entry = look_up(*callee_object, callee);
             const ChainFunction& function = function_at_entry(at_entry);
-            add_inline_reading(evidence, read_chain_functions(*site_object, inside_call), function);
+            uintptr_t function_at_call = 0;
+            add_inline_reading(evidence,
+                               read_chain_functions(*site_object, inside_call, nullptr, &function_at_call),
+                               function);
             add_inline_reading(evidence, read_chain_functions(*site_object, hook_site), function);
+            // The symbol table's function at the hook call starts at the
+            // callee: the call stands in the entering function's own code.
+            evidence.hook_call_in_function =
+                    function_at_call != 0 && function_at_call == reinterpret_cast<uintptr_t>(callee);
         }
         it = enter_site_cache().emplace(hook_site, std::move(evidence)).first;
     }

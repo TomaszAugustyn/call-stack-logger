@@ -103,9 +103,8 @@ NO_INSTRUMENT inline bool same_activation_site(const Record& record, const Frame
 //     level and reads the host's return address as `caller`; that shape is a
 //     live inline host (or a recursive inlined copy). A dead frame re-called
 //     from the very same call site (a setjmp/longjmp retry loop) has that
-//     shape too and is kept as well; it is reclaimed when its host exits (see
-//     exiting_record_index), costing one level of extra indentation until
-//     then, never a wrong pairing.
+//     shape too and is kept here; the hook call it came through tells it
+//     from the other two (see dead_records_from_same_hook_call).
 // The scan stops at the first record that is neither, and does nothing at all
 // when the entering frame or the record examined is off the thread stack.
 template <class Record>
@@ -427,6 +426,54 @@ NO_INSTRUMENT inline std::size_t dead_records_above_match(const Record* records,
     return 0;
 }
 
+// Number of records at the top of the stack that a frame entering through the
+// hook call of one of them proves dead: that record and every record above it.
+//
+// `from_this_hook_call(record)` says whether the record's enter hook was called
+// from the place the entering frame's hook is being called from (the tracer
+// compares the hooks' return addresses). Such a place belongs to one copy of
+// one function: the function's own code, or one copy of it inlined into
+// another function. A record from that place at the entering frame's level is
+// an earlier run of the same code in the same physical frame. Its exit hook
+// has not run, or the record would be gone, and it cannot be running still:
+// from inside a function its first instruction is reached again only by a
+// call, and a call makes a deeper frame with another level. (Where the
+// compiler inlines a function into itself, every level is a copy of its own
+// with a hook call of its own.) So the earlier run was left by a longjmp, or
+// by an exception that ran no exit hook.
+//
+// The records above it are dead as well. A frame of this level that runs now
+// contains this hook call, so its code ran when the earlier record was made,
+// too. If that was the frame itself, its record lies below. If it was an
+// earlier run of the frame's code, this rule reclaimed that run's record, and
+// everything above it, when the frame was entered.
+//
+// All of this is about a hook call the COMPILER wrote for the entering
+// function. A program may call the hooks itself, from one place, for frames
+// of its own making (an interpreter that traces its script's functions, a
+// loop that runs tasks): there a frame enters through the hook call of a
+// frame that is still running. So the caller acts on the answer only where
+// the hook call is known to be the entering function's own: the debug
+// information's inline chains name the function there, or the symbol table
+// puts the call inside the function (InlineEnterEvidence::names_function,
+// hook_call_in_function). The second needs no debug information, which makes
+// this the one rule for frames of one level that works without it, for a
+// function that is not inlined. The caller also makes sure that key.level
+// lies on the thread's own stack.
+template <class Record, class FromThisHookCall>
+NO_INSTRUMENT inline std::size_t dead_records_from_same_hook_call(const Record* records, std::size_t count,
+                                                                  const FrameKey& key,
+                                                                  FromThisHookCall from_this_hook_call) {
+    std::size_t dead = 0;
+    for (std::size_t i = count; i > 0 && records[i - 1].level == key.level; --i) {
+        // The hook call first: it differs for nearly every record looked at.
+        if (from_this_hook_call(records[i - 1]) && same_activation_site(records[i - 1], key)) {
+            dead = count - (i - 1);
+        }
+    }
+    return dead;
+}
+
 // One function as the debug information names it: an entry of an inline chain,
 // or the function a hook reports as entered (named at its entry address).
 struct ChainFunction {
@@ -495,6 +542,14 @@ struct InlineEnterEvidence {
     // namesake_may_be_running. Empty when every occurrence was found by its
     // signature.
     std::string found_by_base;
+    // The enter hook's call stands in the entering function's own code: the
+    // symbol table's function at the call starts at the callee. That is a
+    // function that was not inlined there, and it needs no debug information
+    // to know. With names_function it answers whether the hook call is the
+    // one the compiler wrote for this function; a program that calls the
+    // hooks by hand, from one place for frames of its own making, has
+    // neither (see dead_records_from_same_hook_call).
+    bool hook_call_in_function = false;
 };
 
 // Adds what one inline chain (innermost first) says about `function`, the
