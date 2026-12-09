@@ -154,8 +154,8 @@ Address resolution happens in stages (implemented in `src/callStack.cpp`):
    are passed by variable name, since C code has `;` in it). The
    downloaded tree stays untouched and its SHA-256 check stays as it is; the
    copies lie under `_deps/`, so the coverage filter drops them like the rest.
-   libbacktrace's own repository had none of the corrections on 3 December 2026
-   (its `dwarf.c` and `elf.c` were identical to the pinned ones).
+   libbacktrace's own repository had none of the corrections on 9 December 2026
+   (its head was still the pinned commit).
    (1) `read_lnct()` in `dwarf.c`, the reader of DWARF 5 line tables, joins a file
    entry's directory and path without looking whether the path is already
    complete; the reader for DWARF 2 to 4 in the same file checks
@@ -221,6 +221,107 @@ Address resolution happens in stages (implemented in `src/callStack.cpp`):
    two files is compiled. That directory is a PRIVATE include directory of
    `cslg_libbacktrace`. Pinned by `ZlibInflateTest` (unit tests, through
    libbacktrace's own test entry point `backtrace_uncompress_zdebug()`).
+   (4) `resolve_unit_addrs_overlap()` in `dwarf.c`, which prepares the list of
+   all compilation units' address ranges for the search. `dwarf_lookup_pc()`
+   finds an address's unit with `bsearch` in ONE list of every unit's ranges,
+   sorted by start address and, among equal starts, the longer range first. It
+   takes the last entry that starts at or before the address; when that entry
+   ends before the address it looks on only among the entries with the same
+   start, and then gives up. That is enough as long as no range lies inside
+   another. Ranges do lie inside each other in any program whose source files
+   share a template or an inline function: every file's unit compiles a copy,
+   the linker keeps one, and where a discarded copy has the kept one's size GNU
+   ld points that unit's range list and line table at the kept copy (otherwise
+   at address 0). Several units then list the same range. A unit's adjacent
+   ranges are also merged into one when they are read (`add_unit_addr()`), and
+   GCC at -O0 puts functions back to back, so one unit has the range of the
+   shared function alone, another that function and its neighbours as one
+   range, and the unit whose copies were kept one range over all of them: the
+   ranges nest in several levels. For nested ranges upstream has a pass that
+   inserts, behind a nested range, a "fill" entry for the rest of the range
+   around it (added for its issue 137). The pass misses three layouts.
+   (a) Behind a nested range that has ranges nested inside it in turn there is
+   no fill: the gap is looked at before the function calls itself for the
+   ranges inside, and not after it returns. (b) When the list ends inside a
+   nested range, the inner call returns without moving the caller's read and
+   write positions; the caller walks the same entries again and writes over the
+   fills. (c) The check that decides whether the pass runs at all only sees a
+   range that starts AFTER the range around it; where the only nested ranges
+   start at the same address as the longer one, nothing is done. An address in
+   such a place is not found, and `backtrace_pcinfo()` reports no file, line 0
+   and no function: the call site reads `function:???` with a name from the
+   symbol table, although the debug information has the file and the line.
+   Clang aligns functions to 16 bytes, and so does GCC at -O2, so a unit's
+   ranges rarely merge there, and optimized builds inline most shared
+   functions: both were hardly affected.
+   The copy calls `cslg_resolve_unit_addrs_overlap()` instead, from
+   `third_party/libbacktrace/cslg_unit_addrs_overlap.h`, a project file that the
+   copy includes by its complete path in front of `build_dwarf_data()` (it is a
+   function and not a line or two, and it needs `dwarf.c`'s private types).
+   Upstream's two functions stay in the copy, unused. It goes through the
+   sorted list once with a stack of the ranges that have started, the latest
+   on top: behind the ranges of one start address, the stretch up to the next
+   start address gets entries from the stack, the range that started last
+   first, each up to where it ends. Afterwards, for every address that some
+   range covers, the last entry starting at or before it covers it, whatever
+   the shape of the overlap (nested, nested several times, starting together,
+   ending together, overlapping in part); where ranges nest, the unit chosen
+   is the innermost, as upstream chose. A first attempt that repaired the three
+   cases in upstream's function was wrong for ranges that overlap in part: it
+   hid a range upstream found, which the random layouts of the unit test
+   showed.
+   Not every entry is a range of code, which is why the function gets the
+   file's load address. (i) A section the linker discarded (`--gc-sections`,
+   or a copy of an inline function it did not keep and could not point at the
+   kept one, because the sizes differ) leaves a range that starts at a fixed
+   value: 0 with GNU ld and gold, 1 with GNU ld in `.debug_ranges`, -1 or -2
+   with lld. libbacktrace adds the load address like to any other, so in a
+   position-independent file the range lies over the first bytes of the image.
+   Taken for a range that "started earlier and has not ended", it would fill
+   every stretch that no unit describes (code compiled without `-g`,
+   assembler, the C runtime's start files) with the discarded function's unit,
+   and the trace would show a file, a line and a NAME that are not in the
+   program. The first version of the function did that, and in more files
+   than upstream: its check for "is there an overlap at all" is true as soon
+   as two sections of different length were discarded. The independent review
+   found it (`on_event()  (called from: gc_unused.cpp:75)` where the code
+   before printed `run_callback(void (*)()):???`). It takes a
+   position-independent file, which Ubuntu's compilers build by default and
+   Fedora's do not, a discarded function that is longer than the distance from
+   the file's start to the code, and code that no unit describes; no program
+   of the suite had all three, so every run had passed. Such a range now stays where it
+   is, as upstream leaves it, does not count as an overlap, and is never a
+   source for an inserted entry. It is not taken out, because
+   `add_unit_addr()` may have merged a real range into it that happened to
+   start where it ends, and the entry does not say. (ii) A range that ends at
+   or before its start covers nothing and would break the pass; such entries
+   are taken out first.
+   NOT corrected, in the pinned code as in the copy (same review, its
+   reproducers are in the hand-over of the change): a left-over range still
+   answers for an address that lies in front of every described range, and a
+   unit's FUNCTION ranges and LINE rows of discarded sections are read like
+   any others, so live code within the first bytes of a position-independent
+   file (as many as the longest discarded function of the same unit has) can
+   get that function's lines although the debug information is complete.
+   Dropping what starts at those four values when it is read would cure all
+   three; it means changing three more places of `dwarf.c`.
+   Measured on the reference host (GCC 16.2, Debug builds) with a scanner that
+   asks the old and the new libbacktrace and binutils' `addr2line` about the
+   last byte of every call instruction of a binary, the address the tracer
+   looks up for a call site. Of the call sites `addr2line` has a line for,
+   libbacktrace found none for 1,780 of 23,208 in a small service on spdlog,
+   916 of 17,786, 265 of 13,009 and 284 of 6,015 in yaml-cpp's tools `parse`,
+   `read` and `sandbox`, and 1,291 of 30,741 in spdlog's example: 4,536 of
+   90,759 (5.0 %). In the 60 binaries of this project's own Debug build it was
+   817 of 232,455, in ten of them. With the correction every one is found,
+   none with another line than `addr2line` gives, and no answer of the old
+   code changed. In the traces that showed it, 5,201 of the service's 61,657
+   call lines and 15,231 of the 136,106 of a run of yaml-cpp's `parse` had lost
+   their call site; what is left in each is the one line of `main`, called
+   from libc. The same programs at RelWithDebInfo lost almost none (2 of
+   31,137 call sites in `parse` built by Clang, none built by GCC).
+   Pinned by `UnitRangesTest` (unit tests, through `dwarf.c`'s own functions),
+   by `SharedInlineFunctionsTest` and by `DiscardedSectionTest`.
    Seen by an independent review on the way and NOT corrected, all in the
    pinned code as much as in the copy: the zstd reader mis-reads some valid
    frames with very few distinct byte values at some alignments (wrong output,
@@ -1342,6 +1443,7 @@ call-stack-logger/
 |   |-- libbacktrace/
 |       |-- CMakeLists.txt      # FetchContent download of the pinned commit (SHA-256 checked), the corrected copies of dwarf.c and elf.c, static library cslg_libbacktrace
 |       |-- LICENSE             # libbacktrace's BSD-3-Clause license text
+|       |-- cslg_unit_addrs_overlap.h # Part of the corrected dwarf.c: makes the list of all units' address ranges searchable where they overlap
 |       |-- config/config.h     # Hand-written configuration (replaces the configure script's output)
 |       |-- config/backtrace-supported.h
 |       |-- config/cslg_backtrace_rename.h # cslg_vendored_ prefix for every libbacktrace function (a static link with another copy)
@@ -1369,6 +1471,8 @@ call-stack-logger/
 |   |   |-- test_trace_file_path.cpp # Tests for resolve_base_trace_path + make_absolute_trace_path + build_trace_filename
 |   |   |-- test_zlib_inflate.cpp # Tests for the zlib inflater of the vendored libbacktrace (the corrected copy of elf.c)
 |   |   |-- zlib_inflate_hook.c # C file that hands a compressed section to that inflater through libbacktrace's test entry point
+|   |   |-- test_unit_ranges.cpp # Tests for the unit lookup of the vendored libbacktrace where units' address ranges overlap (the corrected copy of dwarf.c)
+|   |   |-- unit_ranges_hook.c  # C file that includes the corrected dwarf.c and asks its own functions which unit an address belongs to
 |   |-- integration/
 |       |-- CMakeLists.txt      # Traced programs + integration test runner
 |       |-- traced_program.cpp  # Instrumented single-threaded program for testing
@@ -1402,6 +1506,14 @@ call-stack-logger/
 |       |-- separate_debug_lib.cpp  # Instrumented shared lib whose DWARF moves to a .gnu_debuglink file post-build
 |       |-- compressed_debug_lib.cpp # Instrumented shared lib built with -gz=zlib / -gz=zstd (CDL_NAME prefixes the symbols)
 |       |-- debug_objects_traced_program.cpp # Instrumented; calls into the two libraries above
+|       |-- shared_inline_functions.h # Three inline functions that several source files of one program use
+|       |-- shared_inline_traced_program.cpp # Instrumented; main file of that program (its copies of the shared functions are the ones the linker keeps)
+|       |-- shared_inline_user_of_all.cpp # Uses all three shared functions: its unit lists them as one address range
+|       |-- shared_inline_user_of_one.cpp # Uses the middle one: its unit's range lies inside the other units' ranges
+|       |-- shared_inline_note.cpp  # The function the shared ones call, in a file of its own so that every copy of them is the same
+|       |-- discarded_section_traced_program.cpp # Instrumented, position-independent, linked with --gc-sections; main file
+|       |-- discarded_section_plain_caller.cpp # Compiled without debug information: code that no compilation unit describes
+|       |-- discarded_section_unused.cpp # Two functions nothing calls, one very long; the linker discards them and their ranges stay in the debug information
 |       |-- add_minidebuginfo.sh  # Strips a binary the way Fedora does: MiniDebugInfo (.gnu_debugdata) instead of the symbol table
 |       |-- other_libbacktrace.c # Stand-ins for a second libbacktrace's public functions (abort when called)
 |       |-- damaged_objects_traced_program.cpp # Instrumented; deleted, planted, truncated and malformed plugin copies, FIFOs under debug-file names, addresses in no object
@@ -1932,6 +2044,26 @@ Test pure/deterministic functions from the include headers:
   `elf.c` the first test fails for each of the four streams at exactly that position,
   and a build with the address sanitizer reports the read past the input in the cut
   test, as it does with the first of the two changes alone.
+- `test_unit_ranges.cpp` (`UnitRangesTest`, 15 tests) — which compilation unit the
+  vendored libbacktrace finds for an address when units' address ranges overlap.
+  `unit_ranges_hook.c`, a C file in a static library of its own
+  (`cslg_unit_ranges_hook`), includes the corrected copy of `dwarf.c` (configure hands
+  it the path; the one external function of that file is renamed so that the library's
+  own copy stays the only one) and runs the file's own functions on made-up ranges:
+  `add_unit_addr()` for each range in order, the sort with `unit_addrs_compare`, the
+  function under test, then `dwarf_lookup_pc()` for each address, with units that
+  have an empty line table and a name that points back at them. The tests are layouts
+  written out (units that share no code, a unit's adjacent ranges, one range inside
+  another, the three layouts upstream's pass missed, several units with one range,
+  ranges that overlap in part, an address no unit covers) and 20,000 random layouts
+  of two kinds, compared with a search through all ranges that models the merging of
+  adjacent ranges. Four more are about entries that are no ranges of code (the hook
+  takes the file's load address for them): two discarded sections' ranges over two
+  units' real code, where the addresses between and behind the real ranges must stay
+  unknown; the four values linkers write for a discarded section; a range that ends
+  before it starts; and 20,000 random layouts of real code with such entries mixed
+  in, where an address behind the start of some range of code that no range of code
+  covers has to stay unknown. Against the pinned `dwarf.c` nine of the fifteen fail.
 
 ### Integration Tests (`tests/integration/`)
 
@@ -1986,7 +2118,11 @@ Test pure/deterministic functions from the include headers:
   `cslg_inlined_std_host_traced_program_log_exceptions_elapsed` (instrumented at -O2;
   std functions as inline hosts, against the same two libraries),
   `cslg_traced_test_program_remapped` (the traced program compiled with
-  `-fdebug-prefix-map`), `cslg_global_dtor_traced_program` (instrumented; a global
+  `-fdebug-prefix-map`), `cslg_shared_inline_traced_program` (instrumented; three
+  source files that share inline functions), `cslg_discarded_section_traced_program`
+  (instrumented; a position-independent executable linked with `--gc-sections`, with
+  one source file compiled without debug information),
+  `cslg_global_dtor_traced_program` (instrumented; a global
   object's destructor calls traced code during exit() — both its ctor window,
   pre-trace_begin, and its dtor window, post-trace_shutdown, must be silent no-ops),
   `cslg_dlopen_plugin` (instrumented shared library, not linked) with
@@ -2333,6 +2469,37 @@ Test pure/deterministic functions from the include headers:
   it), which `IntegrationTest.CallSitesNameTheSourceFileItself` then catches: every call
   site inside `traced_program.cpp` must resolve (`realpath`) to that file and contain
   no `//`.
+- `SharedInlineFunctionsTest.CallSitesBehindSharedFunctionsKeepTheirLines` —
+  `cslg_shared_inline_traced_program` is three source files that use the inline
+  functions of `shared_inline_functions.h`: the main file all three, a second file all
+  three, a third the middle one. The linker keeps the main file's copies, and the three
+  units list them as one range, as one range again, and as a range inside those two;
+  `only_here()` of the main file lies behind them, where the uncorrected libbacktrace
+  finds no unit. The shared functions call `shared_note()`, defined in a file of its
+  own so that every copy of them is byte for byte the same (GNU ld points a unit at
+  the kept copy only when the discarded one has its size). Of the 19 calls, only
+  `main`'s own call site (in libc) may lack a line: seven notes are called from the
+  header, one from the main source. Against the pinned `dwarf.c` the note called by
+  `only_here()` reads `(called from: only_here(int):???)`, in a GCC build without
+  optimization: 5 of the program's call sites are lost there. Clang, and GCC at -O2,
+  align functions, so a unit's ranges do not merge and the layout does not arise; in
+  those builds the test passes either way.
+- `DiscardedSectionTest.CodeWithoutDebugInformationIsNotNamedAfterADiscardedFunction`
+  — `cslg_discarded_section_traced_program` is three source files built with `-fPIE
+  -ffunction-sections` and linked with `-pie -Wl,--gc-sections`: the main file with
+  debug information, `discarded_section_plain_caller.cpp` without it (`-g0` as a
+  source property, behind the target's `-g`), and `discarded_section_unused.cpp` with
+  two hidden functions that nothing calls, one of them over 100 KB long. The linker
+  drops both, and their ranges stay in the debug information at address 0, over the
+  first bytes of the file's image, where `run_callback()` of the file without debug
+  information lies. The test first requires that `nm` no longer lists the long
+  function, then that the trace names `run_callback(void (*)())`, that its two calls
+  read `(called from: run_callback(void (*)()):???)`, and that no line contains
+  "unused". With a list of unit ranges that takes a discarded section's range for
+  code the line read `long_unused(unsigned long)` and the two call sites named
+  `discarded_section_unused.cpp`: in all four configurations with the first version
+  of `cslg_resolve_unit_addrs_overlap()`, and with GCC without optimization with the
+  pinned `dwarf.c` too, where upstream's own pass runs.
 - `StrippedExecutableTest` (3 tests) — the traced program after `strip --strip-all`
   with a `.gnu_debuglink` debug file next to it, produced by `cslg_keep_debug_info()`
   before the strip (trace equal to the default build's, no warning); stripped the way
@@ -2744,3 +2911,9 @@ The project evolved through these milestones (earliest first):
     function was found in a chain by that name alone and the record may be the inlined
     copy the chain entry was: with GCC's bare names a running host of the same name was
     taken for the entering function.
+15. Fixes found by tracing spdlog and yaml-cpp in Debug builds (December 2026).
+    `dwarf.c` is compiled from a copy that prepares the list of all units' address
+    ranges with a function of the project's own: where source files share a template or
+    an inline function the ranges lie inside each other, and libbacktrace found no unit
+    for an address in three such layouts, so 8 to 11 % of a Debug trace's call sites
+    read `function:???`.

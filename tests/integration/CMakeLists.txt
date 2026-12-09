@@ -557,6 +557,41 @@ target_compile_options(cslg_traced_test_program_remapped PRIVATE
 target_link_libraries(cslg_traced_test_program_remapped PRIVATE callstacklogger_instrumented)
 cslg_apply_sanitizers(cslg_traced_test_program_remapped)
 
+# Four source files that share inline functions, the main one first on the
+# link line. The linker keeps one copy of each shared function, and GNU ld
+# points the other files' debug information at it, so several compilation
+# units list one address range; libbacktrace then has ranges inside ranges to
+# sort out, and a function behind them was not found (see
+# SharedInlineFunctionsTest). The order of the sources is the order on the
+# link line and matters: the first file's copies are the ones that are kept.
+add_executable(cslg_shared_inline_traced_program
+    shared_inline_traced_program.cpp
+    shared_inline_user_of_all.cpp
+    shared_inline_user_of_one.cpp
+    shared_inline_note.cpp)
+target_compile_features(cslg_shared_inline_traced_program PRIVATE cxx_std_17)
+target_link_libraries(cslg_shared_inline_traced_program PRIVATE callstacklogger_instrumented)
+cslg_apply_sanitizers(cslg_shared_inline_traced_program)
+
+# Discarded-section driver: a position-independent executable linked with
+# --gc-sections. One source file has no debug information, another has two
+# functions that nothing calls; the linker discards those, and their address
+# ranges stay in the debug information at address 0, over the first bytes of
+# the file's image (see DiscardedSectionTest). The order of the sources is the
+# order on the link line: the code without debug information comes early, where
+# the discarded long function's range reaches.
+add_executable(cslg_discarded_section_traced_program
+    discarded_section_traced_program.cpp
+    discarded_section_plain_caller.cpp
+    discarded_section_unused.cpp)
+target_compile_features(cslg_discarded_section_traced_program PRIVATE cxx_std_17)
+target_compile_options(cslg_discarded_section_traced_program PRIVATE -fPIE -ffunction-sections)
+target_link_options(cslg_discarded_section_traced_program PRIVATE -pie -Wl,--gc-sections)
+target_link_libraries(cslg_discarded_section_traced_program PRIVATE callstacklogger_instrumented)
+# After the target's own -g on the command line, so that it wins.
+set_source_files_properties(discarded_section_plain_caller.cpp PROPERTIES COMPILE_OPTIONS "-g0")
+cslg_apply_sanitizers(cslg_discarded_section_traced_program)
+
 # The traced program stripped of its symbol table and debug information after
 # the build: once with a separate debug file linked back in the way the README
 # recommends — cslg_keep_debug_info() writes the .debug file and the
@@ -647,6 +682,8 @@ target_compile_definitions(cslg_integration_tests PRIVATE
     TRACED_PROGRAM_PIE_PATH="$<TARGET_FILE:cslg_traced_test_program_pie>"
     TRACED_PROGRAM_NOPIE_PATH="$<TARGET_FILE:cslg_traced_test_program_nopie>"
     TRACED_PROGRAM_REMAPPED_PATH="$<TARGET_FILE:cslg_traced_test_program_remapped>"
+    SHARED_INLINE_PROGRAM_PATH="$<TARGET_FILE:cslg_shared_inline_traced_program>"
+    DISCARDED_SECTION_PROGRAM_PATH="$<TARGET_FILE:cslg_discarded_section_traced_program>"
     STRIPPED_DEBUGLINK_PROGRAM_PATH="$<TARGET_FILE:cslg_stripped_debuglink_traced_program>"
     STRIPPED_PROGRAM_PATH="$<TARGET_FILE:cslg_stripped_traced_program>"
     OTHER_LIBBACKTRACE_PROGRAM_PATH="$<TARGET_FILE:cslg_other_libbacktrace_traced_program>"

@@ -4189,6 +4189,103 @@ TEST(RemappedSourcePathTest, CompletePathInTheLineTableIsTakenAsItIs) {
     EXPECT_GT(sites_in_the_source, 0) << "no call site inside the traced program's source:\n" << content;
 }
 
+// Call sites in a function that lies behind functions several source files
+// share keep their file and line.
+// An inline function or a function template is compiled into every source
+// file that uses it, and the linker keeps one copy. GNU ld then points the
+// debug information of the other files at the kept copy, so several
+// compilation units list its address range, and since libbacktrace merges a
+// unit's adjacent ranges, one unit has the range of a function alone, another
+// that function with its neighbours, and the unit whose copies were kept one
+// range over all of them. libbacktrace's search for the unit of an address
+// stops at the last range that starts at or before it. Its step that makes up
+// for that left the functions behind such a group of ranges out when the group
+// had a range inside a range: for an address in them it reported nothing at
+// all, and the tracer printed "<function>:???" for the call site. The library
+// compiles that step from a function of its own now (see
+// third_party/libbacktrace/CMakeLists.txt).
+// The fixture is four source files: the first, whose copies are kept, one
+// that uses all three shared functions and one that uses the second. The call
+// inside only_here(), the function right behind the three, is the one that
+// lost its line. It does so with GCC without optimization and GNU ld, where
+// functions lie back to back; where the compiler aligns functions or the
+// linker does not point the other units at the kept copy, the units' ranges do
+// not lie inside each other and the test passes on any reader.
+TEST(SharedInlineFunctionsTest, CallSitesBehindSharedFunctionsKeepTheirLines) {
+    int status = 0;
+    std::string out;
+    const std::string content = run_traced_program(SHARED_INLINE_PROGRAM_PATH, "", status, out);
+    ASSERT_EQ(status, 0) << out;
+    const std::string marker = "(called from: ";
+    const std::string note = "shared_note(int)  " + marker;
+    int notes_from_the_header = 0;
+    int notes_from_the_main_source = 0;
+    int calls = 0;
+    for (const auto& line : split_lines(content)) {
+        const size_t begin = line.find(marker);
+        if (begin == std::string::npos) continue;
+        ++calls;
+        // The first line is main(), called from the C library, which has a
+        // line only where its debug information is installed. Every other
+        // call is made by this program, compiled with -g.
+        if (calls == 1) continue;
+        EXPECT_EQ(line.find(":???"), std::string::npos) << "a call site of the program has no line:\n"
+                                                        << line;
+        if (line.find(note) == std::string::npos) continue;
+        if (line.find("shared_inline_functions.h:") != std::string::npos) ++notes_from_the_header;
+        if (line.find("shared_inline_traced_program.cpp:") != std::string::npos) ++notes_from_the_main_source;
+    }
+    // main, the three shared functions and only_here() with the call each
+    // makes, then the two users: one runs the three, one the second.
+    EXPECT_EQ(calls, 19) << content;
+    // Seven runs of a shared function, each with its call ...
+    EXPECT_EQ(notes_from_the_header, 7) << content;
+    // ... and the call inside only_here(), which lies behind them.
+    EXPECT_EQ(notes_from_the_main_source, 1) << content;
+}
+
+// What a section the linker discarded leaves in the debug information
+// (discarded_section_traced_program.cpp, a position-independent executable
+// linked with --gc-sections). Two functions that nothing calls are dropped,
+// and their address ranges stay behind with the address 0: over the first
+// bytes of the file's image, where run_callback() lies, which was compiled
+// without debug information. Such a range is no code. A list of address ranges
+// that treats it like one names run_callback() after the long function that
+// was dropped and gives its two calls a line of that function's source. The
+// name has to come from the symbol table, and the call sites have no line.
+TEST(DiscardedSectionTest, CodeWithoutDebugInformationIsNotNamedAfterADiscardedFunction) {
+    // The fixture has to be what the test is about: the two functions are gone.
+    const std::string command = std::string("nm \"") + DISCARDED_SECTION_PROGRAM_PATH + "\"";
+    FILE* nm = popen(command.c_str(), "r");
+    ASSERT_NE(nm, nullptr);
+    std::string symbols;
+    char buffer[4096];
+    while (fgets(buffer, sizeof(buffer), nm) != nullptr) {
+        symbols += buffer;
+    }
+    pclose(nm);
+    ASSERT_NE(symbols.find("run_callback"), std::string::npos) << "nm printed no symbols";
+    ASSERT_EQ(symbols.find("long_unused"), std::string::npos) << "the linker kept the unused function";
+
+    int status = 0;
+    std::string out;
+    const std::string content = run_traced_program(DISCARDED_SECTION_PROGRAM_PATH, "", status, out);
+    ASSERT_EQ(status, 0) << out;
+    EXPECT_EQ(content.find("unused"), std::string::npos)
+            << "a function that is not in the program is named:\n" << content;
+    int callers = 0;
+    int events = 0;
+    for (const auto& line : split_lines(content)) {
+        if (line.find("_ run_callback(void (*)())  (called from: ") != std::string::npos) ++callers;
+        // (Two literals: "??" and ")" in one would be a trigraph.)
+        if (line.find("_ on_event()  (called from: run_callback(void (*)()):???" ")") != std::string::npos) {
+            ++events;
+        }
+    }
+    EXPECT_EQ(callers, 1) << content;
+    EXPECT_EQ(events, 2) << "the two calls made by code without debug information:\n" << content;
+}
+
 // A stripped executable with its debug file next to it, made the way the
 // README recommends: cslg_keep_debug_info() wrote the .debug file and the
 // .gnu_debuglink right after the link, and a plain `strip --strip-all` came

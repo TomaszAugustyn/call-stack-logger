@@ -42,6 +42,28 @@ the build tree:
   `<build directory>//<complete source path>` whenever the build directory and
   the source shared no directory but the root. The copy leaves a complete path
   alone, as the same file's reader for DWARF 2 to 4 does.
+- `dwarf.c` again: `resolve_unit_addrs_overlap()` prepares the list of all
+  compilation units' address ranges for the search that finds an address's
+  unit. Ranges of different units lie inside each other wherever source files
+  share a template or an inline function, and the function missed three such
+  layouts (the stretch behind a range that has ranges inside it in turn, a list
+  that ends inside such a range, a range that starts where the longer one
+  starts). An address there was not found: its call site read `function:???`
+  although the debug information had the file and the line, mostly in builds
+  without optimization. The copy calls a function of the project's own in its
+  place, `cslg_resolve_unit_addrs_overlap()` in
+  `third_party/libbacktrace/cslg_unit_addrs_overlap.h`, which goes through the
+  list once and is complete for any shape of overlap of ranges of code. Two
+  kinds of entry are no ranges of code: one that ends before it starts, which
+  is taken out, and one that a section the linker discarded left behind (it
+  starts at address 0, 1, -1 or -2 plus the load address), which is never used
+  to fill a gap. libbacktrace's two functions stay in the copy, unused.
+  Not corrected, in the pinned code as in the copy: such a left-over range can
+  still answer for an address in front of all described code, and the function
+  ranges and line rows that discarded sections leave inside a unit can give
+  code in the first bytes of a position-independent file the line of a
+  function that is not in the program (`--gc-sections` with a long unused
+  function).
 - `elf.c`: `elf_fetch_bits()`, which refills the bit buffer of the zlib
   inflater four bytes at a time, gave up when fewer than four bytes of input
   were left. A valid stream can still need them: when it ends three bytes past
@@ -59,8 +81,8 @@ The lines are replaced in `third_party/libbacktrace/CMakeLists.txt`, which
 stops with an error if they are not found exactly once. The downloaded files
 are not touched, and each copy starts with a note that says it is a changed
 copy. The BSD license permits the modification, and its notice obligation is
-the one in the table. On 3 December 2026 libbacktrace's own repository had
-neither correction.
+the one in the table. On 9 December 2026 libbacktrace's own repository had
+none of the corrections.
 
 ## Licensing history: releases before v1.0 used libbfd
 

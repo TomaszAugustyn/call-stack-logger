@@ -159,11 +159,77 @@ set(CSLG_DWARF_LNCT_JOIN_WHERE "read_lnct()")
 set(CSLG_DWARF_LNCT_JOIN_UPSTREAM "  if (dir == NULL)\n    *string = path;\n  else\n")
 set(CSLG_DWARF_LNCT_JOIN_CORRECTED
     "  if (dir == NULL || IS_ABSOLUTE_PATH (path))\n    *string = path;\n  else\n")
+# dwarf.c: address ranges that several units list. A function template or an
+# inline function is compiled into every unit that uses it, and the linker
+# keeps one copy. GNU ld then points the debug information of the other units
+# at the kept copy, so several units list its address range. libbacktrace
+# merges the adjacent ranges of a unit into one, sorts the ranges of all units
+# by their start, and searches for the last range that starts at or before an
+# address; it does not look further back. So where a range lies inside a
+# longer one that started earlier, resolve_unit_addrs_overlap() inserts
+# entries for the rest of the longer range (it came with upstream's issue
+# 137). It misses three cases: the rest behind a range that has ranges inside
+# it in turn; the end of the list inside such a range, where the walk does
+# not report where it stopped and its caller writes over the inserted entries;
+# and a range that starts where the range around it starts, which the check
+# in front does not take for an overlap, so that nothing is done at all. An
+# address in such a place belongs to no unit as far as the search can tell:
+# backtrace_pcinfo() reports no file, no line and no function for it, although
+# the debug information describes it (binutils' addr2line prints all three).
+#
+# The longer range is the merged range of the unit whose copies the linker
+# kept, as a rule the first object file on the link line, which is the
+# program's own code. So in a Debug build of a program that uses templates
+# from several source files, the call sites in whole functions lost their file
+# and line, and the tracer printed "<function>:???" for them. An optimized
+# build inlines most such functions and is hardly affected. The numbers are in
+# the project guide ("The corrections").
+#
+# The copy does that step with a function of this project,
+# cslg_resolve_unit_addrs_overlap() in cslg_unit_addrs_overlap.h next to this
+# file: one pass over the sorted ranges that covers every shape of overlap,
+# explained and argued there. The copy includes that file by its complete path
+# and calls the function where the original called its own; the original two
+# functions stay in the copy and are not used. A first attempt kept them and
+# patched the three cases. It was wrong for ranges that overlap in part: there
+# it inserted an entry that hid a later range, which the original had found.
+#
+# The function gets the file's load address, because not every range is a
+# range of code: a section the linker discarded leaves a range behind that
+# starts at address 0 (or 1, -1, -2) plus the load address, over the first
+# bytes of a position-independent file's image. Such a range is never a source
+# for an inserted entry; the header says why it stays in the list at all.
+set(CSLG_DWARF_OVERLAP_INCLUDE_WHERE "The start of build_dwarf_data()")
+string(CONCAT CSLG_DWARF_OVERLAP_INCLUDE_UPSTREAM
+    "static struct dwarf_data *\n"
+    "build_dwarf_data (struct backtrace_state *state,\n")
+string(CONCAT CSLG_DWARF_OVERLAP_INCLUDE_CORRECTED
+    "/* The step that makes overlapping address ranges of compilation units\n"
+    "   findable, in place of resolve_unit_addrs_overlap above (correction made\n"
+    "   by call-stack-logger).  */\n"
+    "#include \"${CMAKE_CURRENT_SOURCE_DIR}/cslg_unit_addrs_overlap.h\"\n"
+    "\n"
+    "static struct dwarf_data *\n"
+    "build_dwarf_data (struct backtrace_state *state,\n")
+set(CSLG_DWARF_OVERLAP_CALL_WHERE "The call of resolve_unit_addrs_overlap() in build_dwarf_data()")
+string(CONCAT CSLG_DWARF_OVERLAP_CALL_UPSTREAM
+    "  if (!resolve_unit_addrs_overlap (state, error_callback, data, &addrs_vec))\n")
+string(CONCAT CSLG_DWARF_OVERLAP_CALL_CORRECTED
+    "  if (!cslg_resolve_unit_addrs_overlap (state, base_address, error_callback,\n"
+    "\t\t\t\t\tdata, &addrs_vec))\n")
 set(CSLG_LIBBACKTRACE_DWARF_C "${cslg_libbacktrace_BINARY_DIR}/dwarf.c")
+# For tests/unit/unit_ranges_hook.c, which includes the copy to reach the
+# functions around that step.
+set(CSLG_LIBBACKTRACE_CORRECTED_DWARF_C "${CSLG_LIBBACKTRACE_DWARF_C}"
+    CACHE INTERNAL "the corrected copy of libbacktrace's dwarf.c that the library compiles")
+string(CONCAT CSLG_DWARF_CHANGES
+    "read_lnct() leaves a file name that is already a complete path as it is, and\n"
+    "   build_dwarf_data() resolves overlapping address ranges of compilation units with\n"
+    "   cslg_resolve_unit_addrs_overlap(), which the copy includes.")
 cslg_write_corrected_copy(
     "${cslg_libbacktrace_SOURCE_DIR}/dwarf.c" "${CSLG_LIBBACKTRACE_DWARF_C}"
-    "read_lnct() leaves a file name that is already a complete path as it is."
-    CSLG_DWARF_LNCT_JOIN)
+    "${CSLG_DWARF_CHANGES}"
+    CSLG_DWARF_LNCT_JOIN CSLG_DWARF_OVERLAP_INCLUDE CSLG_DWARF_OVERLAP_CALL)
 
 # elf.c: the last bytes of a zlib stream. The inflater for compressed debug
 # sections (-gz=zlib, and the "ZLIB" sections of older toolchains) keeps a bit

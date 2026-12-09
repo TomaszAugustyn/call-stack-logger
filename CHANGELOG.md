@@ -84,6 +84,28 @@
   into, the first left by `longjmp` and the second entered right after it.
   The second is then drawn under the first until that function's next traced
   call.
+- **Call sites in builds without optimization no longer lose their file and
+  line.** A call site read `function:???` although the program had complete
+  debug information: 5,201 of the 61,657 lines in a `Debug` trace of a small
+  service on spdlog, and 15,231 of 136,106 in one of yaml-cpp's `parse` tool.
+  libbacktrace keeps the address ranges of all compilation units in one sorted
+  list and looks an address's unit up there. A function that several source
+  files use (a template, an inline function of a header) is compiled into each
+  of them, the linker keeps one copy, and every one of those units lists the
+  range of that copy. The ranges of different units then lie inside each other,
+  and the step that prepares such a list for the search missed three layouts:
+  the stretch behind a range that has ranges inside it in turn, a list that
+  ends inside such a range, and a range that starts where the longer one
+  starts. An address in such a place was not found, and the lookup reported no
+  file, no line and no function. GCC at `-O0` lays functions out back to back,
+  so a unit's neighbouring ranges grow together and nest; optimized builds, and
+  Clang, which aligns functions, were hardly affected. A second symptom came
+  with it. A function that is inlined in a debug build too (`always_inline`,
+  as in the fmt library) and makes a call at such a call site had its line
+  marked `~_` with `LOG_EXCEPTIONS`, as if a `longjmp` had left it, and the
+  function it called was drawn beside it: 200 times in the spdlog trace.
+  `dwarf.c` is compiled from a corrected copy that prepares the list in one
+  pass; see `THIRD_PARTY.md`.
 
 ## v1.0
 
