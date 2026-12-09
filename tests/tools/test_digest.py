@@ -245,6 +245,38 @@ class DigestRulesTest(unittest.TestCase):
         self.assertIn("Slowest 3 calls by own time", text)
         self.assertRegex(text, r"own [0-9.]+ms of [0-9.]+ms  main  \(called from")
 
+    def test_frequent_lists_the_functions_with_the_most_calls(self):
+        # main, three orders, each checked once, with two items priced and checked: 19 calls of 5 functions
+        lines = [support.header("01-01-2026 10:00:00.000", 7), tree_line(0, "main", "start.c:1")]
+        for _ in range(3):
+            lines.append(tree_line(1, "handle_order(int)", "/src/app/main.cpp:20"))
+            lines.append(tree_line(2, "Order::check() const", "/src/app/order.cpp:40"))
+            for _ in range(2):
+                lines.append(tree_line(2, "price_of(Item const&)", "/src/app/order.cpp:44"))
+                lines.append(tree_line(3, "Catalog::check(int) const", "/src/app/price.cpp:12"))
+        path = support.write(self.dir, "orders.trace", "".join(lines))
+        out = digest(path, frequent=2).splitlines()
+        at = out.index("The 2 most frequent of the 5 functions of this run make 63.2 % of its 19 calls:")
+        self.assertEqual(out[at + 1:at + 4], [
+            "  6   31.6 %  Catalog::check(int) const",
+            "  6   31.6 %  price_of(Item const&)",
+            'For a smaller trace, such functions can be left out of the tracing: the setup text says how, under '
+            '"When the trace is too large".'])
+        self.assertTrue(out[-1].startswith(("Hidden: ", "Nothing hidden")))  # the last line stays the one on what is hidden
+        self.assertIn("|_ handle_order(int)", "\n".join(out[:at]))  # the tree is still there, above the list
+        # a number as large as the run's functions, or larger: all of them, and the line says so
+        out = digest(path, frequent=50).splitlines()
+        at = out.index("The functions of this run by their number of calls (19 calls in all):")
+        self.assertEqual([line.split()[-1] for line in out[at + 1:at + 6]], ["const", "const&)", "const", "handle_order(int)", "main"])
+        self.assertEqual(out[at + 5], "  1    5.3 %  main")
+        # the list stands under a flat list as well, and one thread's list counts that thread
+        self.assertIn("\nThe 2 most frequent of the 5 functions", digest(path, focus="check", flat=True, frequent=2))
+        text = digest(support.sample("worker_threads.trace"), frequent=1, thread=support.worker_tids("worker_threads.trace")[0])
+        whole = digest(support.sample("worker_threads.trace"), frequent=1)
+        self.assertNotEqual([l for l in text.splitlines() if l.startswith("The 1 most")],
+                            [l for l in whole.splitlines() if l.startswith("The 1 most")])
+        self.assertNotIn("most frequent", digest(path))
+
     def test_readme_examples(self):
         path = support.write(self.dir, "exc.trace", support.README_EXCEPTIONS)
         text = digest(path)

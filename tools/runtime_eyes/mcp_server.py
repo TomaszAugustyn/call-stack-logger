@@ -80,6 +80,7 @@ def trace_digest(
     compare: bool = False,
     only: int | None = None,
     thread: int | None = None,
+    frequent: int | None = None,
     full_names: bool = False,
 ) -> str:
     """A shortened call tree of the most recent run of a call-stack-logger trace, within a size limit.
@@ -112,14 +113,16 @@ def trace_digest(
     `thread` shows one thread (the thread ID from the file's header). Frames still
     pending, exception events and frames an exception or longjmp left are never hidden;
     an output that is longer than `budget` because of them says so. The last line says
-    what was hidden. Use
+    what was hidden. `frequent` adds a list of that many functions with the most calls
+    and each one's share of the run: what a large trace is made of; tracing_setup says
+    how to leave such functions out of the tracing. Use
     it to see what a run did instead of reading the whole trace file. For a directory
     it lists the trace files and asks for one. Standard-library type names are printed
     in short form and call sites relative to the project's directory; `full_names`
     prints both exactly as in the trace.
     """
     return _run(cslg_digest.digest, path, budget, depth, focus, thread, None, full_names, flat, count, only,
-                called_from, compare)
+                called_from, compare, frequent)
 
 
 @server.tool()
@@ -145,7 +148,7 @@ def tracing_setup() -> str:
     CMake project, without editing any of its files or with a block in its CMake file
     (and why to ask the user first: AGPLv3 license, diagnostic build), which build
     options to switch on, what to do when the traced run ends differently from the
-    user's, where the trace files appear and how to choose the output file, the privacy
+    user's or the trace is too large, where the trace files appear and how to choose the output file, the privacy
     note, and how to remove everything again. Call it when a C++ program should be
     traced and has no call-stack-logger yet.
     """

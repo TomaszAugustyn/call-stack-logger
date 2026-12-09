@@ -15,7 +15,7 @@ newer); they need no installation and no network:
 
 ```bash
 python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_crash_tail.py <trace file or directory> [--full-names]
-python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_digest.py <trace file> [--budget CHARS] [--depth N] [--focus FUNCTION] [--called-from FILE:LINE] [--flat] [--count FUNCTION] [--compare] [--only N] [--thread ID] [--slowest N] [--full-names]
+python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_digest.py <trace file> [--budget CHARS] [--depth N] [--focus FUNCTION] [--called-from FILE:LINE] [--flat] [--count FUNCTION] [--compare] [--only N] [--thread ID] [--slowest N] [--frequent N] [--full-names]
 python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_to_perfetto.py <trace file or directory> [-o OUTPUT]
 ```
 
@@ -50,8 +50,9 @@ forbid, and a traced build is a diagnostic build that must not stay in a
 product by accident. Its first way traces a project without editing any of
 its files: one small file outside the project and one more option on the
 configure line. The setup text also covers the build options, what to do when
-the traced run ends differently from the user's, the offline build, stripped
-binaries, where the trace files appear and how to remove everything again.
+the traced run ends differently from the user's, what to do when the trace
+is too large, the offline build, stripped binaries, where the trace files
+appear and how to remove everything again.
 Tell the user what you added.
 
 Short version of the options: configure with `-DLOG_ELAPSED=ON
@@ -132,7 +133,10 @@ says how the run ended.
   or an exception line. `--depth N` shows the root line and N levels below
   it, as far as the budget allows: when fewer levels appear than you asked
   for, raise `--budget`. `--thread ID` picks one thread. `--slowest N` lists
-  the calls with the largest own time.
+  the calls with the largest own time. `--frequent N` lists the functions
+  with the most calls and their share of the run: what a large trace is made
+  of. The section "When the trace is too large" of `setup.md` says how to
+  leave such functions out of the tracing.
 - **The user wants a timeline:** run `cslg_to_perfetto.py`; it writes
   `<trace>.perfetto.json`, which the user opens in the browser at
   https://ui.perfetto.dev. Times below one millisecond are approximate. The

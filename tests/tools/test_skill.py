@@ -93,6 +93,10 @@ class SkillTextTest(unittest.TestCase):
         self.assertIn("No trace, or an empty one", headings)
         # wherever the skill's lines happen to break
         self.assertIn('"No trace, or an empty one"', " ".join(body.split()))
+        # the digest's list of the most frequent functions sends its reader to a section by name, and so does the skill
+        from runtime_eyes import cslg_digest
+        self.assertIn(cslg_digest.SETUP_SECTION_ON_SIZE, headings)
+        self.assertIn('"%s"' % cslg_digest.SETUP_SECTION_ON_SIZE, " ".join(body.split()))
         # the setup text names its own sections in quotes in the numbered steps
         steps = setup.split("## The whole job, in order", 1)[1].split("\n## ", 1)[0]
         named = re.findall(r'\("([^"]+)"\)|see "([^"]+)"', steps.replace("\n   ", " "))

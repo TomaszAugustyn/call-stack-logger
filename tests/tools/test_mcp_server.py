@@ -41,8 +41,8 @@ class McpServerTest(unittest.TestCase):
                 self.assertEqual(schemas["trace_crash_tail"]["required"], ["path"])
                 self.assertEqual(sorted(schemas["trace_crash_tail"]["properties"]), ["full_names", "path"])
                 self.assertEqual(sorted(schemas["trace_digest"]["properties"]),
-                                 ["budget", "called_from", "compare", "count", "depth", "flat", "focus", "full_names", "only",
-                                  "path", "thread"])
+                                 ["budget", "called_from", "compare", "count", "depth", "flat", "focus", "frequent", "full_names",
+                                  "only", "path", "thread"])
                 self.assertEqual(sorted(schemas["trace_to_perfetto"]["properties"]), ["output", "path"])
                 self.assertEqual(schemas["tracing_setup"].get("properties", {}), {})
         run(check())
@@ -89,6 +89,9 @@ class McpServerTest(unittest.TestCase):
                 self.assertTrue(result.is_error)  # the run has ten such calls
                 self.assertIn("so `only` is a number from 1 to 10", result.content[0].text)
                 billing = support.sample("billing.trace")
+                result = await client.call_tool("trace_digest", {"path": billing, "frequent": 3})
+                self.assertEqual(result.content[0].text, digest(billing, frequent=3))
+                self.assertIn("\nThe 3 most frequent of the ", result.content[0].text)
                 result = await client.call_tool("trace_digest", {"path": billing, "full_names": True})
                 self.assertEqual(result.content[0].text, digest(billing, full_names=True))
                 self.assertIn("std::__cxx11::basic_string", result.content[0].text)

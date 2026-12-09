@@ -45,7 +45,8 @@ already starts at step 4, a trace file that exists already at step 6.
    to read their output and three ways to find the place in its sections 3 to
    5; with the MCP server the two are the tools `trace_crash_tail` and
    `trace_digest`. If no trace appeared, or it has no call lines, see "No
-   trace, or an empty one".
+   trace, or an empty one". If the trace takes too long to make or to read,
+   see "When the trace is too large".
 7. Only if the user asked for a fix: change the code, build and run again,
    and read the new trace to confirm.
 8. When the question is answered, remove what you added and check that
@@ -257,6 +258,47 @@ easily reaches millions of lines. A parser that read 600 bytes of input wrote
 a trace of 49 MB, and one of 1.5 GB for 18 KB of input, which took 30 seconds
 where the untraced run took 3 milliseconds. So trace the smallest input that
 still shows the problem.
+
+## When the trace is too large
+
+The tools load a whole trace into memory. The two readers need about four and
+a half times the file's size and 20 to 45 seconds for 1000 MB; the exporter
+needs more of both. First make the input smaller (step 1). If the trace is
+still too large, look at what fills it: run the digest with `--frequent 15
+--depth 1`, or `trace_digest` with `frequent` set to 15. The list names the
+functions with the most calls and each one's share of the run. A few small
+helpers often make half of a trace: in a parser, the functions that read one
+character.
+
+With GCC such functions can be left out of the tracing, without an edit.
+Name them in one more option on the configure line, and build again:
+
+```bash
+-DCMAKE_CXX_FLAGS=-finstrument-functions-exclude-function-list=Stream::ReadAheadTo,StreamCharSource,Stream::CharAt,CharBitSet
+```
+
+On the trace of a parser these four entries left 11,765 of 26,067 lines, and
+the traced run took half the time. What to know:
+
+- Each entry is a part of a function's name, and commas separate the
+  entries. A function is left out when its name contains one of them. The
+  name is the one the trace prints, with namespace, class and template
+  arguments, but without the parameter list: `StreamCharSource` takes every
+  member of that class and every template that has the class as an argument,
+  and leaves a function that only takes one as a parameter. Choose parts
+  without commas and spaces.
+- `-finstrument-functions-exclude-file-list=stream.cpp,regex_yaml` leaves out
+  every function defined in a file whose path contains one of the parts,
+  headers included.
+- Both options add to what the library leaves out itself. `-DCMAKE_CXX_FLAGS=`
+  replaces compiler flags the user set through the environment; if you need
+  a second flag, put both into the one value, in quotes.
+- A function that is left out has no line in the trace. The calls it made
+  stand under its caller, with a call site that lies inside the missing
+  function. Keep the functions you are asking about, and say in your answer
+  what you left out.
+- Clang does not know these two options and stops the build with `unknown
+  argument`. With Clang, only a smaller input makes a smaller trace.
 
 ## When the traced run ends differently
 

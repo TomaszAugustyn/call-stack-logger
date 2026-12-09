@@ -70,9 +70,12 @@ made from a file whose path contains it. Alone it is a focus like `--focus`;
 with `--focus` a call has to match both, so `--focus put --called-from
 item.cpp:50` leaves the calls of `put` from other places out.
 
+`--frequent N` adds a list of the N functions with the most calls and their
+share of the run's calls: what a large trace is made of.
+
 Standard library only; the logic is the function
 digest(path, budget, depth, focus, thread, slowest, full_names, flat, count, only, called_from,
-compare) -> str.
+compare, frequent) -> str.
 """
 
 import argparse
@@ -106,6 +109,7 @@ COMPARED_LISTED = 12  # --compare: at most this many functions and events are na
 ODD_CALLS_NAMED = 3  # --compare, a long group: a row names the calls that differ when they are at most this many
 NOTHING_TO_COMPARE = ("None of the listed calls was made from the same line as another by one call of their caller, "
                       "so there is no group to compare.")
+SETUP_SECTION_ON_SIZE = "When the trace is too large"  # a heading of setup.md, named under --frequent's list
 FIELD_BLANK = " " * 13  # the width of `[   1.234ms] ` for lines without a field
 ELLIPSIS = "\u2026"  # the summary marker, an ellipsis character
 
@@ -569,6 +573,39 @@ def _slowest(runs, selection, count, short):
     return out
 
 
+def _frequent(runs, count, short):
+    """`--frequent N`: the functions with the most calls, and their share.
+
+    A trace is large because of a few small functions, most of the time, and
+    which ones differs from project to project. The list names them for the
+    trace at hand, so that a reader can decide what to leave out of the
+    tracing (the setup text says how).
+    """
+    totals = {}
+    calls = 0
+    for run in runs:
+        for line in run.lines:
+            if not line.is_event:
+                calls += 1
+                totals[line.name] = totals.get(line.name, 0) + 1
+    ranked = sorted(totals.items(), key=lambda item: (-item[1], item[0]))[:max(count, 0)]
+    if not ranked:
+        return []
+    listed = sum(number for _, number in ranked)
+    if len(ranked) == len(totals):
+        first = "The functions of this run by their number of calls (%s in all):" % _plural(calls, "call")
+    else:
+        first = "The %d most frequent of the %d functions of this run make %.1f %% of its %d calls:" % (
+            len(ranked), len(totals), 100.0 * listed / calls, calls)
+    width = len(str(ranked[0][1]))
+    out = [first]
+    for name, number in ranked:
+        out.append("  %*d  %5.1f %%  %s" % (width, number, 100.0 * number / calls, short.name(name)))
+    out.append("For a smaller trace, such functions can be left out of the tracing: the setup text says how, under "
+               "\"%s\"." % SETUP_SECTION_ON_SIZE)
+    return out
+
+
 def _bare(name):
     """A function's name without its parameter list: `A::f(int) const` -> `A::f`."""
     end = name.rfind(")")
@@ -1028,7 +1065,7 @@ def _within_budget_or_said(text, budget, runs, flat=False):
 
 
 def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slowest=None, full_names=False,
-           flat=False, count=None, only=None, called_from=None, compare=False):
+           flat=False, count=None, only=None, called_from=None, compare=False, frequent=None):
     """The shortened call tree of the most recent run of `path`, within `budget` characters.
 
     Standard-library type names and call sites are printed in their short form
@@ -1040,7 +1077,8 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
     function were made inside it, and `compare` names every function that ran
     a different number of times inside the listed calls from one line. `only`,
     a number of that list, makes the one call with that number the focus of
-    the tree.
+    the tree. `frequent`, a number, adds the list of that many functions with
+    the most calls.
     """
     if os.path.isdir(path):
         return _directory_listing(path)
@@ -1112,6 +1150,8 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
         header.extend(_focus_header(words, hits, runs, matches, short,
                                     None if hits else _no_match(focus, called_from, runs, short)))
     tail = _slowest(runs, selection, slowest, short) if slowest else []
+    if frequent:
+        tail.extend(_frequent(runs, frequent, short))
     if flat:
         return _within_budget_or_said(
             _flat(header, tail, runs, selection, matches, short, hits, budget, count, compare), budget, runs, flat=True)
@@ -1366,6 +1406,10 @@ def main(argv=None, prog=None):
                         help="also list the N calls with the largest own time (duration minus the "
                         "durations of the direct children); with tracing on, a parent's duration "
                         "mostly measures the tracer's work on the calls inside it")
+    parser.add_argument("--frequent", type=int, default=None, metavar="N",
+                        help="also list the N functions with the most calls, each with its share of the "
+                        "run's calls: what a large trace is made of, and so what to leave out of the tracing "
+                        "to get a smaller one")
     parser.add_argument("--full-names", action="store_true",
                         help="print function names and call sites exactly as in the trace; by default "
                         "standard-library types are written in their short form (std::string, no "
@@ -1384,7 +1428,8 @@ def main(argv=None, prog=None):
                      "or --called-from FILE:LINE, and no --flat")
     try:
         print(digest(args.path, args.budget, args.depth, args.focus, args.thread, args.slowest,
-                     args.full_names, args.flat, args.count, args.only, args.called_from, args.compare))
+                     args.full_names, args.flat, args.count, args.only, args.called_from, args.compare,
+                     args.frequent))
     except trace.TraceError as error:
         print("cslg_digest: %s" % error, file=sys.stderr)
         return 2
