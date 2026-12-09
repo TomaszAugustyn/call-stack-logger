@@ -605,7 +605,7 @@ class DigestFocusListTest(unittest.TestCase):
         path = support.write(self.dir, "steps.trace", "".join(lines))
         text = digest(path, focus="step_")
         self.assertIn("78 matching calls of 12 functions:\n  12  step_11()\n  11  step_10()\n", text)
-        self.assertIn("\n   5  step_04()\n  … and 4 more functions (10 calls); a narrower word lists them\n", text)
+        self.assertIn("\n   5  step_04()\n  … and 4 more functions (10 calls); a narrower focus lists them\n", text)
         self.assertNotIn("step_03()\n  …", text)
 
     def test_flat_lists_every_match_with_its_place(self):
@@ -667,6 +667,52 @@ class DigestFocusListTest(unittest.TestCase):
         self.assertNotIn("one line each", nothing)
         self.assertIn("\nNo call matches: no function with this text in its name ran in this run.",
                       digest(path, focus="no_such_function"))
+
+    def test_called_from_is_a_focus_by_call_site(self):
+        path = self.make()
+        # the calls made from one line, whatever they call
+        text = digest(path, called_from="order.cpp:44", flat=True)
+        self.assertIn("\nFocus on calls made from 'order.cpp:44': 6 matching calls\n", text)
+        self.assertEqual(text.splitlines()[-1], "Listed all 6 matching calls.")
+        self.assertEqual(text.count("price_of(Item const&)  (called from: order.cpp:44"), 6)
+        # the call site as the trace has it, the number alone, and another case
+        for site in ("/src/app/order.cpp:44", "44", ":44", "ORDER.cpp:44"):
+            self.assertIn(": 6 matching calls\n", digest(path, called_from=site, flat=True), site)
+        # a line number is the whole number: line 4 is not line 44
+        self.assertIn("'order.cpp:4': 0 matching calls\n" + cslg_digest.NO_SITE_MATCH, digest(path, called_from="order.cpp:4"))
+        # without a line number: every call made from that file
+        self.assertIn("Focus on calls made from 'order.cpp': 9 matching calls of 2 functions:\n"
+                      "  6  price_of(Item const&)\n  3  Order::check() const\n", digest(path, called_from="order.cpp"))
+        # the tree keeps the paths to the calls from that line, as for a focus by name
+        tree = digest(path, called_from="price.cpp:12")
+        self.assertIn("|_ Catalog::check(int) const  (called from: price.cpp:12)", tree)
+        self.assertNotIn("Order::check", tree)
+        self.assertIn(" outside the focus", tree.splitlines()[-1])
+
+    def test_called_from_narrows_a_focus_by_name(self):
+        path = self.make()
+        text = digest(path, focus="check", called_from="order.cpp:40", flat=True)
+        self.assertIn("\nFocus on calls whose name contains 'check' and that were made from 'order.cpp:40': 3 matching calls\n", text)
+        self.assertEqual(text.count("Order::check() const  (called from: order.cpp:40)"), 3)
+        self.assertNotIn("Catalog::check", text)
+        # none matches both: the line says how many match each alone
+        text = digest(path, focus="Catalog", called_from="order.cpp:40")
+        self.assertIn(": 0 matching calls\nNo call matches both the name and the call site: 6 match the name alone, "
+                      "3 the call site alone.\n", text)
+        # the list's numbers are those of the narrowed focus, for `only` too
+        lines = digest(path, called_from="order.cpp:44", only=2).splitlines()
+        at = lines.index("Focus on call 2 of the 6 calls made from 'order.cpp:44', as --flat numbers them:")
+        self.assertIn("price_of(Item const&)  (called from: order.cpp:44, call 2 from this line)  in handle_order", lines[at + 1])
+        with self.assertRaises(trace.TraceError) as raised:
+            digest(path, called_from="order.cpp:44", only=7)
+        self.assertIn("the focus on calls made from 'order.cpp:44' matches 6 calls, so `only` is a number from 1 to 6",
+                      str(raised.exception))
+        # the count column and its comparison work with a focus by call site alone
+        items = self.make_items([1, 2, 1, 0, 1])
+        text = digest(items, called_from="load.cpp:31", flat=True, count="Store::put")
+        self.assertIn("  handle_item(int)  (called from: load.cpp:31)  in load: 1, 2, 1, 0, 1\n"
+                      "    their numbers in the list: 1, 2, 3, 4, 5\n", text)
+        self.assertEqual(text.splitlines()[-1], "Listed all 5 matching calls.")  # not the sixth, made from another line
 
     def make_items(self, stores, alike=False):
         """One call of load() that handles len(stores) items from one line; item

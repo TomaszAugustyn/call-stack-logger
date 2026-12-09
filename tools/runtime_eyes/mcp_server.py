@@ -74,6 +74,7 @@ def trace_digest(
     budget: int = 8000,
     depth: int | None = None,
     focus: str | None = None,
+    called_from: str | None = None,
     flat: bool = False,
     count: str | None = None,
     only: int | None = None,
@@ -91,14 +92,17 @@ def trace_digest(
     contains that text, with their subtrees, and hides those calls last when the budget
     is tight (a summary line that stands for some of them says how many). When `focus`
     matches several functions, the header lists them with their counts: choose the
-    narrowest name, a name with its class works. `flat`, with `focus`, returns the
+    narrowest name, a name with its class works. `called_from` is a focus by call site,
+    `file.cpp:187` as the output writes it in `(called from: ...)`: the calls made from
+    that line, whatever they call; with `focus`, the calls that match both. What is
+    said of `focus` here holds for either. `flat`, with a focus, returns the
     matching calls as a list and no tree: one line per call in the order they were
     made, with the function each was made in and which call from its line that was.
     `count`, with `flat`, is a part of another function's name: each listed call then
     says how many calls of that function were made inside it, and the lines in front of
     the list name the calls from one line whose counts differ (`3, 3, 3, 0`). Put the
     focus on a function that runs once per item and count a function it calls.
-    `only`, with `focus` and without `flat`, is a number of that list: the tree then
+    `only`, with a focus and without `flat`, is a number of that list: the tree then
     has that one call as its focus and shows the path to it and what it did inside.
     `thread` shows one thread (the thread ID from the file's header). Frames still
     pending, exception events and frames an exception or longjmp left are never hidden;
@@ -109,7 +113,8 @@ def trace_digest(
     in short form and call sites relative to the project's directory; `full_names`
     prints both exactly as in the trace.
     """
-    return _run(cslg_digest.digest, path, budget, depth, focus, thread, None, full_names, flat, count, only)
+    return _run(cslg_digest.digest, path, budget, depth, focus, thread, None, full_names, flat, count, only,
+                called_from)
 
 
 @server.tool()

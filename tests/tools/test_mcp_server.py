@@ -41,7 +41,8 @@ class McpServerTest(unittest.TestCase):
                 self.assertEqual(schemas["trace_crash_tail"]["required"], ["path"])
                 self.assertEqual(sorted(schemas["trace_crash_tail"]["properties"]), ["full_names", "path"])
                 self.assertEqual(sorted(schemas["trace_digest"]["properties"]),
-                                 ["budget", "count", "depth", "flat", "focus", "full_names", "only", "path", "thread"])
+                                 ["budget", "called_from", "count", "depth", "flat", "focus", "full_names", "only", "path",
+                                  "thread"])
                 self.assertEqual(sorted(schemas["trace_to_perfetto"]["properties"]), ["output", "path"])
                 self.assertEqual(schemas["tracing_setup"].get("properties", {}), {})
         run(check())
@@ -50,6 +51,9 @@ class McpServerTest(unittest.TestCase):
         sample = support.sample("worker_threads.trace")
         out = os.path.join(self.dir, "w.json")
         expected_perfetto = to_perfetto(sample, out)
+        # a call site of the sample, as the digest prints it
+        site = [line for line in digest(sample).splitlines() if "(called from: " in line][-1]
+        site = site.rsplit("(called from: ", 1)[1].split(")")[0].split(",")[0]
 
         async def check():
             async with Client(mcp_server.server) as client:
@@ -72,6 +76,9 @@ class McpServerTest(unittest.TestCase):
                 result = await client.call_tool("trace_digest", {"path": sample, "focus": "process_chunk", "count": "check_chunk"})
                 self.assertTrue(result.is_error)  # the count is a column of the list
                 self.assertIn("give a focus and flat as well", result.content[0].text)
+                result = await client.call_tool("trace_digest", {"path": sample, "called_from": site, "flat": True})
+                self.assertEqual(result.content[0].text, digest(sample, called_from=site, flat=True))
+                self.assertIn("Focus on calls made from %r: " % site, result.content[0].text)
                 result = await client.call_tool("trace_digest", {"path": sample, "focus": "process_chunk", "only": 9})
                 self.assertEqual(result.content[0].text, digest(sample, focus="process_chunk", only=9))
                 result = await client.call_tool("trace_digest", {"path": sample, "focus": "process_chunk", "only": 11})

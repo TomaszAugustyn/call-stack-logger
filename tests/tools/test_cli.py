@@ -50,13 +50,26 @@ class PlainScriptsTest(unittest.TestCase):
 
     def test_help_explains_every_option(self):
         for script, options in (("cslg_crash_tail.py", ["path", "--full-names"]),
-                                ("cslg_digest.py", ["--budget", "--depth", "--focus", "--flat", "--count", "--only", "--thread", "--slowest",
-                                                    "--full-names"]),
+                                ("cslg_digest.py", ["--budget", "--depth", "--focus", "--called-from", "--flat", "--count", "--only",
+                                                    "--thread", "--slowest", "--full-names"]),
                                 ("cslg_to_perfetto.py", ["-o", "millisecond"])):
             result = run([os.path.join(SCRIPTS, script), "--help"])
             self.assertEqual(result.returncode, 0)
             for option in options:
                 self.assertIn(option, result.stdout, script)
+
+    def test_a_focus_by_call_site_on_the_command_line(self):
+        sample = support.sample("billing.trace")
+        site = [line for line in digest(sample).splitlines() if "(called from: " in line][-1]
+        site = site.rsplit("(called from: ", 1)[1].split(")")[0].split(",")[0]
+        result = run([os.path.join(SCRIPTS, "cslg_digest.py"), sample, "--called-from", site, "--flat"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.rstrip("\n"), digest(sample, called_from=site, flat=True))
+        self.assertIn("Focus on calls made from %r: " % site, result.stdout)
+        # a list needs a focus of one kind or the other
+        result = run([os.path.join(SCRIPTS, "cslg_digest.py"), sample, "--flat"])
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("give --focus FUNCTION or --called-from FILE:LINE as well", result.stderr)
 
     def test_errors_go_to_stderr_with_exit_code_2(self):
         result = run([os.path.join(SCRIPTS, "cslg_crash_tail.py"), "/no/such/trace.out"])

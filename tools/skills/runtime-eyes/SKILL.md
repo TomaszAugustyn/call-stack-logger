@@ -15,7 +15,7 @@ newer); they need no installation and no network:
 
 ```bash
 python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_crash_tail.py <trace file or directory> [--full-names]
-python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_digest.py <trace file> [--budget CHARS] [--depth N] [--focus FUNCTION] [--flat] [--count FUNCTION] [--only N] [--thread ID] [--slowest N] [--full-names]
+python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_digest.py <trace file> [--budget CHARS] [--depth N] [--focus FUNCTION] [--called-from FILE:LINE] [--flat] [--count FUNCTION] [--only N] [--thread ID] [--slowest N] [--full-names]
 python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_to_perfetto.py <trace file or directory> [-o OUTPUT]
 ```
 
@@ -104,8 +104,12 @@ says how the run ended.
   name with its class works, as in `--focus SingleDocParser::RegisterAnchor`,
   and so does a name copied from the output with its parameter list; upper
   and lower case make no difference. When the word matches several functions
-  the header lists up to eight of them with their counts; a narrower word
-  lists the rest. When some matching calls do not fit, the line that stands for
+  the header lists up to eight of them with their counts; a narrower focus
+  lists the rest. `--called-from FILE:LINE` is a focus by call site: it takes
+  the calls made from that line, written as the output writes it in `(called
+  from: ...)`, whatever function they call. Alone it works like `--focus`;
+  with `--focus` a call has to match both, which leaves out a function's
+  calls from other places. What follows holds for either focus. When some matching calls do not fit, the line that stands for
   them says `N of them matching` and the last line gives the total, so raise
   `--budget` to see them. `--focus FUNCTION --flat` prints the matching calls
   as a list and no tree: one line per call in the order they were made, with
@@ -221,7 +225,8 @@ says how the run ended.
 
 - **It works for some items and fails for one.** Find a function that runs
   once per item and list its calls: `--focus FUNCTION --flat`. The notes
-  `call N from ...` tell the items apart. Add `--count OTHER` for a function
+  `call N from ...` tell the items apart. When the function is also called
+  from other places, add the loop's own line, `--called-from FILE:LINE`. Add `--count OTHER` for a function
   that the items call: an item that called it more or less often than the
   others stands out, as the `0` in `3, 3, 3, 0`. Open that item alone with
   `--focus FUNCTION --only N`, N being its number in the list, then a

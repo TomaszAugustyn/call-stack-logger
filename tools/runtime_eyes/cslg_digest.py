@@ -58,12 +58,19 @@ and names a group whose counts differ: `3, 3, 3, 0`.
 numbers N the focus, and no other: the tree shows the path to that one call
 and what it did inside.
 
+`--called-from FILE:LINE` is a focus by call site: the calls made from that
+line, whatever they are called. A text without a line number takes the calls
+made from a file whose path contains it. Alone it is a focus like `--focus`;
+with `--focus` a call has to match both, so `--focus put --called-from
+item.cpp:50` leaves the calls of `put` from other places out.
+
 Standard library only; the logic is the function
-digest(path, budget, depth, focus, thread, slowest, full_names, flat, count, only) -> str.
+digest(path, budget, depth, focus, thread, slowest, full_names, flat, count, only, called_from) -> str.
 """
 
 import argparse
 import os
+import re
 import sys
 
 try:
@@ -80,6 +87,8 @@ DEPTH_FLOOR = 2  # the depth rule stops here until the sibling and cut rules hav
 FUNCTIONS_LISTED = 8  # with --focus: at most this many matching functions are named in the header
 NO_MATCH = ("No call matches: no function with this text in its name ran in this run. Check the spelling "
             "against the source, and that the function's code is compiled with the instrumented target.")
+NO_SITE_MATCH = ("No call matches: no call of this run was made from a call site with this text. Copy the call site "
+                 "from a line of the output, `(called from: file:line)`; a line number has to be the whole number.")
 FLAT_LAST = 3  # --flat under a tight budget: the last matches stay, like the last siblings of a long run
 FLAT_FALLBACK = 5  # matches listed under the tree when no path to a matching call fits the budget
 FLAT_POSITIONS = 2  # --flat: how many of the nearest repeated calls around a match are named
@@ -162,31 +171,104 @@ def _fold(lines, keys):
     return [node for node, _ in nodes]
 
 
-def _focus_matcher(focus, short):
-    """The test `--focus` applies to a call's name, or None without a focus.
+_LINE_AT_END = re.compile(r":(?:\d+|\?\?\?)$")
 
-    A call matches by the name in the trace and by the short form the digest
-    prints (`short`, a cslg_names.Shortener). Each name is tested once.
+
+def _site_matcher(text, short):
+    """The test `--called-from` applies to a call site.
+
+    A text with a line number at its end (`order.cpp:44`, or `44` alone) takes
+    the calls whose call site ends with it, so that `:4` is not line 44. A
+    text without one (`order.cpp`) takes the calls whose call site's file
+    contains it. The site in the trace and the short form the digest prints
+    are both tried, and case is ignored, as for `--focus`.
     """
-    if not focus:
-        return None
-    wanted = focus.lower()
+    wanted = text.strip().lower()
+    if wanted.isdigit():
+        wanted = ":" + wanted
+    whole_line = _LINE_AT_END.search(wanted) is not None
     known = {}
 
-    def matches(name):
-        hit = known.get(name)
+    def matches(site):
+        if not site:
+            return False
+        hit = known.get(site)
         if hit is None:
-            hit = known[name] = wanted in name.lower() or wanted in short.name(name).lower()
+            hit = False
+            for form in (site.lower(), short.site(site).lower()):
+                if whole_line:
+                    hit = hit or form.endswith(wanted)
+                else:
+                    file, colon, _ = form.rpartition(":")
+                    hit = hit or wanted in (file if colon else form)
+            known[site] = hit
         return hit
 
     return matches
 
 
+def _focus_matcher(focus, short, called_from=None):
+    """The test that `--focus` and `--called-from` apply to a call (a line of
+    the trace), or None without either.
+
+    By its name, a call matches by the name in the trace and by the short form
+    the digest prints (`short`, a cslg_names.Shortener); each name is tested
+    once. By its call site, see _site_matcher. With both, a call has to pass
+    both.
+    """
+    if not focus and not called_from:
+        return None
+    wanted = focus.lower() if focus else None
+    from_site = _site_matcher(called_from, short) if called_from else None
+    known = {}
+
+    def matches(line):
+        if wanted is not None:
+            name = line.name
+            hit = known.get(name)
+            if hit is None:
+                hit = known[name] = wanted in name.lower() or wanted in short.name(name).lower()
+            if not hit:
+                return False
+        return from_site is None or from_site(line.site)
+
+    return matches
+
+
+def _focus_words(focus, called_from):
+    """What the focus takes, for the header: `calls whose name contains 'put'`,
+    `calls made from 'item.cpp:50'`, or both."""
+    if focus and called_from:
+        return "calls whose name contains %r and that were made from %r" % (focus, called_from)
+    if called_from:
+        return "calls made from %r" % called_from
+    return "calls whose name contains %r" % focus
+
+
+def _no_match(focus, called_from, runs, short):
+    """The line under a focus that matched nothing: what that means."""
+    if not called_from:
+        return NO_MATCH
+    if not focus:
+        return NO_SITE_MATCH
+    by_name = _focus_matcher(focus, short)
+    by_site = _focus_matcher(None, short, called_from)
+    named = placed = 0
+    for run in runs:
+        for line in run.lines:
+            if not line.is_event:
+                named += by_name(line)
+                placed += by_site(line)
+    return ("No call matches both the name and the call site: %d match%s the name alone, %d the call site alone."
+            % (named, "es" if named == 1 else "", placed))
+
+
 def build_tree(run, matches, only=None):
     """The merged tree of one run, with the per-node facts the renderer needs.
 
-    `matches` is the test of `--focus` (_focus_matcher), or None. With `only`,
-    a line of the trace, that one call is the focus and no other.
+    `matches` is the test of `--focus` and `--called-from` (_focus_matcher), or
+    None. With `only`, a line of the trace, that one call is the focus and no
+    other.
     """
     keys = _structural_keys(run.lines, only)
     roots = _fold(run.roots, keys)
@@ -209,7 +291,7 @@ def build_tree(run, matches, only=None):
         if only is not None:
             node.focus_hit = line is only
         elif matches is not None and not line.is_event:
-            node.focus_hit = matches(line.name)
+            node.focus_hit = matches(line)
         node.focus_path = node.focus_hit or any(c.focus_path for c in node.children)
         node.focus_calls = node.count * (int(node.focus_hit) + sum(c.focus_calls for c in node.children))
     return roots, order
@@ -241,7 +323,7 @@ class _Render:
         self.forest = forest
         self.short = short
         self.depth_limit = depth_limit
-        self.focus = focus
+        self.focus = focus  # whether there is a focus, by name or by call site
         self.sibling_limit = sibling_limit
         self.cuts = cuts
         self.inside_limit = inside_limit  # with --focus: levels shown below a matching call (None: all)
@@ -492,16 +574,18 @@ def _bare(name):
     return name
 
 
-def _focus_header(focus, hits, runs, matches, short):
-    """The header's lines on what `--focus` matched: how many calls and, when
-    more than one function matched, which functions, the most frequent first."""
-    first = "Focus on calls whose name contains %r: %d matching call%s" % (focus, hits, "" if hits == 1 else "s")
+def _focus_header(words, hits, runs, matches, short, nothing):
+    """The header's lines on what the focus matched: how many calls and, when
+    more than one function matched, which functions, the most frequent first.
+    `words` says what the focus takes (_focus_words), `nothing` what no match
+    means (_no_match)."""
+    first = "Focus on %s: %d matching call%s" % (words, hits, "" if hits == 1 else "s")
     if not hits:
-        return [first, NO_MATCH]
+        return [first, nothing]
     counts = {}
     for run in runs:
         for line in run.lines:
-            if not line.is_event and matches(line.name):
+            if not line.is_event and matches(line):
                 name = short.name(line.name)
                 counts[name] = counts.get(name, 0) + 1
     if len(counts) < 2:
@@ -514,14 +598,14 @@ def _focus_header(focus, hits, runs, matches, short):
     rest = ranked[FUNCTIONS_LISTED:]
     if rest:
         calls = sum(count for _, count in rest)
-        out.append("  %s and %d more function%s (%d call%s); a narrower word lists them" % (
+        out.append("  %s and %d more function%s (%d call%s); a narrower focus lists them" % (
             ELLIPSIS, len(rest), "" if len(rest) == 1 else "s", calls, "" if calls == 1 else "s"))
     return out
 
 
 def _calls_inside(runs, counts):
     """For every call of `runs`, how many calls that `counts` matches (a test
-    of a name, as _focus_matcher gives it) were made inside it, at any depth:
+    of a call, as _focus_matcher gives it) were made inside it, at any depth:
     {id(line): number}, and the number of such calls in all."""
     inside = {}
     total = 0
@@ -530,9 +614,9 @@ def _calls_inside(runs, counts):
             below = 0
             for child in line.children:
                 if not child.is_event:
-                    below += inside[id(child)] + (1 if counts(child.name) else 0)
+                    below += inside[id(child)] + (1 if counts(child) else 0)
             inside[id(line)] = below
-            if not line.is_event and counts(line.name):
+            if not line.is_event and counts(line):
                 total += 1
     return inside, total
 
@@ -572,7 +656,7 @@ def _differing_counts(runs, matches, short, inside):
     number = 0
     for run in runs:
         for line in run.lines:
-            if line.is_event or not matches(line.name):
+            if line.is_event or not matches(line):
                 continue
             number += 1  # as _flat_entries numbers the calls
             if line.parent is None or line.site_line is None:
@@ -627,11 +711,11 @@ def _flat_entries(runs, matches, short, hits, inside=None):
     inside_width = 0
     if inside is not None:
         inside_width = len(str(max((inside[id(line)] for run in runs for line in run.lines
-                                    if not line.is_event and matches(line.name)), default=0)))
+                                    if not line.is_event and matches(line)), default=0)))
     number = 0
     for run in runs:
         for line in run.lines:
-            if line.is_event or not matches(line.name):
+            if line.is_event or not matches(line):
                 continue
             number += 1
             text = short.body(line)
@@ -688,7 +772,7 @@ def _flat(header, tail, runs, selection, matches, short, hits, budget, count=Non
         counts = _focus_matcher(count, short)
         inside, total = _calls_inside(runs, counts)
         functions = len(set(line.name for run in runs for line in run.lines
-                            if not line.is_event and counts(line.name)))
+                            if not line.is_event and counts(line)))
         if total:
             out.append("`N inside`: how many calls whose name contains %r the listed call made inside it, at any "
                        "depth. The run has %s of %s." % (count, _plural(total, "such call"),
@@ -793,23 +877,27 @@ def _within_budget_or_said(text, budget, runs, flat=False):
 
 
 def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slowest=None, full_names=False,
-           flat=False, count=None, only=None):
+           flat=False, count=None, only=None, called_from=None):
     """The shortened call tree of the most recent run of `path`, within `budget` characters.
 
     Standard-library type names and call sites are printed in their short form
-    (cslg_names); `full_names` prints them as the trace has them. With `flat`
-    the calls that `focus` matches are listed, one line each, and no tree;
-    `count`, a part of a function's name, then adds to each listed call how
-    many calls of that function were made inside it. `only`, a number of that
-    list, makes the one call with that number the focus of the tree.
+    (cslg_names); `full_names` prints them as the trace has them. `focus`, a
+    part of a function's name, and `called_from`, a call site, each make a
+    focus, and together a narrower one. With `flat` the calls that the focus
+    matches are listed, one line each, and no tree; `count`, a part of a
+    function's name, then adds to each listed call how many calls of that
+    function were made inside it. `only`, a number of that list, makes the one
+    call with that number the focus of the tree.
     """
     if os.path.isdir(path):
         return _directory_listing(path)
-    if flat and not focus:
-        raise trace.TraceError("flat lists the calls that a focus matches: give a focus as well")
+    focused = bool(focus or called_from)
+    if flat and not focused:
+        raise trace.TraceError("flat lists the calls that a focus matches: give a focus as well (`focus`, "
+                               "`called_from` or both)")
     if count and not flat:
         raise trace.TraceError("`count` adds a column to the list that `flat` prints: give a focus and flat as well")
-    if only is not None and (flat or not focus):
+    if only is not None and (flat or not focused):
         raise trace.TraceError("`only` opens one of the calls that a focus matches, in the tree: give a focus, "
                                "and no flat")
     if budget is None:
@@ -826,15 +914,16 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
     if not any(run.lines for run in runs):
         return selection.describe() + "\n" + trace.NO_CALL_LINES
     short = names.Shortener(runs, full_names)
-    matches = _focus_matcher(focus, short)
+    matches = _focus_matcher(focus, short, called_from)
+    words = _focus_words(focus, called_from) if focused else None
     the_one = None  # with `only`: the call it picks, a line of the trace
     if only is not None:
-        matching = [line for run in runs for line in run.lines if not line.is_event and matches(line.name)]
+        matching = [line for run in runs for line in run.lines if not line.is_event and matches(line)]
         if not matching:
-            raise trace.TraceError("the focus %r matches no call, so there is none to open" % focus)
+            raise trace.TraceError("the focus on %s matches no call, so there is none to open" % words)
         if not 1 <= only <= len(matching):
-            raise trace.TraceError("the focus %r matches %s, so `only` is a number from 1 to %d, as the flat list "
-                                   "numbers them" % (focus, _plural(len(matching), "call"), len(matching)))
+            raise trace.TraceError("the focus on %s matches %s, so `only` is a number from 1 to %d, as the flat list "
+                                   "numbers them" % (words, _plural(len(matching), "call"), len(matching)))
         the_one = matching[only - 1]
     forest = []
     order = []
@@ -860,12 +949,12 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
         for number, (_, entry) in enumerate(_flat_entries(runs, matches, short, len(matching)), 1):
             if number == only:
                 break
-        header.append("Focus on call %d of the %d calls whose name contains %r, as --flat numbers them:" % (
-            only, len(matching), focus))
+        header.append("Focus on call %d of the %d %s, as --flat numbers them:" % (only, len(matching), words))
         header.append("  " + entry)
-    elif focus:
+    elif focused:
         hits = sum(root.focus_calls for _, roots in forest for root in roots)
-        header.extend(_focus_header(focus, hits, runs, matches, short))
+        header.extend(_focus_header(words, hits, runs, matches, short,
+                                    None if hits else _no_match(focus, called_from, runs, short)))
     tail = _slowest(runs, selection, slowest, short) if slowest else []
     if flat:
         return _within_budget_or_said(_flat(header, tail, runs, selection, matches, short, hits, budget, count),
@@ -879,7 +968,7 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
         """One rendering under the given limits. A text that is longer than the
         budget may be cut off after the point where that is certain, unless the
         caller wants it `complete` because it will be the result."""
-        render = _Render(selection, forest, short, depth_limit, focus, sibling_limit, cuts, inside_limit, dropped,
+        render = _Render(selection, forest, short, depth_limit, focused, sibling_limit, cuts, inside_limit, dropped,
                          counted)
         body = render.render(None if complete else budget - fixed)
         last = _hidden_line(render, depth_limit, max_depth, hits)
@@ -1090,18 +1179,23 @@ def main(argv=None, prog=None):
                         help="show only the paths to calls whose name contains FUNCTION, with "
                         "those calls' subtrees; under a tight budget these calls are hidden last. "
                         "The header names the functions that matched when there are several")
+    parser.add_argument("--called-from", default=None, metavar="FILE:LINE",
+                        help="a focus by call site: the calls made from FILE:LINE, as a line of the output "
+                        "names it in `(called from: ...)`. A text without a line number takes every call made "
+                        "from a file whose path contains it. With --focus: the calls that match both. "
+                        "Everything said of --focus below holds for this focus as well")
     parser.add_argument("--flat", action="store_true",
-                        help="with --focus: list the matching calls and print no tree. One line per "
+                        help="with a focus: list the matching calls and print no tree. One line per "
                         "call in the order of the trace: its duration, the call with its call site, "
                         "the function it was made in, and which call from its line it was when it "
                         "was not the first")
     parser.add_argument("--count", default=None, metavar="FUNCTION",
-                        help="with --focus and --flat: say for each listed call how many calls whose "
+                        help="with a focus and --flat: say for each listed call how many calls whose "
                         "name contains FUNCTION were made inside it, at any depth. For a loop over "
                         "items: put the focus on the function that runs once per item and count a "
                         "function that it calls")
     parser.add_argument("--only", type=int, default=None, metavar="N",
-                        help="with --focus, without --flat: make the Nth matching call the focus and no "
+                        help="with a focus, without --flat: make the Nth matching call the focus and no "
                         "other, by the number --flat gives it. The tree then shows the path to that one "
                         "call and what it did inside")
     parser.add_argument("--thread", type=int, default=None, metavar="ID",
@@ -1115,16 +1209,18 @@ def main(argv=None, prog=None):
                         "standard-library types are written in their short form (std::string, no "
                         "default template arguments) and call sites relative to the project's directory")
     args = parser.parse_args(argv)
-    if args.flat and not args.focus:
-        parser.error("--flat lists the calls that --focus matches: give --focus FUNCTION as well")
+    focused = args.focus or args.called_from
+    if args.flat and not focused:
+        parser.error("--flat lists the calls that a focus matches: give --focus FUNCTION or --called-from "
+                     "FILE:LINE as well")
     if args.count and not args.flat:
         parser.error("--count adds a column to the list of --flat: give --focus FUNCTION --flat as well")
-    if args.only is not None and (args.flat or not args.focus):
-        parser.error("--only opens one of the calls that --focus matches, in the tree: give --focus FUNCTION, "
-                     "and no --flat")
+    if args.only is not None and (args.flat or not focused):
+        parser.error("--only opens one of the calls that a focus matches, in the tree: give --focus FUNCTION "
+                     "or --called-from FILE:LINE, and no --flat")
     try:
         print(digest(args.path, args.budget, args.depth, args.focus, args.thread, args.slowest,
-                     args.full_names, args.flat, args.count, args.only))
+                     args.full_names, args.flat, args.count, args.only, args.called_from))
     except trace.TraceError as error:
         print("cslg_digest: %s" % error, file=sys.stderr)
         return 2
