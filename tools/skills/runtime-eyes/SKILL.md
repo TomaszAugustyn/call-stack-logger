@@ -104,7 +104,7 @@ says how the run ended.
   be longer than the budget; the line before the last one then says so.
   `--focus FUNCTION` keeps the paths to every call whose name contains
   FUNCTION and hides those calls last. Choose the narrowest name that fits. A
-  name with its class works, as in `--focus SingleDocParser::RegisterAnchor`,
+  name with its class works, as in `--focus Inventory::reserve`,
   and so does a name copied from the output with its parameter list; upper
   and lower case make no difference. When the word matches several functions
   the header lists up to eight of them with their counts; a narrower focus
