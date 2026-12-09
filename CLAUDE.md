@@ -3796,7 +3796,7 @@ and the folder the MCP Registry entry (`server.json`) describes, so the installe
 the same files, and a plain checkout runs them as scripts. Each script's top-level code is
 a function returning the text it prints (`crash_tail(path, full_names)`, `digest(path,
 budget, depth, focus, thread, slowest, full_names, flat, count, only, called_from, compare,
-frequent)`,
+frequent, by_line, brief)`,
 `to_perfetto(path, output)` returning a one-line summary) plus an
 argparse wrapper; `cli.py` dispatches the `runtime-eyes` subcommands to those `main()`s and
 `mcp_server.py` wraps the functions as the four MCP tools (`trace_crash_tail`,
@@ -4038,6 +4038,69 @@ which is what lets one file serve both as a package module and as a plain script
   is counted in the trace at hand, since which functions fill a trace differs from
   project to project: in the yaml-cpp trace the ten most frequent of 352 functions make
   45.3 % of the calls.
+  **Several texts in a focus** (`_texts`, `_either`, `_texts_without_a_match`): `--focus`
+  and `--called-from` can each be given several times (`action="append"`; the MCP tool's
+  `focus` and `called_from` take a text or a list of texts). A call passes when its name
+  contains one of the names and its call site matches one of the sites, so texts of one
+  kind are alternatives and the two kinds still narrow each other. Nothing else had to
+  change, since a focus is a test of a line: the flat list, `--count`, `--compare`,
+  `--only`, `--by-line` and the tree take the wider test as they took the narrower one.
+  The header writes the texts as `'a', 'b' or 'c'`. Each text is also tried alone, and
+  one that matches no call gets a line under the header (`Nothing matches 'LookupAnchr'
+  alone: ...`): with one text "no call matches" is the whole answer, but with two the
+  list of the other would hide a misspelled name, and its reader would conclude that the
+  function never ran. The agent of the anchors case asked for this: it wanted the
+  registrations and the look-ups of the anchors in one list, a second `--focus` was
+  dropped without a word then (and refused after the comparison), `--focus 'A|B'`
+  matched nothing, and the shared word `Anchor` matched 173 calls of 19 functions. With
+  the three names the list has 11 lines.
+  **`--by-line`** (`_by_line`, `_by_line_block`, `_own_calls`, `_fold_repeats`,
+  `_fold_stretches`, `_order_text`, `_by_line_notes`; with a focus, without `--flat`): a
+  table in place of the tree. For one call (`--only N`, or a function the focus matches
+  once) it has a row per place and called function with the number of calls, sorted by
+  file and line with the function's own file first, and under it the order of the calls
+  by line number: `34, (69, 77, 40 ×3) ×5, 85`. The order is folded in two steps. The same
+  place several times in a row becomes `40 ×3`. Then a stretch of up to `ORDER_PERIOD`
+  (12) parts that repeats becomes `(...) ×N`, the stretch folded in itself first and the
+  whole again until nothing changes, so a loop in a loop reads `(x, (a, b) ×3) ×4`; at
+  each position the repeat that covers the most parts is taken. An order longer than its
+  room (what the budget leaves, and `ORDER_ROOM` = 600 characters at least) keeps its
+  start and its end and counts the calls between. For several calls of a function a row
+  has one count per call in the order of the list, written as `--count` writes them, and
+  there is no order; at most `BY_LINE_FUNCTIONS` (4) functions get a table. Counted are
+  the lines directly below a call, exception events included, never what lies below
+  those. Two marks can stand in place of a line: `?` for a call site without a line
+  number, and `*` for a call that carries the call site of the listed call itself. The
+  second is what the hook of an inlined function reports (its host's return address):
+  in an optimized build, and for an always-inline function in every build (in a Debug
+  trace of spdlog the constructors of `fmt::basic_format_string` are such rows). A
+  function whose code lies on the line it was called from looks the same (yaml-cpp's
+  `CharSetMask<...>::Value()`, a template that calls its next instantiation on one line),
+  so the note in the output names both readings. 7 to 14 % of the calls in the Debug
+  traces of yaml-cpp carry their caller's call site, and 39 % in the optimized one. A
+  call that had not returned, or that an exception or a longjmp left, says so under its
+  order. The reason for the option: in the real bug of the comparison the agent wrote the
+  132,781 characters of one call's tree to a file to read the order of its calls, and ran
+  four more commands for five counts. The table has those counts in one row each
+  (`src/scanscalar.cpp:77  YAML::Stream::get(): 6, 5, 18, 4, 47, 7, 15` for the seven
+  calls of `ScanScalar`), and the order of the fifth call shows its loop pass by pass. It
+  was tried on a second project of another kind as well, a Debug trace of spdlog's
+  example program (181,083 calls, three threads): the loop of the pattern compiler reads
+  `(1422, 1424, 1400, 1404, 1410) ×4, 1422, 1424 ×3, (1400, 1404, 1410) ×3, ...`.
+  **`--brief`** (`brief` in `digest()` and in the functions that write a form's notes;
+  `Selection.describe(advice=False)`): leaves out the sentences that explain the form of
+  the output and are the same for every trace. Those are the line on durations and `×N`,
+  the lines on short names and on the directory of the call sites, `CALL_NOTE`, the
+  paragraphs in front of a list, of a comparison and of a table (a short title stays, as
+  in `Compared, group by group:`), the advice after a cut list and under the list of the
+  frequent functions, and the advice on a large trace. Everything that says something
+  about the trace at hand stays, and a test holds that the brief form of a tree is its
+  full form without the lines that begin as the notes do. Where a tree fills its budget,
+  the room goes to the calls. Six typical calls on the yaml-cpp trace took 27,682
+  characters with the option and 31,666 without. All three agents of the comparison
+  asked for it. The notes are in the output on purpose, because readers misread a form
+  without them, so they stay the default, and the skill says to read each form once
+  before adding the option.
 - **Large traces** (`cslg_trace.py`: `LARGE_TRACE_BYTES`, `bytes_to_read`,
   `large_trace_warning`, `_available_memory`; `READ_COST` in each tool). Every tool loads
   the whole trace. Measured with Python 3.14 on traces of 49, 395 and 1563 MB: the two
@@ -4095,8 +4158,8 @@ which is what lets one file serve both as a package module and as a plain script
   becomes a `ToolError` (an error result with the message, e.g. "no such file" or "not a
   call-stack-logger trace"). `tracing_setup` returns `runtime_eyes/setup.md`, the one source
   the skill points to as well. `trace_crash_tail` and `trace_digest` take `full_names`,
-  and `trace_digest` takes `called_from`, `flat`, `count`, `compare`, `only` and
-  `frequent`.
+  and `trace_digest` takes `called_from`, `flat`, `count`, `compare`, `only`, `by_line`,
+  `frequent` and `brief`; its `focus` and `called_from` are a text or a list of texts.
 - **Skill and setup text.** `setup.md` opens with the whole job as numbered steps
   (reproduce the problem with the user's build, ask, decide how the project gets traced,
   configure, run and note the exit status, read, change code only if a fix was asked for,
@@ -4281,8 +4344,9 @@ which is what lets one file serve both as a package module and as a plain script
   matches when there are several (two agents got counts of two functions added up).
   The header of `--only` says how deep the call lies and which `--depth` shows what it
   did inside. `0 ×5` is explained where it is printed, and a name of more than 140
-  characters is cut in the middle in a comparison's row. `--focus`, `--called-from` and
-  `--count` refuse to be given twice, where argparse dropped the first without a word.
+  characters is cut in the middle in a comparison's row. `--count` refuses to be given
+  twice, where argparse dropped the first without a word; so did `--focus` and
+  `--called-from`, until they took several texts.
   The crash tail says in words that a run that returned holds no exception event. In the
   skill the digest's options are a list, one item each, where all three agents had found
   one paragraph of about 45 lines hard to consult, and section 5 says how a count of calls from
@@ -4293,10 +4357,13 @@ which is what lets one file serve both as a package module and as a plain script
   defaults too, where a smaller input goes and when none is needed, that the inject file
   stays as it is with a checkout on disk, that the library needs a C compiler, what a
   `ccache` wrapper means for the user's compiler cache, and when the run that stops at an
-  assert is enough. Asked for and not built: a switch that leaves the legends out (all
-  three agents; two of them counted about 10,000 and over 15,000 characters of repeated
-  text in their runs), several names in one list, the calls of one call counted by source line, a comparison of two calls, a
-  tree that starts at the chosen call, and a shorter flat list.
+  assert is enough. Three more things the agents asked for were built right after,
+  once each had been tried on a second project: a switch that leaves the
+  explanations out (all three agents; two of them counted about 10,000 and over 15,000
+  characters of repeated text in their runs), several names in one list, and the calls
+  of one call counted by source line. They are `--brief`, the focus with several texts
+  and `--by-line` above. Asked for and not built: a comparison of two calls, a tree that
+  starts at the chosen call, and a shorter flat list.
 - **Tests** (`tests/tools/`, `python3 -m unittest discover -s tests/tools`, no install
   needed: `support.py` puts `tools/` on `sys.path`): the README's examples as hand-written
   inputs, the committed sample traces, budget and protected-line checks for every sample at
@@ -4327,8 +4394,12 @@ which is what lets one file serve both as a package module and as a plain script
   functions against counts made by hand; and the large-trace lines with the file sizes
   and the free memory replaced (`LargeTraceTest`), including what each tool's `main()`
   prints on standard error; the functions a counting word matches, the depth in the
-  header of `--only`, the note on `0 ×5`, the cut of a long name and an option given
-  twice. The
+  header of `--only`, the note on `0 ×5`, the cut of a long name and `--count` given
+  twice; a focus of several names and of several call sites, with the texts that match
+  nothing named; the tables of `--by-line` for one call and for several, their marks,
+  an order that is cut, and the folding of an order, which has to unfold to the calls
+  that were made for 200 made-up orders (`unfold_order`); and `--brief` on every sample
+  (the full output without its notes, line for line) and on each form. The
   speed bound is loose on purpose. The calls take 0.4 to
   1.1 s on the reference host and up to 1.6 s on Python 3.10, the CI job's version; a busy
   machine doubles their CPU time, and a slow CI machine must pass. A reader with a quadratic
@@ -4493,4 +4564,7 @@ The project evolved through these milestones (earliest first):
     only in the plugin form; then a focus by call site (`--called-from`), a comparison of
     every function inside the calls a loop made (`--compare`), the list of a run's most
     frequent functions (`--frequent`) with a setup section on leaving such functions out
-    of the tracing, and a line on what reading a large trace costs
+    of the tracing, and a line on what reading a large trace costs; then a focus that
+    takes several names, a table of what a call called itself by source line with the
+    order of its calls (`--by-line`), and a switch that leaves the explanations out of
+    the output (`--brief`)

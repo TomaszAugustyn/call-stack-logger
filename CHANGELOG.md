@@ -84,6 +84,19 @@ types. A traced call takes a few instructions less.
 - `--called-from FILE:LINE` is a focus by call site: the calls made from that
   line, alone or narrowed further by `--focus`. It takes the four calls a
   loop made from one line out of a function's 132 calls.
+- `--focus` and `--called-from` can be given several times. `--focus A
+  --focus B --flat` lists the calls of both functions in the order they were
+  made, which shows how the calls of one lie between those of the other. A
+  text that matches nothing by itself is named, so a misspelled name does
+  not read as a function that never ran.
+- `--by-line`, with a focus, prints a table in place of the tree: what the
+  matching calls called themselves, counted by the source line each call was
+  made from, with one count per matching call. With `--only N` it is the
+  table of that one call and the order of its calls, in which the passes of
+  a loop that did the same are folded: `34, (69, 77, 40 ×3) ×5, 85`. That is
+  the way one call went through its function, in a few lines.
+- `--brief` leaves out the sentences that explain the form of the output and
+  are the same for every trace. What the output says about the trace stays.
 - `--frequent N` lists the N functions with the most calls and each one's
   share of the run. The setup text's new section "When the trace is too
   large" says how to leave such functions out of the tracing with GCC, by a

@@ -14,7 +14,7 @@ exception. The trace is long; these tools turn it into short answers:
   or how to read the run's exit status when no exception ended it; the last
   30 lines of that thread; one line per other thread. For a run that returned
   normally it says so, and how many exception events the run holds.
-- `runtime-eyes digest <trace> [--budget CHARS] [--depth N] [--focus FUNCTION] [--called-from FILE:LINE] [--flat] [--count FUNCTION] [--compare] [--only N] [--thread ID] [--frequent N]`:
+- `runtime-eyes digest <trace> [--budget CHARS] [--depth N] [--focus FUNCTION]... [--called-from FILE:LINE]... [--flat] [--count FUNCTION] [--compare] [--only N] [--by-line] [--thread ID] [--frequent N] [--brief]`:
   a call tree shortened by fixed rules to fit a size limit (8000 characters by
   default). Identical adjacent calls fold into one line marked `×N`; pending
   frames, exception events and the frames an exception left are never hidden,
@@ -33,8 +33,15 @@ exception. The trace is long; these tools turn it into short answers:
   times inside those calls. `--focus FUNCTION --only N` opens one call of
   the list alone in the tree. `--called-from FILE:LINE` is a focus by call
   site: the calls made from one line, alone or together with `--focus`.
-  `--frequent N` adds the functions with the most calls and their share of
-  the run, which is what a large trace is made of.
+  Both can be given several times: `--focus A --focus B --flat` lists the
+  calls of two functions in the order they were made. `--by-line` prints a
+  table in place of the tree: what the matching calls called themselves,
+  counted by source line, and with `--only N` the order in which that one
+  call made its calls, the passes of a loop folded as in `34, (69, 77, 40
+  ×3) ×5, 85`. `--frequent N` adds the functions with the most calls and
+  their share of the run, which is what a large trace is made of. `--brief`
+  leaves out the sentences that explain the form of the output, for the
+  calls after the first.
 - Both print names and call sites in a short form: `std::string` for the
   `basic_string` spelling a trace holds, containers without their default
   template arguments, call sites relative to the project's directory. A line
@@ -67,8 +74,8 @@ permanently. Python 3.10 or newer.
 ## The MCP server
 
 Four tools: `trace_crash_tail(path, full_names)`, `trace_digest(path, budget,
-depth, focus, called_from, flat, count, compare, only, thread, frequent,
-full_names)`,
+depth, focus, called_from, flat, count, compare, only, by_line, thread,
+frequent, brief, full_names)`,
 `trace_to_perfetto(path, output)` and
 `tracing_setup()`, which returns the instructions for tracing a CMake project
 (how to ask the user first and why, how to trace the project without editing
