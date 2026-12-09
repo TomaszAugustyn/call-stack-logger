@@ -227,5 +227,101 @@ class SelectLatestRunTest(unittest.TestCase):
         self.assertEqual(workers["null_deref.trace"], [])
 
 
+class LargeTraceTest(unittest.TestCase):
+    """A trace above LARGE_TRACE_BYTES: what the tools say before they read it, and in their first lines."""
+
+    def setUp(self):
+        self.dir = support.make_tempdir(self)
+        for name in ("LARGE_TRACE_BYTES", "_available_memory", "_size"):
+            self.addCleanup(setattr, trace, name, getattr(trace, name))
+
+    def pretend(self, size, free=10 ** 12):
+        """Every file is `size` bytes long, and the machine has `free` bytes of memory left."""
+        trace._size = lambda path: size
+        trace._available_memory = lambda: free
+
+    def test_how_much_is_read(self):
+        main = support.sample("worker_threads.trace")
+        workers = [main + "_tid_%d" % tid for tid in support.worker_tids("worker_threads.trace")]
+        size = sum(os.path.getsize(path) for path in [main] + workers)
+        self.assertEqual(trace.bytes_to_read(main), (size, size))
+        self.assertEqual(trace.bytes_to_read(workers[0]), (size, size))  # a worker file is read with its main file
+        self.assertEqual(trace.select_latest_run(main).size, size)
+        total, at_once = trace.bytes_to_read(support.SAMPLES)  # a directory: one trace after the other
+        self.assertGreater(total, at_once)
+        self.assertGreaterEqual(at_once, size)
+        self.assertEqual(trace.bytes_to_read(os.path.join(self.dir, "none.trace")), (0, 0))
+
+    def test_a_small_trace_gets_no_word_about_its_size(self):
+        from runtime_eyes.cslg_crash_tail import crash_tail
+        from runtime_eyes.cslg_digest import digest
+        path = support.sample("billing.trace")
+        self.assertIsNone(trace.large_trace_warning(path, (40, 4.5)))
+        self.assertNotIn("Large trace", digest(path) + crash_tail(path))
+
+    def test_the_warning_gives_time_and_memory(self):
+        path = support.sample("billing.trace")
+        self.pretend(1563 * 10 ** 6)
+        self.assertEqual(trace.large_trace_warning(path, (40, 4.5)),
+                         "Large trace: 1.6 GB to read. That takes about 63 seconds and about 7.0 GB of memory. "
+                         + trace.LARGE_TRACE_ADVICE)
+        self.assertIn("about 78 seconds and about 11.7 GB of memory. ", trace.large_trace_warning(path, (50, 7.5)))
+        # more than the machine has left: the system would stop the tool without a word of its own
+        self.pretend(1563 * 10 ** 6, free=3 * 10 ** 9)
+        self.assertIn("about 7.0 GB of memory, more than the 3.0 GB this machine has free: the system may stop this tool. ",
+                      trace.large_trace_warning(path, (40, 4.5)))
+        # where the free memory cannot be read, the warning does without it
+        trace._available_memory = lambda: None
+        self.assertNotIn("this machine", trace.large_trace_warning(path, (40, 4.5)))
+        # long reads in minutes, sizes below 1 GB in MB, and nothing at the limit itself
+        self.pretend(6 * 10 ** 9)
+        self.assertIn("Large trace: 6.0 GB to read. That takes about 5 minutes and ", trace.large_trace_warning(path, (50, 7.5)))
+        self.pretend(394 * 10 ** 6)
+        self.assertIn("Large trace: 394 MB to read. That takes about 10 seconds and about 1.8 GB of memory. ",
+                      trace.large_trace_warning(path, (25, 4.5)))
+        self.pretend(trace.LARGE_TRACE_BYTES)
+        self.assertIsNone(trace.large_trace_warning(path, (40, 4.5)))
+        # the advice names an option of the digest and the setup text, which has the section
+        self.assertIn("--frequent", trace.LARGE_TRACE_ADVICE)
+        self.assertIn("the setup text says how", trace.LARGE_TRACE_ADVICE)
+
+    def test_a_directory_counts_all_for_the_time_and_the_largest_for_the_memory(self):
+        files = sum(1 + len(workers) for _, workers in trace.find_trace_files(support.SAMPLES))
+        groups = [1 + len(workers) for _, workers in trace.find_trace_files(support.SAMPLES)]
+        self.pretend(100 * 10 ** 6)
+        text = trace.large_trace_warning(support.SAMPLES, (10, 2))
+        self.assertEqual(files, 9)  # seven samples, one of them with two worker files
+        self.assertEqual(max(groups), 3)
+        self.assertIn("Large trace: 900 MB to read. That takes about 9 seconds and about 600 MB of memory. ", text)
+
+    def test_the_tools_say_it_before_they_read_and_in_their_first_lines(self):
+        import contextlib
+        import io
+        from runtime_eyes import cslg_crash_tail, cslg_digest, cslg_to_perfetto
+        path = support.sample("billing.trace")
+        self.pretend(1563 * 10 ** 6)
+        read = "Large trace: 1.6 GB read. " + trace.LARGE_TRACE_ADVICE
+        self.assertIn("\n" + read + "\n", cslg_digest.digest(path))  # what a reader without standard error sees
+        self.assertIn("\n" + read + "\n", cslg_crash_tail.crash_tail(path))
+        out = os.path.join(self.dir, "b.perfetto.json")
+        for module, arguments, takes in ((cslg_crash_tail, [path], "about 39 seconds and about 7.0 GB"),
+                                         (cslg_digest, [path, "--depth", "1"], "about 63 seconds and about 7.0 GB"),
+                                         (cslg_to_perfetto, [path, "-o", out], "about 78 seconds and about 11.7 GB")):
+            name = module.__name__.rsplit(".", 1)[-1]
+            said, printed = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stderr(said), contextlib.redirect_stdout(printed):
+                self.assertEqual(module.main(arguments, prog=name), 0)
+            self.assertEqual(said.getvalue(), "%s: Large trace: 1.6 GB to read. That takes %s of memory. %s\n" % (
+                name, takes, trace.LARGE_TRACE_ADVICE))
+            if module is not cslg_to_perfetto:
+                self.assertIn("\n" + read + "\n", printed.getvalue())
+        # a small trace: standard error stays empty
+        trace._size = os.path.getsize
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said), contextlib.redirect_stdout(io.StringIO()):
+            cslg_digest.main([path])
+        self.assertEqual(said.getvalue(), "")
+
+
 if __name__ == "__main__":
     unittest.main()

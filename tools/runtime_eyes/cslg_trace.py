@@ -40,8 +40,11 @@ __all__ = [
     "call_ordinal",
     "call_ordinals",
     "few_calls_hint",
+    "bytes_to_read",
+    "large_trace_warning",
     "NO_CALL_LINES",
     "FEW_CALLS",
+    "LARGE_TRACE_BYTES",
 ]
 
 # What the readers print for a run that has a header and nothing after it.
@@ -58,6 +61,17 @@ NO_CALL_LINES = (
 # whose code lies in a library target that was not linked with the tracing
 # target leaves a trace of `main` and little else.
 FEW_CALLS = 5
+
+
+# The tools load a whole trace into memory. Above this size they say what
+# that costs, on standard error before they read and in their first lines.
+# Measured with Python 3.14 on traces of 49, 395 and 1563 MB: the two readers
+# need 4.4 times the file's size, the exporter 7.5 times, and 22 to 49 seconds
+# for 1000 MB. Each tool has its own two numbers (READ_COST).
+LARGE_TRACE_BYTES = 200 * 1000 * 1000
+LARGE_TRACE_ADVICE = ("A smaller input makes a smaller trace, and so does leaving the most frequent functions out "
+                      "of the tracing: the digest lists them (`--frequent`, the `frequent` parameter), and the setup "
+                      "text says how.")
 
 
 class TraceError(Exception):
@@ -314,6 +328,79 @@ def call_ordinals(frames):
     return ordinals
 
 
+# --- large traces ------------------------------------------------------------
+
+def _size(path):
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def bytes_to_read(path):
+    """How much a tool reads for `path`, as (all of it, the most at one time).
+
+    For a trace file: the file with its worker files, both numbers the same.
+    For a directory: every trace file in it, read one trace after the other,
+    so the second number is the largest trace. (0, 0) for a path that is not
+    there.
+    """
+    if os.path.isdir(path):
+        try:
+            found = find_trace_files(path)
+        except TraceError:
+            return 0, 0
+        sizes = [_size(main) + sum(_size(worker) for worker in workers) for main, workers in found]
+        return sum(sizes), max(sizes, default=0)
+    main = path
+    if worker_suffix(path) is not None:
+        base = path[: path.rfind("_tid_")]
+        if os.path.isfile(base):
+            main = base
+    size = _size(main) + sum(_size(worker) for worker in _worker_files(main))
+    return size, size
+
+
+def _available_memory():
+    """The memory this machine can still give to a program, in bytes, as Linux
+    reports it in /proc/meminfo; None where that cannot be read."""
+    path = "/proc/meminfo"
+    try:
+        with open(path, "r", encoding="ascii", errors="replace") as handle:
+            for text in handle:
+                if text.startswith("MemAvailable:"):
+                    return int(text.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def _size_text(size):
+    return "%.1f GB" % (size / 1e9) if size >= 1e9 else "%d MB" % round(size / 1e6)
+
+
+def large_trace_warning(path, cost):
+    """What a tool says before it reads a large trace, or None for a smaller one.
+
+    `cost` is the tool's own pair: seconds for 1000 MB, and the memory it
+    needs as a multiple of the trace's size. The warning names the memory the
+    machine has left when the read needs more than that, since the system then
+    stops the tool without a word of its own.
+    """
+    total, at_once = bytes_to_read(path)
+    if total <= LARGE_TRACE_BYTES:
+        return None
+    seconds = total / 1e9 * cost[0]
+    need = at_once * cost[1]
+    took = "%d seconds" % round(seconds) if seconds < 120 else "%d minutes" % round(seconds / 60)
+    text = "Large trace: %s to read. That takes about %s and about %s of memory" % (
+        _size_text(total), took, _size_text(need))
+    free = _available_memory()
+    if free is not None and need > free:
+        text += ", more than the %s this machine has free: the system may stop this tool" % _size_text(free)
+    return text + ". " + LARGE_TRACE_ADVICE
+
+
 # --- runs and files ----------------------------------------------------------
 
 class Run:
@@ -504,12 +591,13 @@ def _worker_files(main_path):
 class Selection:
     """The most recent run of a main trace file with the worker files of that run."""
 
-    def __init__(self, main_file, run, worker_runs, skipped_workers, asked_for_thread=None):
+    def __init__(self, main_file, run, worker_runs, skipped_workers, asked_for_thread=None, size=0):
         self.main_file = main_file
         self.run = run
         self.worker_runs = worker_runs
         self.skipped_workers = skipped_workers
         self.asked_for_thread = asked_for_thread
+        self.size = size  # bytes of the files that were read for this selection
 
     @property
     def path(self):
@@ -550,6 +638,9 @@ class Selection:
                 os.path.basename(p) for p in self.skipped_workers)
         if self.malformed:
             text += "\nMalformed lines skipped: %d" % self.malformed
+        if self.size > LARGE_TRACE_BYTES:
+            # also here, for a reader that does not see standard error (the MCP server's tools)
+            text += "\nLarge trace: %s read. %s" % (_size_text(self.size), LARGE_TRACE_ADVICE)
         return text
 
 
@@ -575,7 +666,9 @@ def select_latest_run(path):
     main_file = read_trace_file(main_path)
     run = main_file.last_run
     worker_runs, skipped = [], []
+    size = _size(main_path)
     for worker_path in _worker_files(main_path):
+        size += _size(worker_path)
         try:
             worker = read_trace_file(worker_path)
         except TraceError:
@@ -586,7 +679,7 @@ def select_latest_run(path):
             worker_runs.append(last)
         else:
             skipped.append(worker_path)
-    return Selection(main_file, run, worker_runs, skipped, asked_for_thread)
+    return Selection(main_file, run, worker_runs, skipped, asked_for_thread, size)
 
 
 def find_trace_files(directory):

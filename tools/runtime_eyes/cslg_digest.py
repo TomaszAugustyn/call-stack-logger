@@ -92,6 +92,7 @@ except ImportError:  # run as a plain script, not as part of the package
     import cslg_trace as trace
 
 DEFAULT_BUDGET = 8000
+READ_COST = (40, 4.5)  # seconds for 1000 MB of trace, and memory as a multiple of the trace's size (cslg_trace)
 SIBLINGS_KEPT = 3  # at each end of a long run of siblings (second shortening step)
 DEPTH_FLOOR = 2  # the depth rule stops here until the sibling and cut rules have run
 FUNCTIONS_LISTED = 8  # with --focus: at most this many matching functions are named in the header
@@ -1426,6 +1427,9 @@ def main(argv=None, prog=None):
     if args.only is not None and (args.flat or not focused):
         parser.error("--only opens one of the calls that a focus matches, in the tree: give --focus FUNCTION "
                      "or --called-from FILE:LINE, and no --flat")
+    warning = trace.large_trace_warning(args.path, READ_COST)
+    if warning:  # before the read, so that it is there when the read takes long or is stopped
+        print("cslg_digest: " + warning, file=sys.stderr, flush=True)
     try:
         print(digest(args.path, args.budget, args.depth, args.focus, args.thread, args.slowest,
                      args.full_names, args.flat, args.count, args.only, args.called_from, args.compare,

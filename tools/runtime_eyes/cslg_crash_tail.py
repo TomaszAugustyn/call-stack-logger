@@ -41,6 +41,7 @@ except ImportError:  # run as a plain script, not as part of the package
     import cslg_trace as trace
 
 TAIL_LINES = 30
+READ_COST = (25, 4.5)  # seconds for 1000 MB of trace, and memory as a multiple of the trace's size (cslg_trace)
 INNERMOST_SHOWN = 20  # of a long chain of pending frames: the innermost ...
 OUTERMOST_SHOWN = 4  # ... and the outermost frames; the middle is counted
 OTHER_THREADS_SHOWN = 8
@@ -345,6 +346,9 @@ def main(argv=None, prog=None):
                         "standard-library types are written in their short form (std::string, no "
                         "default template arguments) and call sites relative to the project's directory")
     args = parser.parse_args(argv)
+    warning = trace.large_trace_warning(args.path, READ_COST)
+    if warning:  # before the read, so that it is there when the read takes long or is stopped
+        print("cslg_crash_tail: " + warning, file=sys.stderr, flush=True)
     try:
         print(crash_tail(args.path, args.full_names))
     except trace.TraceError as error:

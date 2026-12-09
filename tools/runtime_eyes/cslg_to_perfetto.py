@@ -38,6 +38,7 @@ except ImportError:  # run as a plain script, not as part of the package
 
 PID = 1
 STEP_NS = 1  # the smallest distance between two starts or ends of one thread
+READ_COST = (50, 7.5)  # seconds for 1000 MB of trace, and memory as a multiple of the trace's size (cslg_trace)
 ABOUT = ("Converted from a call-stack-logger trace by runtime-eyes. Start times come from the "
          "trace's millisecond timestamps, durations from its LOG_ELAPSED column; where the two "
          "conflicted with the nesting, times were adjusted minimally and the trace's values kept in "
@@ -261,6 +262,9 @@ def main(argv=None, prog=None):
                         help="the file to write (default: <trace>.perfetto.json next to the trace); "
                         "a new file is readable by its owner only, like the trace")
     args = parser.parse_args(argv)
+    warning = trace.large_trace_warning(args.path, READ_COST)
+    if warning:  # before the read, so that it is there when the read takes long or is stopped
+        print("cslg_to_perfetto: " + warning, file=sys.stderr, flush=True)
     try:
         print(to_perfetto(args.path, args.output))
     except trace.TraceError as error:

@@ -263,12 +263,12 @@ still shows the problem.
 
 The tools load a whole trace into memory. The two readers need about four and
 a half times the file's size and 20 to 45 seconds for 1000 MB; the exporter
-needs more of both. First make the input smaller (step 1). If the trace is
-still too large, look at what fills it: run the digest with `--frequent 15
---depth 1`, or `trace_digest` with `frequent` set to 15. The list names the
-functions with the most calls and each one's share of the run. A few small
-helpers often make half of a trace: in a parser, the functions that read one
-character.
+needs more of both. Above 200 MB each tool says so before it starts. First
+make the input smaller (step 1). If the trace is still too large, look at
+what fills it: run the digest with `--frequent 15 --depth 1`, or
+`trace_digest` with `frequent` set to 15. The list names the functions with
+the most calls and each one's share of the run. A few small helpers often
+make half of a trace: in a parser, the functions that read one character.
 
 With GCC such functions can be left out of the tracing, without an edit.
 Name them in one more option on the configure line, and build again:

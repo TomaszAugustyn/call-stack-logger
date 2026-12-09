@@ -33,7 +33,9 @@ and Claude Code asks before each command. The third script writes a file and
 asks as every other command does.
 
 Use the scripts, never read a whole trace file: a trace has one line per call
-and often holds millions of lines.
+and often holds millions of lines. The scripts load all of it. For a trace
+above 200 MB they say first, on standard error, how long that takes and how
+much memory it needs, and their output says how to get a smaller trace.
 
 ## 1. Is the program traced yet?
 
