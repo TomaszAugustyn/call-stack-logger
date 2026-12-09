@@ -1314,5 +1314,102 @@ class DigestByLineTest(unittest.TestCase):
         self.assertIn("5, 85\nThe 2 most frequent of the ", text)
 
 
+class DigestBriefTest(unittest.TestCase):
+    """`--brief`: the sentences that explain the form of the output are left out, and nothing else."""
+
+    # how the lines begin that explain a tree
+    TREE = ("Durations as in the trace", "Call sites are relative to ", "--full-names prints",
+            "Standard-library type names are in short form.", "(call N from this line: ")
+
+    def setUp(self):
+        self.dir = support.make_tempdir(self)
+
+    def test_a_tree_loses_its_notes_and_keeps_every_other_line(self):
+        for name in SAMPLES:
+            path = support.sample(name)
+            for options in ({}, {"depth": 2}, {"focus": "e"}, {"slowest": 3}):
+                full = digest(path, budget=100000, **options).splitlines()
+                brief = digest(path, budget=100000, brief=True, **options).splitlines()
+                self.assertEqual(brief, [line for line in full if not line.startswith(self.TREE)], (name, options))
+                self.assertLess(len(brief), len(full), (name, options))
+                self.assertTrue(brief[0].startswith("Trace: "))
+                self.assertTrue(brief[-1].startswith(("Hidden:", "Nothing hidden")))
+        # a sample with worker files and one with two runs: what was read stays
+        self.assertIn("\nWorker files of this run: ", digest(support.sample("worker_threads.trace"), brief=True))
+        self.assertIn("the last of 2 runs in the file", digest(support.sample("two_runs.trace"), brief=True))
+
+    def test_a_tight_budget_goes_to_the_calls(self):
+        # what the notes took is room for the tree: no shorter than asked, and more of the run in it
+        path = support.sample("billing.trace")
+        full, brief = digest(path, budget=1500), digest(path, budget=1500, brief=True)
+        self.assertLessEqual(len(brief), 1500)
+        shown = lambda text: sum(1 for line in text.splitlines() if "(called from: " in line)
+        self.assertGreater(shown(brief), shown(full))
+
+    def test_a_list_with_its_counts_and_its_comparison(self):
+        path = DigestFocusListTest.make_items(self, [1, 2, 1, 0, 1])
+        lines = digest(path, called_from="load.cpp:31", flat=True, count="Store::put", brief=True).splitlines()
+        self.assertEqual(lines[1:], [
+            "Focus on calls made from 'load.cpp:31': 5 matching calls",
+            "The run has 5 calls whose name contains 'Store::put', of 1 function.",
+            "Calls from one line whose counts differ:",
+            "  handle_item(int)  (called from: load.cpp:31)  in load: 1, 2, 1, 0, 1",
+            "    their numbers in the list: 1, 2, 3, 4, 5",
+            "  1. [   1.000us] 1 inside  handle_item(int)  (called from: load.cpp:31)  in load",
+            "  2. [   1.000us] 2 inside  handle_item(int)  (called from: load.cpp:31, call 2 from this line)  in load",
+            "  3. [   1.000us] 1 inside  handle_item(int)  (called from: load.cpp:31, call 3 from this line)  in load",
+            "  4. [   1.000us] 0 inside  handle_item(int)  (called from: load.cpp:31, call 4 from this line)  in load",
+            "  5. [   1.000us] 1 inside  handle_item(int)  (called from: load.cpp:31, call 5 from this line)  in load",
+            "Listed all 5 matching calls.",
+        ])
+        lines = digest(path, called_from="load.cpp:31", flat=True, compare=True, brief=True).splitlines()
+        self.assertEqual(lines[2:5], ["Compared, group by group:",
+                                      "  handle_item(int)  (called from: load.cpp:31)  in load, calls 1, 2, 3, 4, 5 of the list:",
+                                      "    Store::put(int): 1, 2, 1, 0, 1"])
+        # the answers that are no explanation stay as they are
+        text = digest(path, called_from="load.cpp:31", flat=True, count="no_such_function", brief=True)
+        self.assertIn("\nNo call whose name contains 'no_such_function' ran in this run: check the spelling against the "
+                      "source.\n", text)
+        same = DigestFocusListTest.make_items(self, [2, 2, 2], alike=True)
+        self.assertIn("\nWhere one call of a caller made several of the listed calls from one line, they all have the same "
+                      "count.\n", digest(same, called_from="load.cpp:31", flat=True, count="Store::put", brief=True))
+        self.assertIn("\nCompared: where one call of a caller made several of the listed calls from one line, the same "
+                      "functions ran the same number of times inside each of them.\n",
+                      digest(same, called_from="load.cpp:31", flat=True, compare=True, brief=True))
+        # a list that is cut says how much of it is there, without the advice
+        long_list = DigestFocusListTest.make(self)
+        text = digest(long_list, focus="check", flat=True, brief=True, budget=700)
+        self.assertRegex(text.splitlines()[-1], r"^Listed \d of the 9 matching calls: the first \d and the last 3\.$")
+
+    def test_a_table_and_the_other_lists(self):
+        path = DigestByLineTest.make(self)
+        lines = digest(path, focus="scan(", only=1, by_line=True, brief=True).splitlines()
+        self.assertEqual(lines[1], "Focus on call 1 of the 3 calls whose name contains 'scan(', as --flat numbers them:")
+        self.assertEqual(lines[3], "It made 27 calls itself, by source line:")
+        self.assertEqual(lines[-1], "In the order they were made, by line of scan.cpp: 34, (69, 77, 40 \u00d73) \u00d75, 85")
+        self.assertNotIn("Counted is", "\n".join(lines))
+        text = digest(support.sample("billing.trace"), frequent=3, brief=True)
+        self.assertIn("\nThe 3 most frequent of the ", text)
+        self.assertNotIn("For a smaller trace", text)
+
+    def test_what_is_said_about_the_trace_stays(self):
+        path = DigestFocusListTest.make(self)
+        # a focus without a match, and one text of two without a match
+        self.assertIn("\n" + cslg_digest.NO_MATCH, digest(path, focus="no_such_function", brief=True))
+        self.assertIn("\nNothing matches 'Ordr::check' alone: ", digest(path, focus=["price_of", "Ordr::check"], brief=True))
+        # which functions a wide word matched
+        self.assertIn("9 matching calls of 2 functions:\n  6  Catalog::check(int) const\n", digest(path, focus="check", brief=True))
+        # the call that `only` picks, and how deep it lies
+        text = digest(path, focus="Catalog::check", only=2, brief=True)
+        self.assertIn("\n  That call lies 3 levels below the root line: --depth 5 shows two levels of what it did inside.\n", text)
+        # an output that cannot be as short as asked
+        text = digest(support.sample("null_deref.trace"), budget=1, brief=True)
+        self.assertIn("\nLonger than the budget of 1 characters: nothing more can be hidden. This run has 5 frames still "
+                      "pending.", text)
+        # a run with very few calls keeps its question
+        few = support.write(self.dir, "few.trace", support.header("01-01-2026 10:00:00.000", 7) + tree_line(0, "main", "start.c:1"))
+        self.assertIn("\nThis run has only 1 call. ", digest(few, brief=True))
+
+
 if __name__ == "__main__":
     unittest.main()

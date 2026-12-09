@@ -51,7 +51,7 @@ class PlainScriptsTest(unittest.TestCase):
     def test_help_explains_every_option(self):
         for script, options in (("cslg_crash_tail.py", ["path", "--full-names"]),
                                 ("cslg_digest.py", ["--budget", "--depth", "--focus", "--called-from", "--flat", "--count", "--compare", "--only",
-                                                    "--by-line", "--thread", "--slowest", "--frequent", "--full-names"]),
+                                                    "--by-line", "--thread", "--slowest", "--frequent", "--brief", "--full-names"]),
                                 ("cslg_to_perfetto.py", ["-o", "millisecond"])):
             result = run([os.path.join(SCRIPTS, script), "--help"])
             self.assertEqual(result.returncode, 0)
@@ -81,6 +81,9 @@ class PlainScriptsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.rstrip("\n"), digest(sample, focus="order_total", only=3, by_line=True))
         self.assertIn("\nIt made 3 calls itself, by source line:\n", result.stdout)
+        result = run([os.path.join(SCRIPTS, "cslg_digest.py"), sample, "--focus", "order_total", "--flat", "--brief"])
+        self.assertEqual(result.stdout.rstrip("\n"), digest(sample, focus="order_total", flat=True, brief=True))
+        self.assertEqual(result.stdout.splitlines()[1], "Focus on calls whose name contains 'order_total': 4 matching calls")
         result = run([os.path.join(SCRIPTS, "cslg_digest.py"), sample, "--by-line"])
         self.assertEqual(result.returncode, 2)
         self.assertIn("--by-line prints a table for the calls that a focus matches", result.stderr)

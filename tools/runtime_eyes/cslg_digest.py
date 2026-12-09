@@ -83,9 +83,16 @@ every matching call of a function has one count in each row.
 `--frequent N` adds a list of the N functions with the most calls and their
 share of the run's calls: what a large trace is made of.
 
+`--brief` leaves out the sentences that explain the form of the output and
+are the same for every trace: the notes under the first line, the paragraph
+in front of a list, of a comparison and of a table, the note on `call N from
+this line`. A reader who makes twenty calls on one trace has read them after
+the first. What an output says about the trace stays: which run was read,
+what the focus matched, what is hidden, every warning.
+
 Standard library only; the logic is the function
 digest(path, budget, depth, focus, thread, slowest, full_names, flat, count, only, called_from,
-compare, frequent, by_line) -> str.
+compare, frequent, by_line, brief) -> str.
 """
 
 import argparse
@@ -652,7 +659,7 @@ def _slowest(runs, selection, count, short):
     return out
 
 
-def _frequent(runs, count, short):
+def _frequent(runs, count, short, brief=False):
     """`--frequent N`: the functions with the most calls, and their share.
 
     A trace is large because of a few small functions, most of the time, and
@@ -680,8 +687,9 @@ def _frequent(runs, count, short):
     out = [first]
     for name, number in ranked:
         out.append("  %*d  %5.1f %%  %s" % (width, number, 100.0 * number / calls, short.name(name)))
-    out.append("For a smaller trace, such functions can be left out of the tracing: the setup text says how, under "
-               "\"%s\"." % SETUP_SECTION_ON_SIZE)
+    if not brief:
+        out.append("For a smaller trace, such functions can be left out of the tracing: the setup text says how, "
+                   "under \"%s\"." % SETUP_SECTION_ON_SIZE)
     return out
 
 
@@ -767,7 +775,7 @@ def _counts_text(counts):
     return ", ".join(parts)
 
 
-def _differing_counts(runs, matches, short, inside):
+def _differing_counts(runs, matches, short, inside, brief=False):
     """With `--count`: the lines of the answer the option is for.
 
     The listed calls that one call of their caller made from one line are the
@@ -802,7 +810,8 @@ def _differing_counts(runs, matches, short, inside):
     if not differing:
         return ["Where one call of a caller made several of the listed calls from one line, they all have the "
                 "same count."]
-    out = ["Listed calls that one call of their caller made from one line, where the counts differ, in the order "
+    out = ["Calls from one line whose counts differ:" if brief else
+           "Listed calls that one call of their caller made from one line, where the counts differ, in the order "
            "of the calls:"]
     for line, counts, numbers in differing[:GROUPS_LISTED]:
         out.append("  %s  in %s: %s" % (short.body(line), _bare(short.name(line.parent.name)), _counts_text(counts)))
@@ -817,7 +826,7 @@ def _differing_counts(runs, matches, short, inside):
     rest = len(differing) - GROUPS_LISTED
     if rest > 0:
         out.append("  %s and %s" % (ELLIPSIS, _plural(rest, "more such group")))
-    if any("\u00d7" in line for line in out[1:]):
+    if not brief and any("\u00d7" in line for line in out[1:]):
         out[0] = out[0][:-1] + " (%s):" % RUNS_NOTE
     return out
 
@@ -879,7 +888,7 @@ def _usual(counts):
     return max(set(counts), key=lambda count: (counts.count(count), -count))
 
 
-def _compared(runs, matches, short):
+def _compared(runs, matches, short, brief=False):
     """With `--compare`: the lines in front of the list.
 
     The listed calls that one call of their caller made from one line are the
@@ -944,14 +953,15 @@ def _compared(runs, matches, short):
     if not blocks:
         return ["Compared: where one call of a caller made several of the listed calls from one line, the same "
                 "functions ran the same number of times inside each of them."]
-    out = ["Compared: the listed calls that one call of their caller made from one line, group by group. Under each "
+    out = ["Compared, group by group:" if brief else
+           "Compared: the listed calls that one call of their caller made from one line, group by group. Under each "
            "group stands what happened a different number of times inside its calls, at any depth: a function that "
            "ran, or an exception event (`!!`), with one count per call in the order of the calls. What differs in "
            "the fewest calls comes first, and of that what did not happen at all in some of them."]
     for block in blocks:
         if block is not None:
             out.extend(block)
-    if any("\u00d7" in line for line in out[1:]):
+    if not brief and any("\u00d7" in line for line in out[1:]):
         out[0] += " " + RUNS_NOTE + "."
     rest = sum(1 for block in blocks if block is None)
     if rest:
@@ -1184,7 +1194,7 @@ def _by_line_notes(marks):
     return notes
 
 
-def _by_line(header, tail, runs, matches, short, budget, the_one=None):
+def _by_line(header, tail, runs, matches, short, budget, the_one=None, brief=False):
     """`--by-line`: for the calls a focus matches, what each called itself,
     counted by the source line the calls were made from.
 
@@ -1241,7 +1251,8 @@ def _by_line(header, tail, runs, matches, short, budget, the_one=None):
         used += sum(len(line) + 1 for line in block)
         blocks.extend(block)
         marks |= block_marks
-    out.append(" ".join(_by_line_notes(marks)))
+    if not brief:
+        out.append(" ".join(_by_line_notes(marks)))
     out.extend(blocks)
     if more:
         out.append("%s and %s that the focus matches: a narrower focus shows %s." % (
@@ -1313,7 +1324,7 @@ def _with_labels(entries, selection, several):
     return out
 
 
-def _flat(header, tail, runs, selection, matches, short, hits, budget, count=None, compare=False):
+def _flat(header, tail, runs, selection, matches, short, hits, budget, count=None, compare=False, brief=False):
     """`--flat`: the matching calls as a list instead of a tree.
 
     Under a tight budget the first calls and the last FLAT_LAST stay, and one
@@ -1343,22 +1354,30 @@ def _flat(header, tail, runs, selection, matches, short, hits, budget, count=Non
                 which = ": " + ", ".join("%d %s" % (number, short.name(name)) for name, number in ranked[:COUNTED_NAMED])
                 if len(ranked) > COUNTED_NAMED:
                     which += ", " + ELLIPSIS
-            out.append("`N inside`: how many calls whose name contains %r the listed call made inside it, at any "
-                       "depth. The run has %s of %s%s." % (count, _plural(total, "such call"),
-                                                           _plural(len(counted), "function"), which))
-            out.extend(_differing_counts(runs, matches, short, inside))
+            if brief:
+                out.append("The run has %s whose name contains %r, of %s%s." % (
+                    _plural(total, "call"), count, _plural(len(counted), "function"), which))
+            else:
+                out.append("`N inside`: how many calls whose name contains %r the listed call made inside it, at "
+                           "any depth. The run has %s of %s%s." % (count, _plural(total, "such call"),
+                                                                   _plural(len(counted), "function"), which))
+            out.extend(_differing_counts(runs, matches, short, inside, brief))
+        elif brief:
+            out.append("No call whose name contains %r ran in this run: check the spelling against the source."
+                       % count)
         else:
             out.append("`N inside`: how many calls whose name contains %r the listed call made inside it, at any "
                        "depth. No such call ran in this run: check the spelling against the source." % count)
     if compare:
-        out.extend(_compared(runs, matches, short))
-    out.append("The matching calls in the order they were made, one line each: number, duration, the call "
-               "with its call site, then `in` the function it was made in. `call N from ...` says which "
-               "call from its line a call was, when it was not the first: on the matching call itself, on "
-               "the function it was made in, and for the nearest callers further out as `under F (call N "
-               "from ...)`. A line has at most two notes on callers, the nearest first. Callers that were the "
-               "first call from their line are not named, so a line without a note was made in first calls "
-               "only.")
+        out.extend(_compared(runs, matches, short, brief))
+    if not brief:
+        out.append("The matching calls in the order they were made, one line each: number, duration, the call "
+                   "with its call site, then `in` the function it was made in. `call N from ...` says which "
+                   "call from its line a call was, when it was not the first: on the matching call itself, on "
+                   "the function it was made in, and for the nearest callers further out as `under F (call N "
+                   "from ...)`. A line has at most two notes on callers, the nearest first. Callers that were the "
+                   "first call from their line are not named, so a line without a note was made in first calls "
+                   "only.")
     entries = list(_flat_entries(runs, matches, short, hits, inside))
     whole = _with_labels(entries, selection, several)
     all_listed = "Listed the one matching call." if hits == 1 else "Listed all %d matching calls." % hits
@@ -1380,8 +1399,10 @@ def _flat(header, tail, runs, selection, matches, short, hits, budget, count=Non
     body = _with_labels(first, selection, several)
     body.append("  %s (+%d matching call%s)" % (ELLIPSIS, between, "" if between == 1 else "s"))
     body.extend(_with_labels(last, selection, several))
-    listed = ("Listed %d of the %d matching calls: the first %d and the last %d. A larger budget lists more; "
-              "a narrower focus matches fewer." % (len(first) + len(last), hits, len(first), len(last)))
+    listed = "Listed %d of the %d matching calls: the first %d and the last %d." % (
+        len(first) + len(last), hits, len(first), len(last))
+    if not brief:
+        listed += " A larger budget lists more; a narrower focus matches fewer."
     return "\n".join(out + body + tail + [listed])
 
 
@@ -1448,7 +1469,8 @@ def _within_budget_or_said(text, budget, runs, flat=False):
 
 
 def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slowest=None, full_names=False,
-           flat=False, count=None, only=None, called_from=None, compare=False, frequent=None, by_line=False):
+           flat=False, count=None, only=None, called_from=None, compare=False, frequent=None, by_line=False,
+           brief=False):
     """The shortened call tree of the most recent run of `path`, within `budget` characters.
 
     Standard-library type names and call sites are printed in their short form
@@ -1464,7 +1486,9 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
     the tree. `frequent`, a number, adds the list of that many functions with
     the most calls. `by_line` prints, in place of the tree, what the calls
     that the focus matches called themselves, counted by source line, and
-    with `only` the order in which that one call made its calls.
+    with `only` the order in which that one call made its calls. `brief`
+    leaves out the sentences that explain the form of the output and are the
+    same for every trace; what the output says about this trace stays.
     """
     if os.path.isdir(path):
         return _directory_listing(path)
@@ -1518,11 +1542,12 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
         order.extend(nodes)
     max_depth = max((node.depth for node in order), default=0)
 
-    header = [selection.describe()]
-    if not by_line:  # a table has no durations, and its \u00d7N is explained with it
+    header = [selection.describe(advice=not brief)]
+    if not by_line and not brief:  # a table has no durations, and its \u00d7N is explained with it
         header.append("Durations as in the trace, timestamps omitted; \u00d7N = N identical adjacent calls, the first "
                       "one's duration shown.")
-    header.extend(short.lines())
+    if not brief:
+        header.extend(short.lines())
     hint = trace.few_calls_hint(selection.runs)
     if hint:
         header.append(hint)
@@ -1553,12 +1578,13 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
             header.extend(_texts_without_a_match(focus, called_from, runs, short))
     tail = _slowest(runs, selection, slowest, short) if slowest else []
     if frequent:
-        tail.extend(_frequent(runs, frequent, short))
+        tail.extend(_frequent(runs, frequent, short, brief))
     if flat:
         return _within_budget_or_said(
-            _flat(header, tail, runs, selection, matches, short, hits, budget, count, compare), budget, runs, flat=True)
+            _flat(header, tail, runs, selection, matches, short, hits, budget, count, compare, brief),
+            budget, runs, flat=True)
     if by_line:
-        return _by_line(header, tail, runs, matches, short, budget, the_one)
+        return _by_line(header, tail, runs, matches, short, budget, the_one, brief)
 
     fixed = sum(len(line) + 1 for line in header + tail)
 
@@ -1571,7 +1597,7 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
         render = _Render(selection, forest, short, depth_limit, focused, sibling_limit, cuts, inside_limit, dropped,
                          counted)
         body = render.render(None if complete else budget - fixed)
-        last = _hidden_line(render, depth_limit, max_depth, hits)
+        last = _hidden_line(render, depth_limit, max_depth, hits, brief=brief)
         text = "\n".join(header + body + tail + [last])
         return text, render
 
@@ -1587,7 +1613,7 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
             # digest never hides stay where they are. (With `only` the header has
             # the one call's line already.)
             listed = _first_matches(runs, selection, matches, short, hits, budget - len(text) - 300)
-            last = _hidden_line(render, depth, max_depth, hits, listed=len(listed) - 1)
+            last = _hidden_line(render, depth, max_depth, hits, listed=len(listed) - 1, brief=brief)
             text = "\n".join(header + render.out + listed + tail + [last])
         return _within_budget_or_said(text, budget, runs)
     # Shortening, in the task's order: the depth goes down one level at a time,
@@ -1702,12 +1728,12 @@ CALL_NOTE = ("(call N from this line: the Nth call its caller made from that lin
              "caller; a line without the note was the first.)")
 
 
-def _hidden_line(render, depth_limit, max_depth, matching=0, listed=0):
+def _hidden_line(render, depth_limit, max_depth, matching=0, listed=0, brief=False):
     """The last line of a tree: what is hidden. When lines of the tree say
     which call from their line they are, one line in front of it explains the
-    note."""
+    note, unless the output is to be `brief`."""
     text = _what_is_hidden(render, depth_limit, max_depth, matching, listed)
-    return CALL_NOTE + "\n" + text if render.noted else text
+    return CALL_NOTE + "\n" + text if render.noted and not brief else text
 
 
 def _what_is_hidden(render, depth_limit, max_depth, matching=0, listed=0):
@@ -1833,6 +1859,12 @@ def main(argv=None, prog=None):
                         help="also list the N functions with the most calls, each with its share of the "
                         "run's calls: what a large trace is made of, and so what to leave out of the tracing "
                         "to get a smaller one")
+    parser.add_argument("--brief", action="store_true",
+                        help="leave out the sentences that explain the form of the output and are the same for "
+                        "every trace: the notes under the first line, the paragraph in front of a list, of a "
+                        "comparison and of a table, the note on `call N from this line`. Everything the output "
+                        "says about this trace stays, the last line on what is hidden too. Read an output of "
+                        "each form once without it")
     parser.add_argument("--full-names", action="store_true",
                         help="print function names and call sites exactly as in the trace; by default "
                         "standard-library types are written in their short form (std::string, no "
@@ -1858,7 +1890,7 @@ def main(argv=None, prog=None):
     try:
         print(digest(args.path, args.budget, args.depth, args.focus, args.thread, args.slowest,
                      args.full_names, args.flat, args.count, args.only, args.called_from, args.compare,
-                     args.frequent, args.by_line))
+                     args.frequent, args.by_line, args.brief))
     except trace.TraceError as error:
         print("cslg_digest: %s" % error, file=sys.stderr)
         return 2

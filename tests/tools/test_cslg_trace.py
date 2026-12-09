@@ -302,6 +302,7 @@ class LargeTraceTest(unittest.TestCase):
         self.pretend(1563 * 10 ** 6)
         read = "Large trace: 1.6 GB read. " + trace.LARGE_TRACE_ADVICE
         self.assertIn("\n" + read + "\n", cslg_digest.digest(path))  # what a reader without standard error sees
+        self.assertIn("\nLarge trace: 1.6 GB read.\n", cslg_digest.digest(path, brief=True))  # the fact, without the advice
         self.assertIn("\n" + read + "\n", cslg_crash_tail.crash_tail(path))
         out = os.path.join(self.dir, "b.perfetto.json")
         for module, arguments, takes in ((cslg_crash_tail, [path], "about 39 seconds and about 7.0 GB"),

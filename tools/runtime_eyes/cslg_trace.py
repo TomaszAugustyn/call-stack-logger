@@ -620,8 +620,10 @@ class Selection:
         kind = "main thread, " if run is self.run else ""
         return "Thread %d (%s%s)" % (run.thread_id, kind, name)
 
-    def describe(self):
-        """The lines every tool prints first: which files and which run were used."""
+    def describe(self, advice=True):
+        """The lines every tool prints first: which files and which run were used.
+        Without `advice`, a large trace is named without the sentence on how to
+        get a smaller one."""
         run = self.run
         if run.thread_id is None:
             text = "Trace: %s (no run header: read as one run)" % self.path
@@ -640,7 +642,9 @@ class Selection:
             text += "\nMalformed lines skipped: %d" % self.malformed
         if self.size > LARGE_TRACE_BYTES:
             # also here, for a reader that does not see standard error (the MCP server's tools)
-            text += "\nLarge trace: %s read. %s" % (_size_text(self.size), LARGE_TRACE_ADVICE)
+            text += "\nLarge trace: %s read." % _size_text(self.size)
+            if advice:
+                text += " " + LARGE_TRACE_ADVICE
         return text
 
 

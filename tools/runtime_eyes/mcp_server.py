@@ -82,6 +82,7 @@ def trace_digest(
     by_line: bool = False,
     thread: int | None = None,
     frequent: int | None = None,
+    brief: bool = False,
     full_names: bool = False,
 ) -> str:
     """A shortened call tree of the most recent run of a call-stack-logger trace, within a size limit.
@@ -126,13 +127,17 @@ def trace_digest(
     what was hidden. `frequent` adds a list of that many functions with the most calls
     and each one's share of the run: what a large trace is made of; tracing_setup says
     how to leave such functions out of the tracing. Use
-    it to see what a run did instead of reading the whole trace file. For a directory
+    it to see what a run did instead of reading the whole trace file. `brief` leaves
+    out the sentences that explain the form of the output and are the same for every
+    trace (the notes under the first line, the paragraph in front of a list, of a
+    comparison and of a table): pass it once you have read an output of that form.
+    What the output says about the trace stays. For a directory
     it lists the trace files and asks for one. Standard-library type names are printed
     in short form and call sites relative to the project's directory; `full_names`
     prints both exactly as in the trace.
     """
     return _run(cslg_digest.digest, path, budget, depth, focus, thread, None, full_names, flat, count, only,
-                called_from, compare, frequent, by_line)
+                called_from, compare, frequent, by_line, brief)
 
 
 @server.tool()

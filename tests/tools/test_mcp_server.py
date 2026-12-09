@@ -41,8 +41,8 @@ class McpServerTest(unittest.TestCase):
                 self.assertEqual(schemas["trace_crash_tail"]["required"], ["path"])
                 self.assertEqual(sorted(schemas["trace_crash_tail"]["properties"]), ["full_names", "path"])
                 self.assertEqual(sorted(schemas["trace_digest"]["properties"]),
-                                 ["budget", "by_line", "called_from", "compare", "count", "depth", "flat", "focus", "frequent",
-                                  "full_names", "only", "path", "thread"])
+                                 ["brief", "budget", "by_line", "called_from", "compare", "count", "depth", "flat", "focus",
+                                  "frequent", "full_names", "only", "path", "thread"])
                 self.assertEqual(sorted(schemas["trace_to_perfetto"]["properties"]), ["output", "path"])
                 self.assertEqual(schemas["tracing_setup"].get("properties", {}), {})
         run(check())
@@ -96,6 +96,10 @@ class McpServerTest(unittest.TestCase):
                                                                  "by_line": True})
                 self.assertEqual(result.content[0].text, digest(sample, focus="process_chunk", only=9, by_line=True))
                 self.assertIn("\nIt made 2 calls itself, by source line:\n", result.content[0].text)
+                result = await client.call_tool("trace_digest", {"path": sample, "focus": "process_chunk", "flat": True,
+                                                                 "brief": True})
+                self.assertEqual(result.content[0].text, digest(sample, focus="process_chunk", flat=True, brief=True))
+                self.assertNotIn("one line each", result.content[0].text)
                 result = await client.call_tool("trace_digest", {"path": sample, "by_line": True})
                 self.assertTrue(result.is_error)  # a table of the calls that a focus matches
                 self.assertIn("give a focus, and no flat", result.content[0].text)

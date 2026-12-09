@@ -15,7 +15,7 @@ newer); they need no installation and no network:
 
 ```bash
 python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_crash_tail.py <trace file or directory> [--full-names]
-python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_digest.py <trace file> [--budget CHARS] [--depth N] [--focus FUNCTION]... [--called-from FILE:LINE]... [--flat] [--count FUNCTION] [--compare] [--only N] [--by-line] [--thread ID] [--slowest N] [--frequent N] [--full-names]
+python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_digest.py <trace file> [--budget CHARS] [--depth N] [--focus FUNCTION]... [--called-from FILE:LINE]... [--flat] [--count FUNCTION] [--compare] [--only N] [--by-line] [--thread ID] [--slowest N] [--frequent N] [--brief] [--full-names]
 python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_to_perfetto.py <trace file or directory> [-o OUTPUT]
 ```
 
@@ -177,6 +177,13 @@ says how the run ended.
     "When the trace is too large" of `setup.md` says how to leave such
     functions out of the tracing. `--full-names` prints names and call sites
     as the trace has them (section 4).
+  - `--brief` leaves out the sentences that explain the form of the output
+    and are the same for every trace: the notes under the first line, the
+    paragraph in front of a list, of a comparison and of a table, and the
+    note on `call N from this line`. What the output says about the trace
+    stays, the last line on what is hidden included. Read an output of each
+    form once without it, then add it to the calls that follow. Where an
+    output fills its budget, the room goes to the calls.
 - **The user wants a timeline:** run `cslg_to_perfetto.py`; it writes
   `<trace>.perfetto.json`, which the user opens in the browser at
   https://ui.perfetto.dev. Times below one millisecond are approximate. The
@@ -241,9 +248,9 @@ says how the run ended.
   the trace places it on the line the listed call itself was made from. The
   same holds for a function whose own code lies on that very line, a function
   template that calls its next instantiation for instance. `?` there: the
-  trace has no line number for the call. The destructor of a local object is reported from
-  the line where its scope ends, also when an exception runs it: the function
-  itself need not have reached that line.
+  trace has no line number for the call. The destructor of a local object is
+  reported from the line where its scope ends, also when an exception runs
+  it: the function itself need not have reached that line.
 - Constructors, destructors and assignment operators of the program's own
   types are calls like any other and appear in the tree, also the ones the
   compiler generates. When a container calls them, their call site is a line
@@ -264,7 +271,8 @@ says how the run ended.
   calls below depth D (up to M levels deeper)`, M is the height of the
   tallest hidden subtree. `Nothing hidden` means the whole run is shown.
 - Names and call sites are shortened for reading; the lines under the first
-  line of the output say how. `std::string` stands for the long
+  line of the output say how (`--brief` leaves them out). `std::string`
+  stands for the long
   `basic_string` spelling of the trace, containers are written without their
   default arguments (`std::map<std::string, double>`), and call sites are
   relative to the directory named there. `--full-names` prints the trace's
