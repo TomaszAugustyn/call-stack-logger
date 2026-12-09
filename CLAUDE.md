@@ -4046,8 +4046,8 @@ which is what lets one file serve both as a package module and as a plain script
   change, since a focus is a test of a line: the flat list, `--count`, `--compare`,
   `--only`, `--by-line` and the tree take the wider test as they took the narrower one.
   The header writes the texts as `'a', 'b' or 'c'`. Each text is also tried alone, and
-  one that matches no call gets a line under the header (`Nothing matches 'LookupAnchr'
-  alone: ...`): with one text "no call matches" is the whole answer, but with two the
+  the ones of a kind that match no call are named in one line under the header (`Nothing
+  matches 'LookupAnchr' alone: ...`): with one text "no call matches" is the whole answer, but with two the
   list of the other would hide a misspelled name, and its reader would conclude that the
   function never ran. The agent of the anchors case asked for this: it wanted the
   registrations and the look-ups of the anchors in one list, a second `--focus` was
@@ -4067,7 +4067,14 @@ which is what lets one file serve both as a package module and as a plain script
   room (what the budget leaves, and `ORDER_ROOM` = 600 characters at least) keeps its
   start and its end and counts the calls between. For several calls of a function a row
   has one count per call in the order of the list, written as `--count` writes them, and
-  there is no order; at most `BY_LINE_FUNCTIONS` (4) functions get a table. Counted are
+  there is no order. When the focus matches several functions, the first
+  `BY_LINE_FUNCTIONS` (4) get a table and the next ones while the budget has room; the
+  rest are named in one line, up to `BY_LINE_NAMED` (6). Among more
+  than `NUMBERS_LISTED` (12) calls, a row whose count differs from the usual one in at
+  most `BY_LINE_ODD_NAMED` (6) calls names them by their numbers in the list, as in
+  `LookupAnchor(...): 0 ×19, 1, 0 ×4, 1, 0 ×19, 1, 0 ×13, 1  (calls 20, 25, 45, 59 of the
+  list)` for the 59 calls of `HandleNode` in the anchors trace: those are the numbers
+  `--only` takes, and the row alone would leave the reader counting. Counted are
   the lines directly below a call, exception events included, never what lies below
   those. Two marks can stand in place of a line: `?` for a call site without a line
   number, and `*` for a call that carries the call site of the listed call itself. The
@@ -4364,6 +4371,36 @@ which is what lets one file serve both as a package module and as a plain script
   of one call counted by source line. They are `--brief`, the focus with several texts
   and `--by-line` above. Asked for and not built: a comparison of two calls, a tree that
   starts at the chosen call, and a shorter flat list.
+  **A trial of the three on a second project, 9 December 2026**: two Claude Code sessions
+  with the plugin and a finished trace, started as in the comparison. The first repeated
+  the real yaml-cpp bug with the morning's prompt and trace: 160 seconds and 23 turns,
+  where the morning's session had taken 225 and 30. It asked for two `--by-line` tables
+  and one list of four names and put `--brief` on three calls; the prompt names none of
+  them. One run each, so that is a sign and no measurement. The second was a project the
+  tools had never been shaped on: a small service on spdlog at the commit before the fix
+  of its issue 2261, where a rotating log goes on rotating while the disk is full, until
+  every older file is an empty one. The full disk is real, a memory file system of 64 KiB
+  in a user namespace, which needs no root. The session named the cause after 309
+  seconds: the rotation is driven by a counter in memory, and nothing asks what reached
+  the disk. It did that without the source, which a symbolic link in the set-up kept it
+  from reading (a flaw of the trial): the line numbers in the tables of `--by-line` let
+  it match the calls to the spdlog code it remembered. It made 18 digest calls, 7 of
+  them with `--by-line`, 15 with `--brief` and 4 with several names, up to six, and used
+  the line on names without a match to show that no error path had run. Its eight
+  findings changed the following. A table's first four functions are no longer the only
+  ones: more get a table while the budget has room, and the ones without are named.
+  `--compare` without a group points to `--by-line`. The crash tail says when the trace
+  itself shows that the build records exceptions (a frame with a mark), so that "no
+  exception event" is not left open. The skill says to put a name with `<`, `(` or a
+  space in quotes (two unquoted commands were refused), that the bracket after a name
+  ends it (`"take("` leaves `take_all` out), and that the result of a system call takes
+  `strace`. Before the trial already: the names without a match share one line, and a
+  row of a table with many calls names the few calls that differ. Asked for and not
+  built: a list of every function a word matches (the header stops at eight), and a
+  line in the trace on how it was built, which is a change to the library. One finding
+  is about the library itself and was reported apart from this branch: 200 frames of an
+  always-inline constructor of fmt carried the longjmp mark `~_` in a run without a
+  jump.
 - **Tests** (`tests/tools/`, `python3 -m unittest discover -s tests/tools`, no install
   needed: `support.py` puts `tools/` on `sys.path`): the README's examples as hand-written
   inputs, the committed sample traces, budget and protected-line checks for every sample at
@@ -4398,8 +4435,10 @@ which is what lets one file serve both as a package module and as a plain script
   twice; a focus of several names and of several call sites, with the texts that match
   nothing named; the tables of `--by-line` for one call and for several, their marks,
   an order that is cut, and the folding of an order, which has to unfold to the calls
-  that were made for 200 made-up orders (`unfold_order`); and `--brief` on every sample
-  (the full output without its notes, line for line) and on each form. The
+  that were made for 200 made-up orders (`unfold_order`), the calls a row names among
+  many, and the tables that a budget leaves out; and `--brief` on every sample (the full
+  output without its notes, line for line) and on each form; the crash tail's sentence
+  for a run without an exception event whose trace has a marked frame. The
   speed bound is loose on purpose. The calls take 0.4 to
   1.1 s on the reference host and up to 1.6 s on Python 3.10, the CI job's version; a busy
   machine doubles their CPU time, and a slow CI machine must pass. A reader with a quadratic

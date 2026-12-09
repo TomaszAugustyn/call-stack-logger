@@ -97,7 +97,8 @@ says how the run ended.
   of this thread's run` for what happened just before. For a run that
   returned normally it prints one sentence, and either how many exception
   events the run holds, with the last throw and the last event, or that it
-  holds none: go on with the digest then.
+  holds none, and whether the trace shows that its build records them: go on
+  with the digest then.
 - **The program ran but did something unexpected:** run `cslg_digest.py`. It
   prints a call tree shortened by fixed rules to fit `--budget` characters
   (default 8000). Frames still pending, exception lines and marked frames are
@@ -108,7 +109,11 @@ says how the run ended.
     FUNCTION and hides those calls last. Choose the narrowest name that fits.
     A name with its class works, as in `--focus Inventory::reserve`, and so
     does a name copied from the output with its parameter list; upper and
-    lower case make no difference. When the word matches several functions
+    lower case make no difference. Put a text with `<`, `(` or a space in
+    quotes, as in `--focus "Stock<int>::take("`: the shell would read those
+    characters itself, and Claude Code would ask before it runs the command.
+    The bracket after a name ends the name, so `"take("` leaves `take_all`
+    out. When the word matches several functions
     the header lists up to eight of them with their counts; a narrower focus
     lists the rest. When some matching calls do not fit, the line that stands
     for them says `N of them matching` and the last line gives the total, so
@@ -145,7 +150,9 @@ says how the run ended.
     all in some of them, as in `3, 3, 3, 0` or `0, 0, 0, 1`. Take it when you
     do not know yet what the odd call did differently. In such a row `0 ×5`
     stands for five calls in a row with the count 0, and a very long name is
-    cut in the middle.
+    cut in the middle. Calls that no single call of their caller made from
+    one line form no group: `--by-line` compares the calls of a function
+    wherever they were made.
   - `--only N`, with a focus and without `--flat`, prints the tree for the
     one call that the list numbers N: the path to it and what it did inside.
     The other matching calls are hidden, unless one lies on the path to a
@@ -159,10 +166,14 @@ says how the run ended.
     Read it next to the function's source: it is the path that call took
     through its function. Without `--only`, every matching call of a function
     has one count in each row, in the order of the list, so a call that took
-    another path shows as the count that differs. Only traced calls are
+    another path shows as the count that differs; among many calls, a row
+    names the few that differ by their numbers in the list, which `--only`
+    takes. Only traced calls are
     counted: a line that calls nothing but the standard library has no row,
     and neither has a line that did not run. `*` in place of a line and `?`
-    are explained in section 4.
+    are explained in section 4. When the focus matches several functions,
+    each gets a table as far as the budget has room, four at least, and the
+    others are named under the tables.
   - `--depth N` shows the root line and N levels below it, as far as the
     budget allows: when fewer levels appear than you asked for, raise
     `--budget`. With `--only` it still counts from the root line; the header
@@ -331,7 +342,9 @@ says how the run ended.
   operations for instance, leaves no line in a trace: the last traced call
   before it bounds the place to read. The value itself takes a debugger or a
   print, or an assert of the program: a `Debug` build has them switched on
-  ("When the traced run ends differently" in `setup.md`).
+  ("When the traced run ends differently" in `setup.md`). The result of a
+  system call or of a C library call, a write that failed for instance, is
+  not in a trace either; `strace` on the same run shows those.
 
 ## Privacy
 

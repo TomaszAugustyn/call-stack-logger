@@ -199,6 +199,14 @@ class CrashTailHandWrittenTest(unittest.TestCase):
         lines = crash_tail(support.write(self.dir, "two.trace", calls)).splitlines()
         self.assertTrue(lines[-3].startswith("This run has only 2 calls. "), lines)
         self.assertEqual(lines[-2:], [cslg_crash_tail.RETURNED_NORMALLY, cslg_crash_tail.NO_EXCEPTION_EVENTS])
+        # a frame with a mark shows that the build records exceptions: "no event" then means that none happened
+        marked = support.write(self.dir, "jump.trace", support.header("01-01-2026 10:00:00.000", 7) + "".join([
+            "[01-01-2026 10:00:00.000] [   1.000ms] main  (called from: start.c:1)\n",
+            "[01-01-2026 10:00:00.000] [~ unwound ] ~_ parse(char const*)  (called from: /src/app/main.cpp:9)\n",
+            "[01-01-2026 10:00:00.000] [   1.000us] |_ report()  (called from: /src/app/main.cpp:12)\n"]))
+        self.assertEqual(crash_tail(marked).splitlines()[-1],
+                         "The run holds no exception event, and its build records them: 1 frame carries the mark `!_` or "
+                         "`~_`, which only a build with LOG_EXCEPTIONS writes.")
         self.assertNotIn("has only", crash_tail(support.write(self.dir, "none.trace", support.header("01-01-2026 10:00:00.000", 1))))
 
     def test_readme_uncaught_example(self):

@@ -54,6 +54,9 @@ NO_DURATION_COLUMN = (
 )
 RETURNED_NORMALLY = "the program returned normally; no frames were active at the end"
 NO_EXCEPTION_EVENTS = "The run holds no exception event. A build without LOG_EXCEPTIONS records none."
+# The same, where the trace itself shows that the build records them.
+NO_EXCEPTION_EVENTS_RECORDED = ("The run holds no exception event, and its build records them: %s the mark `!_` or "
+                                "`~_`, which only a build with LOG_EXCEPTIONS writes.")
 # Printed under the active frames when one of them carries a count.
 CALL_COUNT_LEGEND = (
     "  (call N from this line: the Nth time the caller called this function from that "
@@ -223,7 +226,12 @@ def _report(selection, full_names=False):
         summary = _exception_summary(selection, short)
         if not summary:
             # said in words: a program that catches its exception and returns looks the same from outside
-            return _with_note(out + [NO_EXCEPTION_EVENTS], None, hint)
+            marked = sum(1 for run in selection.runs for line in run.lines if not line.is_event and line.left_by)
+            if marked:  # "no event" then means that none happened
+                none = NO_EXCEPTION_EVENTS_RECORDED % ("1 frame carries" if marked == 1 else "%d frames carry" % marked)
+            else:
+                none = NO_EXCEPTION_EVENTS
+            return _with_note(out + [none], None, hint)
         return _with_note(out + summary, short, hint)
 
     label = _thread_label(first, selection)

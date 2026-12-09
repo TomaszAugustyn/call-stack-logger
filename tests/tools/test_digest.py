@@ -803,6 +803,11 @@ class DigestFocusListTest(unittest.TestCase):
         self.assertIn("\nNothing matches 'order.cpp:4' alone: no call of this run was made from a call site with this text.\n",
                       text)
         self.assertIn("\nNothing matches 'Ordr::check' alone: ", digest(path, focus=["price_of", "Ordr::check"], only=2))
+        # several texts without a call share one line: a reader may give a handful of names to learn which of them ran
+        text = digest(path, focus=["throw_error", "price_of", "retry", "Order::check", "abort_order"], flat=True)
+        self.assertIn("\nNothing matches 'throw_error', 'retry' or 'abort_order' alone: no function with one of these texts "
+                      "in its name ran in this run. Check their spelling against the source.\n", text)
+        self.assertEqual(text.count("Nothing matches"), 1)
         # every text has calls: no such line, also when the two kinds together leave one of them without a call
         self.assertNotIn("Nothing matches", digest(path, focus=["price_of", "Order::check"], called_from="order.cpp:44"))
         # no text has calls: the line of a focus without a match, in the words for several
@@ -1189,6 +1194,30 @@ class DigestByLineTest(unittest.TestCase):
         self.assertEqual(digest(path, focus="finish", only=2, by_line=True).splitlines()[-1],
                          "It made no traced call itself.")
 
+    def test_a_row_names_the_few_calls_that_differ_among_many(self):
+        lines = [support.header("01-01-2026 10:00:00.000", 7), tree_line(0, "main", "start.c:1")]
+        for index in range(1, 31):
+            lines.append(tree_line(1, "handle(Node&)", "/src/app/main.cpp:20"))
+            lines.append(tree_line(2, "Node::kind() const", "/src/app/handle.cpp:5"))
+            if index in (7, 19, 30):
+                lines.append(tree_line(2, "resolve_alias(Node&)", "/src/app/handle.cpp:9"))
+            else:
+                lines.append(tree_line(2, "read_value(Node&)", "/src/app/handle.cpp:12"))
+            if index % 2:
+                lines.append(tree_line(2, "note(int)", "/src/app/handle.cpp:20"))
+        path = support.write(self.dir, "nodes.trace", "".join(lines))
+        lines = digest(path, focus="handle(", by_line=True).splitlines()
+        self.assertEqual(lines[-5:], [
+            "handle(Node&), calls 1 to 30 of the list. What they called themselves, by source line, one count per call:",
+            "  handle.cpp:5   Node::kind() const: 1 \u00d730",  # the same in every call: nothing to name
+            # the calls with the numbers that --only takes
+            "  handle.cpp:9   resolve_alias(Node&): 0 \u00d76, 1, 0 \u00d711, 1, 0 \u00d710, 1  (calls 7, 19, 30 of the list)",
+            "  handle.cpp:12  read_value(Node&): 1 \u00d76, 0, 1 \u00d711, 0, 1 \u00d710, 0  (calls 7, 19, 30 of the list)",
+            "  handle.cpp:20  note(int): " + ", ".join(["1", "0"] * 12) + ", \u2026",  # half of them differ: no names
+        ])
+        # a short list is read at a glance and names nothing
+        self.assertNotIn("of the list)", digest(self.make(), focus="scan(", by_line=True))
+
     def test_several_functions_get_a_table_each_up_to_a_limit(self):
         path = self.make()
         text = digest(path, focus=["scan(", "Stream::get"], by_line=True)
@@ -1201,9 +1230,16 @@ class DigestByLineTest(unittest.TestCase):
             lines.append(tree_line(1, "step_%d()" % index, "/src/app/main.cpp:%d" % (20 + index)))
             lines.append(tree_line(2, "work()", "/src/app/step.cpp:%d" % (5 + index)))
         many = support.write(self.dir, "steps.trace", "".join(lines))
+        # as many tables as the budget has room for
         lines = digest(many, focus="step_", by_line=True).splitlines()
+        self.assertEqual(sum(1 for line in lines if line.startswith("step_")), cslg_digest.BY_LINE_FUNCTIONS + 2)
+        self.assertNotIn("without a table", "\n".join(lines))
+        # and under a tight one the first few, with the others named
+        lines = digest(many, focus="step_", by_line=True, budget=600).splitlines()
         self.assertEqual(sum(1 for line in lines if line.startswith("step_")), cslg_digest.BY_LINE_FUNCTIONS)
-        self.assertEqual(lines[-1], "\u2026 and 2 more functions that the focus matches: a narrower focus shows them.")
+        self.assertEqual(lines[-2], "\u2026 and 2 more functions that the focus matches, without a table: step_4, step_5. "
+                         "A larger budget or a narrower focus shows them.")
+        self.assertEqual(lines[-1], "Longer than the budget of 600 characters: a table is not cut.")
 
     def make_marks(self):
         lines = [support.header("01-01-2026 10:00:00.000", 7), tree_line(0, "main", "start.c:1"),

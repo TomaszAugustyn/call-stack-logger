@@ -129,11 +129,14 @@ RUNS_NOTE = "`0 \u00d75` stands for five calls in a row with the count 0"
 COMPARED_LISTED = 12  # --compare: at most this many functions and events are named for one group of calls
 ODD_CALLS_NAMED = 3  # --compare, a long group: a row names the calls that differ when they are at most this many
 NOTHING_TO_COMPARE = ("None of the listed calls was made from the same line as another by one call of their caller, "
-                      "so there is no group to compare.")
+                      "so there is no group to compare. --by-line in place of --flat puts side by side what the calls "
+                      "of one function called themselves, wherever the calls were made.")
 SETUP_SECTION_ON_SIZE = "When the trace is too large"  # a heading of setup.md, named under --frequent's list
-BY_LINE_FUNCTIONS = 4  # --by-line: at most this many of the functions a focus matches get a table
+BY_LINE_FUNCTIONS = 4  # --by-line: this many of the functions a focus matches get a table, and more while the budget lasts
+BY_LINE_NAMED = 6  # --by-line: the functions left without a table are named up to this many
 ORDER_PERIOD = 12  # --by-line: the longest stretch of calls that is looked for as a repeated pass of a loop
 ORDER_ROOM = 600  # --by-line: the order of a call's own calls gets at least this many characters
+BY_LINE_ODD_NAMED = 6  # --by-line, many calls of a function: a row names the calls that differ when they are at most this many
 FIELD_BLANK = " " * 13  # the width of `[   1.234ms] ` for lines without a field
 ELLIPSIS = "\u2026"  # the summary marker, an ellipsis character
 
@@ -351,16 +354,21 @@ def _texts_without_a_match(focus, called_from, runs, short):
     for texts, by_site in ((_texts(focus), False), (_texts(called_from), True)):
         if len(texts) < 2:
             continue
+        without = []
         for text in texts:
             alone = _focus_matcher(None, short, text) if by_site else _focus_matcher(text, short)
-            if any(alone(line) for run in runs for line in run.lines if not line.is_event):
-                continue
-            if by_site:
-                out.append("Nothing matches %r alone: no call of this run was made from a call site with this text."
-                           % text)
-            else:
-                out.append("Nothing matches %r alone: no function with this text in its name ran in this run. "
-                           "Check its spelling against the source." % text)
+            if not any(alone(line) for run in runs for line in run.lines if not line.is_event):
+                without.append(text)
+        if not without:
+            continue
+        one = len(without) == 1
+        if by_site:
+            out.append("Nothing matches %s alone: no call of this run was made from a call site with %s." % (
+                _either(without), "this text" if one else "one of these texts"))
+        else:
+            out.append("Nothing matches %s alone: no function with %s in its name ran in this run. Check %s "
+                       "spelling against the source." % (
+                           _either(without), "this text" if one else "one of these texts", "its" if one else "their"))
     return out
 
 
@@ -1102,7 +1110,7 @@ def _place_text(key):
     return "?" if kind == 1 else "*"
 
 
-def _by_line_block(title, calls, short, room):
+def _by_line_block(title, calls, short, room, numbers=None):
     """The table of one function for `--by-line`: the lines of the block, and
     what the notes in front of the tables have to explain: 1 for the mark `?`,
     2 for the mark `*`, "order" for an order with a fold in it, "counts" for
@@ -1111,7 +1119,10 @@ def _by_line_block(title, calls, short, room):
     One call: a row per place and called function with the number of calls,
     then the order the calls were made in. Several calls: a row has one count
     per call, as `--count` writes them, and no order, since each call has its
-    own.
+    own. With more than NUMBERS_LISTED calls, a row whose count differs from
+    the usual one in a few calls names them by their `numbers` in the list,
+    which is what `--only` takes: `0 \u00d719, 1, 0 \u00d74, 1` alone would
+    leave the reader counting.
     """
     made = [_own_calls(call, short) for call in calls]
     tallies = []  # per call: {(key, what): how often}
@@ -1169,7 +1180,13 @@ def _by_line_block(title, calls, short, room):
     out.append("%s. What they called themselves, by source line, one count per call:" % title)
     for entry in ordered:
         counts = [tally.get(entry, 0) for tally in tallies]
-        out.append("  %-*s  %s: %s" % (width, _place_text(entry[0]), _cut_name(entry[1]), _counts_text(counts)))
+        text = "  %-*s  %s: %s" % (width, _place_text(entry[0]), _cut_name(entry[1]), _counts_text(counts))
+        if numbers is not None and len(calls) > NUMBERS_LISTED:
+            usual = _usual(counts)
+            odd = [number for number, count in zip(numbers, counts) if count != usual]
+            if 0 < len(odd) <= BY_LINE_ODD_NAMED:
+                text += "  (call%s %s of the list)" % ("" if len(odd) == 1 else "s", ", ".join(str(n) for n in odd))
+        out.append(text)
     return out, marks
 
 
@@ -1210,8 +1227,7 @@ def _by_line(header, tail, runs, matches, short, budget, the_one=None, brief=Fal
     """
     out = list(header)
     if the_one is not None:
-        groups = [("It", [the_one])]
-        more = 0
+        groups = [("It", [the_one], None)]
     else:
         found = {}
         names = []
@@ -1229,7 +1245,7 @@ def _by_line(header, tail, runs, matches, short, budget, the_one=None, brief=Fal
         if not names:
             return "\n".join(out + tail)
         groups = []
-        for name in names[:BY_LINE_FUNCTIONS]:
+        for name in names:
             calls, numbers = found[name]
             if len(calls) == 1:
                 where = "call %d of the list" % numbers[0] if number > 1 else "the one matching call"
@@ -1240,23 +1256,30 @@ def _by_line(header, tail, runs, matches, short, budget, the_one=None, brief=Fal
             else:
                 where = "%d calls between numbers %d and %d of the list" % (len(calls), numbers[0], numbers[-1])
             title = "%s, %s" % (_cut_name(short.name(name)), where)
-            groups.append((title + "," if len(calls) == 1 else title, calls))
-        more = len(names) - len(groups)
+            groups.append((title + "," if len(calls) == 1 else title, calls, numbers))
     blocks = []
     marks = set()
     # the notes are known only after the tables: room is kept for all of them
     used = sum(len(line) + 1 for line in out + tail + _by_line_notes({1, 2, "order", "counts"}))
-    for title, calls in groups:
-        block, block_marks = _by_line_block(title, calls, short, max(ORDER_ROOM, budget - used - 100))
-        used += sum(len(line) + 1 for line in block)
+    tables = 0
+    for title, calls, numbers in groups:
+        block, block_marks = _by_line_block(title, calls, short, max(ORDER_ROOM, budget - used - 100), numbers)
+        size = sum(len(line) + 1 for line in block)
+        if tables >= BY_LINE_FUNCTIONS and used + size > budget:
+            break  # the first BY_LINE_FUNCTIONS always, then as many as the budget has room for
+        tables += 1
+        used += size
         blocks.extend(block)
         marks |= block_marks
+    more = len(groups) - tables
     if not brief:
         out.append(" ".join(_by_line_notes(marks)))
     out.extend(blocks)
-    if more:
-        out.append("%s and %s that the focus matches: a narrower focus shows %s." % (
-            ELLIPSIS, _plural(more, "more function"), "it" if more == 1 else "them"))
+    if more:  # only without `only`, so `names` is there
+        left = [_cut_name(_bare(short.name(name))) for name in names[tables:tables + BY_LINE_NAMED]]
+        out.append("%s and %s that the focus matches, without a table: %s%s. A larger budget or a narrower focus "
+                   "shows %s." % (ELLIPSIS, _plural(more, "more function"), ", ".join(left),
+                                  ", " + ELLIPSIS if more > len(left) else "", "it" if more == 1 else "them"))
     text = "\n".join(out + tail)
     if len(text) > budget:
         text += "\nLonger than the budget of %d characters: a table is not cut." % budget
