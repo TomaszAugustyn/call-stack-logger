@@ -15,7 +15,7 @@ newer); they need no installation and no network:
 
 ```bash
 python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_crash_tail.py <trace file or directory> [--full-names]
-python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_digest.py <trace file> [--budget CHARS] [--depth N] [--focus FUNCTION]... [--called-from FILE:LINE]... [--flat] [--count FUNCTION] [--compare] [--only N] [--thread ID] [--slowest N] [--frequent N] [--full-names]
+python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_digest.py <trace file> [--budget CHARS] [--depth N] [--focus FUNCTION]... [--called-from FILE:LINE]... [--flat] [--count FUNCTION] [--compare] [--only N] [--by-line] [--thread ID] [--slowest N] [--frequent N] [--full-names]
 python3 ${CLAUDE_PLUGIN_ROOT}/runtime_eyes/cslg_to_perfetto.py <trace file or directory> [-o OUTPUT]
 ```
 
@@ -150,6 +150,19 @@ says how the run ended.
     one call that the list numbers N: the path to it and what it did inside.
     The other matching calls are hidden, unless one lies on the path to a
     pending frame or an exception line.
+  - `--by-line`, with a focus and without `--flat`, prints a table in place
+    of the tree: what the matching calls called themselves, counted by the
+    source line each call was made from. With `--only N` it is the table of
+    that one call, and under it the order of its calls, in which the passes
+    of a loop that did the same are folded: `34, (69, 77, 40 ×3) ×5, 85` is a
+    call from line 34, five equal passes and the way out through line 85.
+    Read it next to the function's source: it is the path that call took
+    through its function. Without `--only`, every matching call of a function
+    has one count in each row, in the order of the list, so a call that took
+    another path shows as the count that differs. Only traced calls are
+    counted: a line that calls nothing but the standard library has no row,
+    and neither has a line that did not run. `*` in place of a line and `?`
+    are explained in section 4.
   - `--depth N` shows the root line and N levels below it, as far as the
     budget allows: when fewer levels appear than you asked for, raise
     `--budget`. With `--only` it still counts from the root line; the header
@@ -223,7 +236,12 @@ says how the run ended.
   debug information (a library built without `-g`, or a stripped binary). In
   an optimized build an inlined function shows the call site of the function
   it was inlined into (section 1), so its line can show the same call site as
-  the line of its parent. The destructor of a local object is reported from
+  the line of its parent. A function marked always-inline does that in every
+  build. In a table of `--by-line` such a call has `*` in place of its line:
+  the trace places it on the line the listed call itself was made from. The
+  same holds for a function whose own code lies on that very line, a function
+  template that calls its next instantiation for instance. `?` there: the
+  trace has no line number for the call. The destructor of a local object is reported from
   the line where its scope ends, also when an exception runs it: the function
   itself need not have reached that line.
 - Constructors, destructors and assignment operators of the program's own
@@ -269,7 +287,9 @@ says how the run ended.
   puts the count of one function on every line of the list. Open that item
   alone with
   `--focus FUNCTION --only N`, N being its number in the list, then a
-  neighbour that worked, and compare the two. Or print the tree with the same
+  neighbour that worked, and compare the two. `--by-line` in place of the
+  tree puts the calls of one function side by side, a row per source line
+  and a count per call. Or print the tree with the same
   focus: what each item did stands below its line. At the default budget an
   item with many calls is one line, `… (+578 calls, 10 levels deeper)`; such
   numbers can already tell the items apart, and a larger `--budget` shows the
@@ -284,7 +304,9 @@ says how the run ended.
   with that text in its name ran: the branch was not taken, the name is
   spelled differently in the source, or its code is not traced. A wider word
   tells these apart: the header then lists the functions that did run, with
-  their counts.
+  their counts. For the way one call went through its own function, take
+  `--focus FUNCTION --only N --by-line`: the lines that made calls, how
+  often, and in which order.
 - **A value is wrong.** A trace holds no values: no arguments, no return
   values, no variables. It says which code ran, in which order and from
   where, and so where to read the source. List the calls of the functions
@@ -294,8 +316,9 @@ says how the run ended.
   function made each. A call too many, a missing one or one made by an
   unexpected function is the place to read. Where the program walks a value
   piece by piece, the number of calls from a line of that loop measures it:
-  count them where the value is used (`--called-from FILE:LINE --flat`, or
-  `--count`), which tells whether the value was already wrong when it
+  count them where the value is used (`--called-from FILE:LINE --flat`,
+  `--count`, or `--by-line` on the function with the loop, which counts all
+  its lines at once), which tells whether the value was already wrong when it
   arrived. Code that calls only the standard library, string and container
   operations for instance, leaves no line in a trace: the last traced call
   before it bounds the place to read. The value itself takes a debugger or a

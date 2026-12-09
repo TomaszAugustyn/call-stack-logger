@@ -73,12 +73,19 @@ with `--focus` a call has to match both, so `--focus put --called-from
 item.cpp:50` leaves the calls of `put` from other places out. Given several
 times, it takes the calls made from each of the places.
 
+`--by-line`, with a focus and without `--flat`, prints a table in place of
+the tree: what the matching calls called themselves, counted by the source
+line each call was made from. With `--only N` it is the table of that one
+call, and under it the order of its calls, in which the passes of a loop that
+did the same are folded: `34, (69, 77, 40 \u00d73) \u00d75, 85`. Without `--only`
+every matching call of a function has one count in each row.
+
 `--frequent N` adds a list of the N functions with the most calls and their
 share of the run's calls: what a large trace is made of.
 
 Standard library only; the logic is the function
 digest(path, budget, depth, focus, thread, slowest, full_names, flat, count, only, called_from,
-compare, frequent) -> str.
+compare, frequent, by_line) -> str.
 """
 
 import argparse
@@ -110,13 +117,16 @@ GROUPS_LISTED = 6  # --count: at most this many groups of calls from one line ar
 COUNTS_LISTED = 24  # --count: a group's counts are written out up to this many, runs of equal ones as `0 x5`
 NUMBERS_LISTED = 12  # --count: a group's numbers in the list are all named up to this many calls
 COUNTED_NAMED = 4  # --count: the functions its word matches are named up to this many, when there are several
-COMPARED_NAME = 140  # --compare: a name longer than this is cut in the middle
+COMPARED_NAME = 140  # --compare and --by-line: a name longer than this is cut in the middle
 RUNS_NOTE = "`0 \u00d75` stands for five calls in a row with the count 0"
 COMPARED_LISTED = 12  # --compare: at most this many functions and events are named for one group of calls
 ODD_CALLS_NAMED = 3  # --compare, a long group: a row names the calls that differ when they are at most this many
 NOTHING_TO_COMPARE = ("None of the listed calls was made from the same line as another by one call of their caller, "
                       "so there is no group to compare.")
 SETUP_SECTION_ON_SIZE = "When the trace is too large"  # a heading of setup.md, named under --frequent's list
+BY_LINE_FUNCTIONS = 4  # --by-line: at most this many of the functions a focus matches get a table
+ORDER_PERIOD = 12  # --by-line: the longest stretch of calls that is looked for as a repeated pass of a loop
+ORDER_ROOM = 600  # --by-line: the order of a call's own calls gets at least this many characters
 FIELD_BLANK = " " * 13  # the width of `[   1.234ms] ` for lines without a field
 ELLIPSIS = "\u2026"  # the summary marker, an ellipsis character
 
@@ -920,9 +930,7 @@ def _compared(runs, matches, short):
                 name = "!! " + key[1] + (" " + short.name(key[2]) if key[2] else "")
             else:
                 name = short.name(key)
-            if len(name) > COMPARED_NAME:  # a template's name can fill three lines and hide the rows around it
-                name = name[:80] + ELLIPSIS + name[-(COMPARED_NAME - 81):]
-            text = "    %s: %s" % (name, _counts_text(counts))
+            text = "    %s: %s" % (_cut_name(name), _counts_text(counts))
             if long_group:
                 usual = _usual(counts)
                 odd = [n for n, count in zip(numbers, counts) if count != usual]
@@ -951,6 +959,297 @@ def _compared(runs, matches, short):
     if alike:
         out.append("  In %s the calls did the same inside." % _plural(alike, "other such group"))
     return out
+
+
+def _cut_name(name):
+    """A name of at most COMPARED_NAME characters: a longer one loses its
+    middle. A template's name can fill three lines and hide the rows around
+    it."""
+    if len(name) <= COMPARED_NAME:
+        return name
+    return name[:80] + ELLIPSIS + name[-(COMPARED_NAME - 81):]
+
+
+def _fold_repeats(tokens):
+    """The order of a call's own calls in a short form, as [(text, calls)].
+
+    `tokens` names the place of each call, in the order of the calls. The same
+    place several times in a row becomes `40 \u00d73`. Then a stretch of up
+    to ORDER_PERIOD such parts that repeats becomes `(69, 77, 40 \u00d73) \u00d75`:
+    the passes of a loop that did the same (_fold_stretches). A pass that did
+    something else stands on its own, which is what a reader looks for.
+    """
+    runs = []
+    for token in tokens:
+        if runs and runs[-1][0] == token:
+            runs[-1][1] += 1
+        else:
+            runs.append([token, 1])
+    return _fold_stretches([(token if times == 1 else "%s \u00d7%d" % (token, times), times) for token, times in runs])
+
+
+def _fold_stretches(parts):
+    """`parts`, as [(text, calls)], with every stretch of parts that repeats
+    folded into one part, `(a, b) \u00d75`. At each position the repeat that
+    covers the most parts is taken, and of two that cover the same, the
+    shorter stretch. A stretch is folded in itself first, and the whole is
+    folded again until nothing changes, so that a loop inside a loop shows as
+    `(x, (a, b) \u00d73) \u00d74`.
+    """
+    while True:
+        out = []
+        at = 0
+        count = len(parts)
+        while at < count:
+            best_period, best_times = 1, 1
+            for period in range(1, min(ORDER_PERIOD, (count - at) // 2) + 1):
+                end = at + period
+                while end < count and parts[end][0] == parts[end - period][0]:
+                    end += 1
+                times = (end - at) // period
+                if times > 1 and period * times > best_period * best_times:
+                    best_period, best_times = period, times
+            if best_times == 1:
+                out.append(parts[at])
+            else:
+                stretch = _fold_stretches(parts[at:at + best_period]) if best_period > 2 else parts[at:at + best_period]
+                out.append(("(%s) \u00d7%d" % (", ".join(part for part, _ in stretch), best_times),
+                            best_times * sum(calls for _, calls in stretch)))
+            at += best_period * best_times
+        if len(out) == len(parts):
+            return out
+        parts = out
+
+
+def _order_text(tokens, room):
+    """`34, 40 \u00d73, (69, 77) \u00d75, 85` within `room` characters. A longer
+    order keeps its start and its end, where a call began and where it left,
+    and says how many calls lie between."""
+    parts = _fold_repeats(tokens)
+    text = ", ".join(part for part, _ in parts)
+    if len(text) <= room or len(parts) < 4:
+        return text
+    head = []
+    used = 0
+    for part, _ in parts[:-1]:
+        if used + len(part) + 2 > room * 2 // 3:
+            break
+        head.append(part)
+        used += len(part) + 2
+    head = head or [parts[0][0]]
+    tail = []
+    used = 0
+    for part, _ in reversed(parts[len(head):]):
+        if used + len(part) + 2 > room // 4:
+            break
+        tail.append(part)
+        used += len(part) + 2
+    tail.reverse()
+    between = sum(calls for _, calls in parts[len(head):len(parts) - len(tail)])
+    if not between:
+        return text
+    return ", ".join(head + ["%s (+%s)" % (ELLIPSIS, _plural(between, "call"))] + tail)
+
+
+def _own_calls(call, short):
+    """What `call` did itself, in order: one (key, what) per line below it,
+    a call or an exception event. The key says where it was made from:
+
+    (0, file, line)  a call site with a line number
+    (1, "", 0)       no line number in the trace
+    (2, "", 0)       the call site of `call` itself
+
+    The third kind is a call that the trace places on the line `call` was
+    made from. Either the function's own code lies on that line (a function
+    template that calls its next instantiation), or the compiler built the
+    called function into this one, as it does with an always-inline function
+    in every build and with small functions in an optimized one: the hook of
+    such a function reports the place its host was called from.
+    """
+    made = []
+    for child in call.children:
+        if child.is_event:
+            what = "!! " + child.event + (" " + short.name(child.type_name) if child.type_name else "")
+        else:
+            what = short.name(child.name)
+        site = child.site
+        if not site:
+            key = (1, "", 0)
+        elif site == call.site:
+            key = (2, "", 0)
+        elif child.site_line is None:
+            key = (1, "", 0)
+        else:
+            key = (0, short.site(child.site_file), child.site_line)
+        made.append((key, what))
+    return made
+
+
+def _place_text(key):
+    kind, file, line = key
+    if kind == 0:
+        return "%s:%d" % (file, line)
+    return "?" if kind == 1 else "*"
+
+
+def _by_line_block(title, calls, short, room):
+    """The table of one function for `--by-line`: the lines of the block, and
+    what the notes in front of the tables have to explain: 1 for the mark `?`,
+    2 for the mark `*`, "order" for an order with a fold in it, "counts" for
+    rows with one count per call.
+
+    One call: a row per place and called function with the number of calls,
+    then the order the calls were made in. Several calls: a row has one count
+    per call, as `--count` writes them, and no order, since each call has its
+    own.
+    """
+    made = [_own_calls(call, short) for call in calls]
+    tallies = []  # per call: {(key, what): how often}
+    rows = {}
+    for own in made:
+        tally = {}
+        for entry in own:
+            tally[entry] = tally.get(entry, 0) + 1
+            rows[entry] = rows.get(entry, 0) + 1
+        tallies.append(tally)
+    marks = set(key[0] for key, _ in rows if key[0])
+    if not rows:
+        if len(calls) == 1:
+            return [title + " made no traced call itself."], marks
+        return [title + ": none of them made a traced call itself."], marks
+    files = {}
+    for key, _ in rows:
+        if key[0] == 0:
+            files[key[1]] = files.get(key[1], 0) + 1
+    main_file = max(files, key=lambda file: files[file]) if files else None
+    ordered = sorted(rows, key=lambda entry: (entry[0][0], entry[0][1] != main_file, entry[0][1], entry[0][2]))
+    width = max(len(_place_text(key)) for key, _ in ordered)
+    out = []
+    if len(calls) == 1:
+        made_calls = sum(1 for child in calls[0].children if not child.is_event)
+        events = len(calls[0].children) - made_calls
+        out.append("%s made %s itself%s, by source line:" % (
+            title, _plural(made_calls, "call") if made_calls else "no call",
+            " and holds %s" % _plural(events, "exception event") if events else ""))
+        count_width = len(str(max(rows.values())))
+        for entry in ordered:
+            out.append("  %-*s  %*d  %s" % (width, _place_text(entry[0]), count_width, rows[entry], _cut_name(entry[1])))
+        tokens = []
+        for key, _ in made[0]:
+            if key[0] == 0:
+                tokens.append(str(key[2]) if key[1] == main_file else "%s:%d" % (os.path.basename(key[1]), key[2]))
+            else:
+                tokens.append(_place_text(key))
+        if len(tokens) > 1:
+            lead = "In the order they were made"
+            if main_file is not None:
+                lead += ", by line of %s" % main_file
+            order = _order_text(tokens, room)
+            if "\u00d7" in order:
+                marks.add("order")
+            out.append("%s: %s" % (lead, order))
+        call = calls[0]
+        if call.pending:  # the order then ends where the process did
+            out.append("That call had not returned when the process ended: the last entry is the last call it made.")
+        elif call.left_by is not None:
+            out.append("That call was left by %s: the last entry is the last thing recorded in it." % (
+                "an exception" if call.left_by == "exception" else "a longjmp"))
+        return out, marks
+    marks.add("counts")
+    out.append("%s. What they called themselves, by source line, one count per call:" % title)
+    for entry in ordered:
+        counts = [tally.get(entry, 0) for tally in tallies]
+        out.append("  %-*s  %s: %s" % (width, _place_text(entry[0]), _cut_name(entry[1]), _counts_text(counts)))
+    return out, marks
+
+
+def _by_line_notes(marks):
+    """The sentences in front of the tables of `--by-line`: what is counted,
+    and the notation that the tables at hand use (see _by_line_block)."""
+    notes = ["Counted is what a call did itself, not what the calls it made did, and only traced calls: a line of "
+             "the source that calls nothing but the standard library has no row."]
+    if "counts" in marks:
+        notes.append("A row with several counts has one for each call of the function, in the order of the list "
+                     "(`1 \u00d75`: five calls in a row with the count 1); --only N shows one of the calls with the "
+                     "order of what it called.")
+    if "order" in marks:
+        notes.append("In an order, `40 \u00d73` is three calls in a row from line 40, and `(69, 77) \u00d75` five "
+                     "passes that called from line 69 and then from line 77.")
+    if 2 in marks:
+        notes.append("`*`: the trace places the call on the line the listed call itself was made from. Either the "
+                     "function's own code is on that line, or the compiler built the called function into this one "
+                     "(an always-inline function, an optimized build) and its own line is not recorded.")
+    if 1 in marks:
+        notes.append("`?`: the trace has no line number for the call.")
+    return notes
+
+
+def _by_line(header, tail, runs, matches, short, budget, the_one=None):
+    """`--by-line`: for the calls a focus matches, what each called itself,
+    counted by the source line the calls were made from.
+
+    The tree shows the same calls one line each, with everything they did
+    inside: a call that ran a loop of 500 passes fills a screen before the
+    reader sees how the loop went. Here one call is a table of a few rows, a
+    row per line of its function that made a call, and one line with the order
+    of the calls, in which the passes that did the same are folded. That is
+    the path the call took through its function, read next to the source.
+    Without `--only` every matching call of a function has a column in that
+    function's table, so the call that took another path shows as the count
+    that differs.
+    """
+    out = list(header)
+    if the_one is not None:
+        groups = [("It", [the_one])]
+        more = 0
+    else:
+        found = {}
+        names = []
+        number = 0
+        for run in runs:
+            for line in run.lines:
+                if line.is_event or not matches(line):
+                    continue
+                number += 1  # as _flat_entries numbers the calls
+                if line.name not in found:
+                    found[line.name] = ([], [])
+                    names.append(line.name)
+                found[line.name][0].append(line)
+                found[line.name][1].append(number)
+        if not names:
+            return "\n".join(out + tail)
+        groups = []
+        for name in names[:BY_LINE_FUNCTIONS]:
+            calls, numbers = found[name]
+            if len(calls) == 1:
+                where = "call %d of the list" % numbers[0] if number > 1 else "the one matching call"
+            elif numbers[-1] - numbers[0] + 1 == len(calls):
+                where = "calls %d to %d of the list" % (numbers[0], numbers[-1])
+            elif len(calls) <= NUMBERS_LISTED:
+                where = "calls %s of the list" % ", ".join(str(n) for n in numbers)
+            else:
+                where = "%d calls between numbers %d and %d of the list" % (len(calls), numbers[0], numbers[-1])
+            title = "%s, %s" % (_cut_name(short.name(name)), where)
+            groups.append((title + "," if len(calls) == 1 else title, calls))
+        more = len(names) - len(groups)
+    blocks = []
+    marks = set()
+    # the notes are known only after the tables: room is kept for all of them
+    used = sum(len(line) + 1 for line in out + tail + _by_line_notes({1, 2, "order", "counts"}))
+    for title, calls in groups:
+        block, block_marks = _by_line_block(title, calls, short, max(ORDER_ROOM, budget - used - 100))
+        used += sum(len(line) + 1 for line in block)
+        blocks.extend(block)
+        marks |= block_marks
+    out.append(" ".join(_by_line_notes(marks)))
+    out.extend(blocks)
+    if more:
+        out.append("%s and %s that the focus matches: a narrower focus shows %s." % (
+            ELLIPSIS, _plural(more, "more function"), "it" if more == 1 else "them"))
+    text = "\n".join(out + tail)
+    if len(text) > budget:
+        text += "\nLonger than the budget of %d characters: a table is not cut." % budget
+    return text
 
 
 def _flat_entries(runs, matches, short, hits, inside=None):
@@ -1149,7 +1448,7 @@ def _within_budget_or_said(text, budget, runs, flat=False):
 
 
 def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slowest=None, full_names=False,
-           flat=False, count=None, only=None, called_from=None, compare=False, frequent=None):
+           flat=False, count=None, only=None, called_from=None, compare=False, frequent=None, by_line=False):
     """The shortened call tree of the most recent run of `path`, within `budget` characters.
 
     Standard-library type names and call sites are printed in their short form
@@ -1163,7 +1462,9 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
     a different number of times inside the listed calls from one line. `only`,
     a number of that list, makes the one call with that number the focus of
     the tree. `frequent`, a number, adds the list of that many functions with
-    the most calls.
+    the most calls. `by_line` prints, in place of the tree, what the calls
+    that the focus matches called themselves, counted by source line, and
+    with `only` the order in which that one call made its calls.
     """
     if os.path.isdir(path):
         return _directory_listing(path)
@@ -1180,6 +1481,9 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
     if only is not None and (flat or not focused):
         raise trace.TraceError("`only` opens one of the calls that a focus matches, in the tree: give a focus, "
                                "and no flat")
+    if by_line and (flat or not focused):
+        raise trace.TraceError("`by_line` prints a table for the calls that a focus matches, in place of the tree "
+                               "and of the list: give a focus, and no flat")
     if budget is None:
         budget = DEFAULT_BUDGET
     selection = trace.select_latest_run(path)
@@ -1215,8 +1519,9 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
     max_depth = max((node.depth for node in order), default=0)
 
     header = [selection.describe()]
-    notes = "Durations as in the trace, timestamps omitted; \u00d7N = N identical adjacent calls, the first one's duration shown"
-    header.append(notes + ".")
+    if not by_line:  # a table has no durations, and its \u00d7N is explained with it
+        header.append("Durations as in the trace, timestamps omitted; \u00d7N = N identical adjacent calls, the first "
+                      "one's duration shown.")
     header.extend(short.lines())
     hint = trace.few_calls_hint(selection.runs)
     if hint:
@@ -1236,7 +1541,7 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
         while outer is not None:
             levels += 1
             outer = outer.parent
-        if levels:
+        if levels and not by_line:
             header.append("  That call lies %s below the root line: --depth %d shows two levels of what it did inside." % (
                 _plural(levels, "level"), levels + 2))
         header.extend(_texts_without_a_match(focus, called_from, runs, short))
@@ -1252,6 +1557,8 @@ def digest(path, budget=DEFAULT_BUDGET, depth=None, focus=None, thread=None, slo
     if flat:
         return _within_budget_or_said(
             _flat(header, tail, runs, selection, matches, short, hits, budget, count, compare), budget, runs, flat=True)
+    if by_line:
+        return _by_line(header, tail, runs, matches, short, budget, the_one)
 
     fixed = sum(len(line) + 1 for line in header + tail)
 
@@ -1511,6 +1818,11 @@ def main(argv=None, prog=None):
                         help="with a focus, without --flat: make the Nth matching call the focus and no "
                         "other, by the number --flat gives it. The tree then shows the path to that one "
                         "call and what it did inside")
+    parser.add_argument("--by-line", action="store_true",
+                        help="with a focus, without --flat: print no tree, but for the matching calls what each "
+                        "called itself, counted by the source line the calls were made from. With --only N: "
+                        "the table of that one call and the order of its calls, repeated passes of a loop folded "
+                        "as in `(69, 77) \u00d75`. Without: one table per function, with one count per matching call")
     parser.add_argument("--thread", type=int, default=None, metavar="ID",
                         help="show one thread of the run (the thread ID from the file's header)")
     parser.add_argument("--slowest", type=int, default=None, metavar="N",
@@ -1537,13 +1849,16 @@ def main(argv=None, prog=None):
     if args.only is not None and (args.flat or not focused):
         parser.error("--only opens one of the calls that a focus matches, in the tree: give --focus FUNCTION "
                      "or --called-from FILE:LINE, and no --flat")
+    if args.by_line and (args.flat or not focused):
+        parser.error("--by-line prints a table for the calls that a focus matches, in place of the tree and of "
+                     "the list: give --focus FUNCTION or --called-from FILE:LINE, and no --flat")
     warning = trace.large_trace_warning(args.path, READ_COST)
     if warning:  # before the read, so that it is there when the read takes long or is stopped
         print("cslg_digest: " + warning, file=sys.stderr, flush=True)
     try:
         print(digest(args.path, args.budget, args.depth, args.focus, args.thread, args.slowest,
                      args.full_names, args.flat, args.count, args.only, args.called_from, args.compare,
-                     args.frequent))
+                     args.frequent, args.by_line))
     except trace.TraceError as error:
         print("cslg_digest: %s" % error, file=sys.stderr)
         return 2

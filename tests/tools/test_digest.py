@@ -468,6 +468,15 @@ class DigestFocusBudgetTest(unittest.TestCase):
         text = digest(path, focus="step", flat=True, compare=True)
         self.assertLess(time.process_time() - started, support.SPEED_LIMIT_SECONDS)
         self.assertIn("\nCompared: where one call of a caller made several of the listed calls from one line", text)
+        # one call that made 50,000 calls itself, and 50,000 calls that made one each, as tables
+        started = time.process_time()
+        text = digest(path, focus="run_loop", by_line=True)
+        self.assertLess(time.process_time() - started, support.SPEED_LIMIT_SECONDS)
+        self.assertRegex(text, r"\nIn the order they were made, by line of loop\.cpp: \(25 \u00d71000, 27\) \u00d7\d+, 25 \u00d7\d+$")
+        started = time.process_time()
+        text = digest(path, focus="step", by_line=True)
+        self.assertLess(time.process_time() - started, support.SPEED_LIMIT_SECONDS)
+        self.assertRegex(text, r"\n  loop\.cpp:15  tiny_work\(int\): 1 \u00d7\d{5}$")
         # the hard shape: thousands of matches that do not fold, nearly all of them to be dropped
         lines = [support.header("01-01-2026 12:00:00.000", 1), tree_line(0, "main", "start.c:1")]
         for i in range(10000):
@@ -1062,6 +1071,247 @@ class DigestFocusListTest(unittest.TestCase):
         self.assertIn("Of the 4 matching calls, none has a line in the tree: no path to one fits the budget. The first 4 are "
                       "listed above without their paths; --flat lists them all that way, and a larger budget shows paths.", lines[-1])
         self.assertIn("[  pending ] main", text)  # what the digest never hides is still there
+
+
+def unfold_order(text):
+    """The places that an order of `--by-line` stands for, one per call:
+    `34, (69, 77 \u00d72) \u00d72` -> 34 69 77 77 69 77 77."""
+    at = 0
+
+    def sequence():
+        nonlocal at
+        out = []
+        while at < len(text) and text[at] != ")":
+            if text[at] == "(":
+                at += 1
+                part = sequence()
+                at += 1  # the closing bracket
+            else:
+                word = re.match(r"\w+", text[at:])
+                part = [word.group(0)]
+                at += word.end()
+            times = re.match(r" \u00d7(\d+)", text[at:])
+            if times:
+                part = part * int(times.group(1))
+                at += times.end()
+            out.extend(part)
+            if text.startswith(", ", at):
+                at += 2
+        return out
+
+    return sequence()
+
+
+class DigestByLineTest(unittest.TestCase):
+    """`--by-line`: what a call called itself, by source line, and in which order."""
+
+    NOTE = ("Counted is what a call did itself, not what the calls it made did, and only traced calls: a line of the "
+            "source that calls nothing but the standard library has no row.")
+    COUNTS_NOTE = ("A row with several counts has one for each call of the function, in the order of the list (`1 \u00d75`: "
+                   "five calls in a row with the count 1); --only N shows one of the calls with the order of what it called.")
+    ORDER_NOTE = ("In an order, `40 \u00d73` is three calls in a row from line 40, and `(69, 77) \u00d75` five passes that "
+                  "called from line 69 and then from line 77.")
+
+    def setUp(self):
+        self.dir = support.make_tempdir(self)
+
+    def make(self):
+        """Three calls of scan(). Each tests its stream, reads characters in a
+        loop and leaves: the first after five passes, the second after two, the
+        third at once and by another way."""
+        lines = [support.header("01-01-2026 10:00:00.000", 7), tree_line(0, "main", "start.c:1")]
+        for passes, last in ((5, 85), (2, 85), (0, 99)):
+            lines.append(tree_line(1, "scan(Stream&)", "/src/app/main.cpp:20"))
+            lines.append(tree_line(2, "Stream::ok() const", "/src/app/scan.cpp:34"))
+            for _ in range(passes):
+                lines.append(tree_line(2, "Stream::peek() const", "/src/app/scan.cpp:69"))
+                lines.append(tree_line(2, "Stream::get()", "/src/app/scan.cpp:77"))
+                lines.append(tree_line(3, "Stream::refill()", "/src/app/stream.cpp:12"))  # a call of a call
+                for _ in range(3):
+                    lines.append(tree_line(2, "is_break(char)", "/src/app/scan.cpp:40"))
+            lines.append(tree_line(2, "finish(int)", "/src/app/scan.cpp:%d" % last))
+        return support.write(self.dir, "scan.trace", "".join(lines))
+
+    def test_one_call_is_a_table_and_an_order(self):
+        path = self.make()
+        lines = digest(path, focus="scan(", only=1, by_line=True).splitlines()
+        at = lines.index("Focus on call 1 of the 3 calls whose name contains 'scan(', as --flat numbers them:")
+        self.assertEqual(lines[at + 1], "  1. [   1.000us] scan(Stream&)  (called from: main.cpp:20)  in main")
+        self.assertEqual(lines[at + 2:], [
+            self.NOTE + " " + self.ORDER_NOTE,
+            "It made 27 calls itself, by source line:",
+            "  scan.cpp:34   1  Stream::ok() const",
+            "  scan.cpp:40  15  is_break(char)",
+            "  scan.cpp:69   5  Stream::peek() const",
+            "  scan.cpp:77   5  Stream::get()",
+            "  scan.cpp:85   1  finish(int)",
+            "In the order they were made, by line of scan.cpp: 34, (69, 77, 40 \u00d73) \u00d75, 85",
+        ])
+        # a table, no tree: no line of the tree's header, none of its last line, and what the calls called is not counted
+        text = "\n".join(lines)
+        for absent in ("|_", "Durations as in the trace", "Hidden:", "levels below the root line", "refill"):
+            self.assertNotIn(absent, text)
+        # the call that left by another way: nothing folds, so the order needs no note
+        lines = digest(path, focus="scan(", only=3, by_line=True).splitlines()
+        self.assertEqual(lines[-5:], [
+            self.NOTE,
+            "It made 2 calls itself, by source line:",
+            "  scan.cpp:34  1  Stream::ok() const",
+            "  scan.cpp:99  1  finish(int)",
+            "In the order they were made, by line of scan.cpp: 34, 99",
+        ])
+
+    def test_several_calls_of_a_function_have_a_count_each(self):
+        path = self.make()
+        lines = digest(path, focus="scan(", by_line=True).splitlines()
+        at = lines.index("Focus on calls whose name contains 'scan(': 3 matching calls")
+        self.assertEqual(lines[at + 1:], [
+            self.NOTE + " " + self.COUNTS_NOTE,
+            "scan(Stream&), calls 1 to 3 of the list. What they called themselves, by source line, one count per call:",
+            "  scan.cpp:34  Stream::ok() const: 1, 1, 1",
+            "  scan.cpp:40  is_break(char): 15, 6, 0",
+            "  scan.cpp:69  Stream::peek() const: 5, 2, 0",
+            "  scan.cpp:77  Stream::get(): 5, 2, 0",
+            "  scan.cpp:85  finish(int): 1, 1, 0",
+            "  scan.cpp:99  finish(int): 0, 0, 1",
+        ])
+        # the focus by call site takes the option as well, and a function with one call gets its order
+        lines = digest(path, called_from="scan.cpp:77", by_line=True).splitlines()
+        self.assertEqual(lines[-1], "  stream.cpp:12  Stream::refill(): 1 \u00d77")
+        self.assertIn("Stream::get(), calls 1 to 7 of the list. What they called", lines[-2])
+        lines = digest(path, focus="main", by_line=True).splitlines()
+        self.assertEqual(lines[-3:], ["main, the one matching call, made 3 calls itself, by source line:",
+                                      "  main.cpp:20  3  scan(Stream&)",
+                                      "In the order they were made, by line of main.cpp: 20 \u00d73"])
+        # a function that calls nothing
+        self.assertEqual(digest(path, focus="finish", by_line=True).splitlines()[-1],
+                         "finish(int), calls 1 to 3 of the list: none of them made a traced call itself.")
+        self.assertEqual(digest(path, focus="finish", only=2, by_line=True).splitlines()[-1],
+                         "It made no traced call itself.")
+
+    def test_several_functions_get_a_table_each_up_to_a_limit(self):
+        path = self.make()
+        text = digest(path, focus=["scan(", "Stream::get"], by_line=True)
+        # the numbers are those of the one list of both functions
+        self.assertIn("\nscan(Stream&), calls 1, 7, 10 of the list. What they called themselves", text)
+        self.assertIn("\nStream::get(), calls 2, 3, 4, 5, 6, 8, 9 of the list. What they called themselves", text)
+        self.assertTrue(text.endswith("\n  stream.cpp:12  Stream::refill(): 1 \u00d77"))
+        lines = [support.header("01-01-2026 10:00:00.000", 7), tree_line(0, "main", "start.c:1")]
+        for index in range(cslg_digest.BY_LINE_FUNCTIONS + 2):
+            lines.append(tree_line(1, "step_%d()" % index, "/src/app/main.cpp:%d" % (20 + index)))
+            lines.append(tree_line(2, "work()", "/src/app/step.cpp:%d" % (5 + index)))
+        many = support.write(self.dir, "steps.trace", "".join(lines))
+        lines = digest(many, focus="step_", by_line=True).splitlines()
+        self.assertEqual(sum(1 for line in lines if line.startswith("step_")), cslg_digest.BY_LINE_FUNCTIONS)
+        self.assertEqual(lines[-1], "\u2026 and 2 more functions that the focus matches: a narrower focus shows them.")
+
+    def make_marks(self):
+        lines = [support.header("01-01-2026 10:00:00.000", 7), tree_line(0, "main", "start.c:1"),
+                 tree_line(1, "load(Config&)", "/src/app/main.cpp:20"),
+                 tree_line(2, "open_file(char const*)", "/src/app/load.cpp:8"),
+                 tree_line(2, "View::View(char const*)", "/src/app/main.cpp:20"),  # the call site of load() itself
+                 tree_line(2, "parse(View)", "/src/app/load.cpp:9"),
+                 tree_line(2, "View::View(char const*)", "/src/app/main.cpp:20"),
+                 tree_line(2, "parse(View)", "/src/app/load.cpp:9"),
+                 tree_line(2, "helper()", "load(Config&):???"),  # no line number
+                 tree_line(2, "check(int)", "/src/app/detail/check.h:3"),  # a line of another file
+                 "[01-01-2026 10:00:00.000] [  throw   ] |  !! throw std::runtime_error \"bad\"  (thrown at: /src/app/load.cpp:12)\n"]
+        text = "".join(lines)
+        text = text.replace("[   1.000us] |_ load(Config&)", "[!  1.000us] !_ load(Config&)")
+        return support.write(self.dir, "marks.trace", text)
+
+    def test_marks_other_files_and_exception_events(self):
+        lines = digest(self.make_marks(), focus="load(", by_line=True).splitlines()
+        self.assertEqual(lines[-9:], [
+            "load(Config&), the one matching call, made 7 calls itself and holds 1 exception event, by source line:",
+            "  load.cpp:8        1  open_file(char const*)",
+            "  load.cpp:9        2  parse(View)",
+            "  load.cpp:12       1  !! throw std::runtime_error",
+            "  detail/check.h:3  1  check(int)",  # a line of another file: after the function's own
+            "  ?                 1  helper()",
+            "  *                 2  View::View(char const*)",
+            "In the order they were made, by line of load.cpp: 8, (*, 9) \u00d72, ?, check.h:3, 12",
+            "That call was left by an exception: the last entry is the last thing recorded in it.",
+        ])
+        notes = lines[-10]
+        self.assertTrue(notes.startswith(self.NOTE + " " + self.ORDER_NOTE + " `*`: the trace places the call on the line the "
+                                         "listed call itself was made from."), notes)
+        self.assertTrue(notes.endswith("its own line is not recorded. `?`: the trace has no line number for the call."), notes)
+        # a call that had not returned says so under its order
+        lines = digest(support.sample("billing.trace"), focus="order_total", only=4, by_line=True).splitlines()
+        self.assertEqual(lines[-2:], ["In the order they were made, by line of billing.cpp: 53 \u00d72",
+                                      "That call had not returned when the process ended: the last entry is the last call it made."])
+        # no mark, no word about marks
+        self.assertNotIn("`*`", "\n".join(lines))
+        self.assertNotIn("`?`", "\n".join(lines))
+
+    def test_a_long_order_keeps_its_start_and_its_end(self):
+        lines = [support.header("01-01-2026 10:00:00.000", 7), tree_line(0, "main", "start.c:1"),
+                 tree_line(1, "walk()", "/src/app/main.cpp:20")]
+        sites = []
+        state = 2026
+        for _ in range(3000):  # seven lines of a function in an order without a pattern
+            state = (state * 1103515245 + 12345) % (1 << 31)
+            sites.append(str(40 + (state >> 16) % 7))
+        for site in sites:
+            lines.append(tree_line(2, "visit(int)", "/src/app/walk.cpp:" + site))
+        path = support.write(self.dir, "walk.trace", "".join(lines))
+        whole = digest(path, focus="walk", by_line=True, budget=100000)
+        self.assertNotIn("\u2026", whole)
+        self.assertEqual(unfold_order(whole.splitlines()[-1].split(": ", 1)[1]), sites)
+        for budget in (6000, 1000):
+            text = digest(path, focus="walk", by_line=True, budget=budget)
+            order = [line for line in text.splitlines() if line.startswith("In the order they were made")][0]
+            hidden = re.search(r", \u2026 \(\+(\d+) calls\), ", order)
+            self.assertIsNotNone(hidden, order)
+            start, end = order.split(": ", 1)[1].split(hidden.group(0))
+            start, end = unfold_order(start), unfold_order(end)
+            # where the call began and where it left both stay, and the line says how many calls lie between
+            self.assertEqual(start, sites[:len(start)])
+            self.assertEqual(end, sites[len(sites) - len(end):])
+            self.assertGreater(len(start), len(end))
+            self.assertGreater(len(end), 10)
+            self.assertEqual(len(start) + int(hidden.group(1)) + len(end), 3000)
+            if budget == 6000:  # the order takes the room that the budget leaves
+                self.assertLessEqual(len(text), budget)
+                self.assertGreater(len(order), 3000)
+            else:  # and never less than its own least: the output then says that it is longer
+                self.assertLess(len(order), cslg_digest.ORDER_ROOM + 100)
+                self.assertEqual(text.splitlines()[-1], "Longer than the budget of 1000 characters: a table is not cut.")
+
+    def test_folded_orders_unfold_to_the_calls_made(self):
+        fold = cslg_digest._fold_repeats
+        text_of = lambda tokens: ", ".join(part for part, _ in fold(tokens))
+        self.assertEqual(text_of("34 40 40 40 41".split()), "34, 40 \u00d73, 41")
+        self.assertEqual(text_of(["34"] + "69 77 40 40 40".split() * 5 + ["85"]), "34, (69, 77, 40 \u00d73) \u00d75, 85")
+        self.assertEqual(text_of((["25"] * 1000 + ["27"]) * 49 + ["25"] * 7), "(25 \u00d71000, 27) \u00d749, 25 \u00d77")
+        self.assertEqual(text_of(("x " + "a b " * 3).split() * 4), "(x, (a, b) \u00d73) \u00d74")  # a loop in a loop
+        self.assertEqual(text_of("a b a b a".split()), "(a, b) \u00d72, a")
+        self.assertEqual(text_of([str(n) for n in range(cslg_digest.ORDER_PERIOD + 1)] * 3).count("\u00d7"), 0)  # too long a pass
+        self.assertEqual(fold([]), [])
+        state = 12345
+        for trial in range(200):  # made-up orders over three places: every fold has to give back the calls
+            tokens = []
+            for _ in range(trial % 61):
+                state = (state * 1103515245 + 12345) % (1 << 31)
+                tokens.append("abc"[(state >> 16) % 3])
+            parts = fold(tokens)
+            self.assertEqual(sum(calls for _, calls in parts), len(tokens))
+            self.assertEqual(unfold_order(", ".join(part for part, _ in parts)), tokens)
+
+    def test_by_line_needs_a_focus_and_no_list(self):
+        path = self.make()
+        for options in ({}, {"focus": "scan(", "flat": True}):
+            with self.assertRaises(trace.TraceError) as raised:
+                digest(path, by_line=True, **options)
+            self.assertIn("`by_line` prints a table for the calls that a focus matches", str(raised.exception))
+        # no match: the focus says so, and there is no table
+        lines = digest(path, focus="no_such_function", by_line=True).splitlines()
+        self.assertTrue(lines[-1].startswith("No call matches: no function with this text"), lines[-1])
+        self.assertNotIn("Counted is", "\n".join(lines))
+        # the lists that the other options add stand under the tables
+        text = digest(path, focus="scan(", only=1, by_line=True, frequent=2)
+        self.assertIn("5, 85\nThe 2 most frequent of the ", text)
 
 
 if __name__ == "__main__":

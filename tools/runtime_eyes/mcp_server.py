@@ -79,6 +79,7 @@ def trace_digest(
     count: str | None = None,
     compare: bool = False,
     only: int | None = None,
+    by_line: bool = False,
     thread: int | None = None,
     frequent: int | None = None,
     full_names: bool = False,
@@ -113,6 +114,12 @@ def trace_digest(
     comes first, and of that what did not run at all in some of them.
     `only`, with a focus and without `flat`, is a number of that list: the tree then
     has that one call as its focus and shows the path to it and what it did inside.
+    `by_line`, with a focus and without `flat`, returns a table in place of the tree:
+    what the matching calls called themselves, counted by the source line each call
+    was made from, with one count per matching call of a function. With `only` it is
+    the table of that one call and the order of its calls, in which equal passes of a
+    loop are folded, as in `34, (69, 77, 40 x3) x5, 85`: the path the call took
+    through its function. Only traced calls are counted.
     `thread` shows one thread (the thread ID from the file's header). Frames still
     pending, exception events and frames an exception or longjmp left are never hidden;
     an output that is longer than `budget` because of them says so. The last line says
@@ -125,7 +132,7 @@ def trace_digest(
     prints both exactly as in the trace.
     """
     return _run(cslg_digest.digest, path, budget, depth, focus, thread, None, full_names, flat, count, only,
-                called_from, compare, frequent)
+                called_from, compare, frequent, by_line)
 
 
 @server.tool()
