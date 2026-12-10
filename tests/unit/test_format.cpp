@@ -245,7 +245,9 @@ TEST(FormatTest, TreeGlyphOffsetMatchesFormattedLines) {
             }
             const char* splice = with_duration ? "[  pending ] " : "";
             const std::size_t extra = (with_duration ? 13u : 0u) + (with_addr ? utils::ADDR_COLUMN_WIDTH : 0u);
-            for (int depth = 1; depth <= 5; ++depth) {
+            // The first levels, the deepest level that is drawn, and lines beyond
+            // it, whose depth number has three to six digits.
+            for (int depth : { 1, 2, 3, 4, 5, 255, 256, 257, 300, 999, 1000, 3000, 100000 }) {
                 const std::string line = utils::format(frame, depth, splice);
                 const std::size_t offset = utils::tree_glyph_offset(depth, extra);
                 ASSERT_LT(offset + 2, line.size()) << line;
@@ -254,6 +256,9 @@ TEST(FormatTest, TreeGlyphOffsetMatchesFormattedLines) {
                         << " offset " << offset << " line:\n" << line;
                 // Everything after the glyph is the function name.
                 EXPECT_EQ(line.substr(offset + 3, 11), "glyph_probe") << line;
+                // The tracer reads the offset from the line it wrote.
+                EXPECT_EQ(utils::written_glyph_offset(line.data(), line.size(), depth, extra),
+                          static_cast<int>(offset));
             }
         }
     }
@@ -272,4 +277,88 @@ TEST(FormatTest, PrefixWidthConstantsMatchOutput) {
     EXPECT_EQ(column.substr(0, 9), "addr: [0x");
     EXPECT_EQ(column.substr(column.size() - 2), "] ");
     EXPECT_EQ(with_addr.substr(utils::TIMESTAMP_PREFIX_WIDTH + utils::ADDR_COLUMN_WIDTH, 11), "width_probe");
+}
+
+// The tree is drawn for MAX_DRAWN_DEPTH levels, each as before.
+TEST(FormatTest, DeepestDrawnLevelHasOneSegmentPerLevel) {
+    const auto frame = make_frame("deep");
+    const std::string line = utils::format(frame, utils::MAX_DRAWN_DEPTH);
+    std::string expected = "[01-01-2025 12:00:00.000] ";
+    for (int i = 1; i < utils::MAX_DRAWN_DEPTH; ++i) {
+        expected += "|  ";
+    }
+    expected += "|_ deep  (called from: test.cpp:42)";
+    EXPECT_EQ(line, expected);
+}
+
+// A deeper line stays at that level's column and says its depth as a number.
+TEST(FormatTest, LineBeyondTheDrawnLevelsCarriesItsDepthAsANumber) {
+    const auto frame = make_frame("deep");
+    std::string indentation;
+    for (int i = 1; i < utils::MAX_DRAWN_DEPTH; ++i) {
+        indentation += "|  ";
+    }
+    EXPECT_EQ(utils::format(frame, utils::MAX_DRAWN_DEPTH + 1),
+              "[01-01-2025 12:00:00.000] " + indentation + "(depth 257) |_ deep  (called from: test.cpp:42)");
+    EXPECT_EQ(utils::format(frame, 3000),
+              "[01-01-2025 12:00:00.000] " + indentation + "(depth 3000) |_ deep  (called from: test.cpp:42)");
+}
+
+// A line used to end inside its tree prefix from a depth of about 660 on: no
+// glyph, no name, no call site. Now the prefix stops growing, and a long name
+// and its call site still fit at any depth.
+TEST(FormatTest, DeepLineKeepsItsNameAndCallSite) {
+    const std::string long_name(1000, 'N');
+    const auto frame = make_frame(long_name, "/some/long/path/to/a/source/file.cpp", 1234);
+    for (int depth : { 600, 663, 3000, 2000000000 }) {
+        const std::string line = utils::format(frame, depth);
+        EXPECT_LT(line.size(), utils::FORMAT_BUF_SIZE - 1) << "the line was cut at depth " << depth;
+        EXPECT_NE(line.find("|_ " + long_name + "  (called from: /some/long/path/to/a/source/file.cpp:1234)"),
+                  std::string::npos)
+                << "depth " << depth << ":\n" << line;
+    }
+}
+
+TEST(FormatTest, DepthNumberWidthCountsTheDigits) {
+    EXPECT_EQ(utils::depth_number_width(1), 0u);
+    EXPECT_EQ(utils::depth_number_width(utils::MAX_DRAWN_DEPTH), 0u);
+    EXPECT_EQ(utils::depth_number_width(257), std::string("(depth 257) ").size());
+    EXPECT_EQ(utils::depth_number_width(999), std::string("(depth 999) ").size());
+    EXPECT_EQ(utils::depth_number_width(1000), std::string("(depth 1000) ").size());
+    EXPECT_EQ(utils::depth_number_width(2147483647), std::string("(depth 2147483647) ").size());
+}
+
+// A mark is patched into the file at the offset written_glyph_offset() gives. It
+// must say "none" for every line that has no glyph where the layout puts it.
+TEST(FormatTest, WrittenGlyphOffsetIsNoneWhereTheLineHasNoGlyph) {
+    const auto frame = make_frame("probe");
+    // A depth-0 line has no glyph.
+    const std::string top = utils::format(frame, 0);
+    EXPECT_EQ(utils::written_glyph_offset(top.data(), top.size(), 0, 0), -1);
+
+    // A line that was cut inside its prefix: 64 bytes are too few for the tree
+    // of depth 20 (26 bytes of timestamp, 57 of tree). (Read from a volatile:
+    // a size the compiler knows makes it warn about the cut, which is the
+    // point here.)
+    char buffer[256];
+    volatile std::size_t small_size = 64;
+    const std::size_t small = small_size;
+    instrumentation::ResolvedFrameView view;
+    view.timestamp = frame.timestamp.c_str();
+    view.callee_function_name = &frame.callee_function_name;
+    view.caller_filename = &frame.caller_filename;
+    view.caller_line_number = frame.caller_line_number;
+    const std::size_t size = utils::format_into(buffer, small, view, 20);
+    ASSERT_LE(size, small);
+    EXPECT_EQ(utils::written_glyph_offset(buffer, size, 20, 0), -1);
+
+    // The right line read with the wrong layout (an address column that is not
+    // there): the byte at that offset is not the glyph's.
+    const std::string plain = utils::format(frame, 3);
+    EXPECT_EQ(utils::written_glyph_offset(plain.data(), plain.size(), 3, 0),
+              static_cast<int>(utils::TIMESTAMP_PREFIX_WIDTH + 6));
+    EXPECT_EQ(utils::written_glyph_offset(plain.data(), plain.size(), 3, 1), -1);
+
+    // An empty line.
+    EXPECT_EQ(utils::written_glyph_offset("", 0, 1, 0), -1);
 }

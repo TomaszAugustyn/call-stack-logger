@@ -166,3 +166,21 @@ TEST(EventFormatTest, NewlineAndClampingBehaveLikeCallLines) {
     EXPECT_EQ(size, utils::FORMAT_BUF_SIZE);
     EXPECT_EQ(buf[size - 1], '\n');
 }
+
+// An event line beyond the drawn levels carries its depth as a number, like a
+// call line (see MAX_DRAWN_DEPTH in format.h), and keeps its text.
+TEST(EventFormatTest, DeepEventLineCarriesItsDepthAsANumber) {
+    auto e = make_throw();
+    std::string indentation;
+    for (int i = 1; i < utils::MAX_DRAWN_DEPTH; ++i) {
+        indentation += "|  ";
+    }
+    e.depth = utils::MAX_DRAWN_DEPTH;
+    EXPECT_EQ(utils::format_event(e),
+              "[01-01-2025 12:00:00.000] " + indentation
+                      + "!! throw std::runtime_error \"bad header\"  (thrown at: /src/parser.cpp:77)");
+    e.depth = 1001;
+    EXPECT_EQ(utils::format_event(e),
+              "[01-01-2025 12:00:00.000] " + indentation
+                      + "(depth 1001) !! throw std::runtime_error \"bad header\"  (thrown at: /src/parser.cpp:77)");
+}

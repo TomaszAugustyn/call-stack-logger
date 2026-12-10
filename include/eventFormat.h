@@ -130,16 +130,9 @@ inline std::size_t format_event_into(char* buf, std::size_t cap, const EventLine
             remaining -= n;
         }
     }
-    for (int i = 1; i < event.depth && remaining > TREE_SEGMENT_WIDTH; ++i) {
-        std::memcpy(buf + pos, "|  ", TREE_SEGMENT_WIDTH);
-        pos += TREE_SEGMENT_WIDTH;
-        remaining -= TREE_SEGMENT_WIDTH;
-    }
-    if (remaining > TREE_SEGMENT_WIDTH) {
-        std::memcpy(buf + pos, "!! ", TREE_SEGMENT_WIDTH);
-        pos += TREE_SEGMENT_WIDTH;
-        remaining -= TREE_SEGMENT_WIDTH;
-    }
+    n = tree_prefix_into(buf + pos, remaining, event.depth, "!! ");
+    pos += n;
+    remaining -= n;
     if (remaining > 0 && event.site_file == nullptr) {
         n = event.what != nullptr
                 ? std::snprintf(buf + pos, remaining, "%s %s \"%s\"  (%s%s)", event.verb, event.type_name,

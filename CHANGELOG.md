@@ -163,6 +163,23 @@
   more instructions for a traced run of yaml-cpp's parser built by GCC, 0.8 to
   0.9 % built by Clang, and 20 to 45 ns more per traced call (1 to 2 %) in a
   tight loop.
+- **A deep call tree keeps its lines whole, and with `LOG_EXCEPTIONS` its marks
+  no longer land in other lines.** The tree in front of a name takes three
+  bytes per level and a line holds 2,047, so a line deeper than about 660
+  levels ended inside its indentation, with no name and no call site: 2,338 of
+  the 3,002 lines in the trace of a recursion 3,000 deep. With `LOG_EXCEPTIONS`
+  it was worse. The mark of a frame that an exception or a `longjmp` left is
+  one byte patched into the file where the frame's line has its tree glyph,
+  and for a line that had been cut before its glyph that place lay in a later
+  line, or behind the end of the file. A recursion 800 deep that an exception
+  left damaged nine timestamps of the trace; one 3,000 deep left 36 damaged
+  timestamps and 4,929 NUL bytes. The tree is now drawn for 256 levels. A
+  deeper line keeps the indentation of level 256 and says its depth as a
+  number in front of its glyph, `(depth 300) |_ name  (called from:
+  file:line)`, so every line has room for its name and its call site, and the
+  trace of that recursion is half as large (2.7 MB against 5.6 MB). A mark is
+  patched only where the tracer found the glyph in the line it wrote. Lines up
+  to level 256 are what they were, byte for byte.
 
 ## v1.0
 

@@ -172,8 +172,26 @@ bool is_tree_element(const std::string& line, size_t pos) {
     return (glyph == '|' || glyph == '!' || glyph == '~') && line[pos + 1] == '_' && line[pos + 2] == ' ';
 }
 
+// A line deeper than utils::MAX_DRAWN_DEPTH has its depth as a number,
+// "(depth <n>) ", between its indentation and its glyph. Returns that number and
+// moves `pos` behind it; returns 0 and leaves `pos` alone when there is none.
+int depth_number_at(const std::string& line, size_t& pos) {
+    static const std::string open = "(depth ";
+    if (pos > line.size() || line.compare(pos, open.size(), open) != 0) return 0;
+    size_t end = pos + open.size();
+    int number = 0;
+    while (end < line.size() && line[end] >= '0' && line[end] <= '9') {
+        number = number * 10 + (line[end] - '0');
+        ++end;
+    }
+    if (number == 0 || line.compare(end, 2, ") ") != 0) return 0;
+    pos = end + 2;
+    return number;
+}
+
 // Count leading indentation characters ("|  " and "|_ " patterns) in a trace line.
-// Returns the nesting depth based on the tree prefix.
+// Returns the nesting depth based on the tree prefix, or the depth number of a
+// line that carries one.
 //
 // Scans forward to the FIRST tree element rather than stopping at the first
 // "] ", so the helper tolerates any number of bracketed prefixes between the
@@ -191,6 +209,9 @@ int count_indentation_depth(const std::string& line) {
         ++depth;
         pos += 3;
     }
+    if (const int number = depth_number_at(line, pos); number > 0) {
+        return number;
+    }
     return depth;
 }
 
@@ -205,6 +226,7 @@ char tree_glyph_of(const std::string& line) {
     while (is_tree_element(line, pos)) {
         if (line[pos + 1] == '_' || line[pos + 1] == '!') return line[pos];
         pos += 3;
+        (void)depth_number_at(line, pos);
     }
     return '\0';
 }
@@ -946,9 +968,7 @@ TEST(OverflowDepthTest, DepthBeyondMaxStaysConsistent) {
     unlink(tmp_path);
     std::vector<std::string> lines = split_lines(content);
 
-    // Every enter writes exactly one timestamped line, even past the overflow
-    // limit (deep lines are clamped by format()'s buffer and lose their tail,
-    // but the timestamp prefix always survives). Expected:
+    // Every enter writes exactly one timestamped line. Expected:
     // main + 3000 recursion frames + post_overflow_marker = 3002.
     std::regex ts_prefix(R"(^\[\d{2}-\d{2}-\d{4} \d{2}:\d{2}:\d{2}\.\d{3}\])");
     int entry_lines = 0;
@@ -978,6 +998,22 @@ TEST(OverflowDepthTest, DepthBeyondMaxStaysConsistent) {
             << " but the first deep_recursion frame was at depth "
             << first_recursion_depth
             << " — deep recursion desynchronized the depth accounting.";
+
+    // Every one of the 3000 frames has a whole line: its glyph, its name and its
+    // call site, at its own depth. The tree is drawn for utils::MAX_DRAWN_DEPTH
+    // levels and a deeper line says its depth as a number, so no line outgrows
+    // the line buffer. (A line deeper than about 660 levels used to end inside
+    // its tree prefix: 2,336 of these 3,000 had no name.)
+    int recursion_lines = 0;
+    for (const auto& line : lines) {
+        if (line.find("|_ deep_recursion(int)  (called from: ") == std::string::npos) continue;
+        ++recursion_lines;
+        const int depth = count_indentation_depth(line);
+        EXPECT_EQ(depth, recursion_lines) << line;
+        EXPECT_EQ(line.find("(depth ") != std::string::npos, depth > utils::MAX_DRAWN_DEPTH) << line;
+        EXPECT_LT(line.size(), utils::FORMAT_BUF_SIZE / 2) << "depth " << depth;
+    }
+    EXPECT_EQ(recursion_lines, 3000) << "a deep line lost its name or its call site";
 }
 
 // ============================================================================
@@ -3743,6 +3779,122 @@ TEST(SplitFunctionMarksTest, EveryLineHasItsDurationAndNoMark) {
         EXPECT_GE(parse_duration_ns(line), 0) << line;
     }
     EXPECT_GT(entries, 15) << content;
+}
+
+// ============================================================================
+// Frames deeper than the tree is drawn, left without their exit hooks: a
+// recursion 1,000 deep left by an exception, another by longjmp
+// (deep_unwind_traced_program.cpp).
+// ============================================================================
+
+namespace {
+
+std::string run_deep_unwind_driver(const char* program_path) {
+    char tmp_path[] = "/tmp/cslg_deep_unwind_XXXXXX";
+    int fd = mkstemp(tmp_path);
+    EXPECT_GE(fd, 0) << "mkstemp failed";
+    if (fd < 0) return std::string();
+    close(fd);
+    std::string cmd = "CSLG_OUTPUT_FILE=\"" + std::string(tmp_path) + "\" \"" + program_path
+                    + "\" > /dev/null 2>&1";
+    int ret = system(cmd.c_str());
+    EXPECT_EQ(ret, 0) << "deep_unwind_traced_program failed, exit=" << ret;
+    std::string content = read_file(tmp_path);
+    unlink(tmp_path);
+    return content;
+}
+
+// The depths 2 to 1001: the recursion's frames under their caller, which is a
+// child of main.
+std::vector<int> depths_of_the_deep_recursion() {
+    std::vector<int> depths;
+    for (int depth = 2; depth <= 1001; ++depth) {
+        depths.push_back(depth);
+    }
+    return depths;
+}
+
+// The tree of the driver, whichever library wrote it. The trace is not printed
+// on a failure: it has 2,000 lines of up to 900 bytes.
+void expect_deep_unwind_tree(const std::string& content) {
+    const std::vector<std::string> lines = split_lines(content);
+    EXPECT_EQ(depths_of_function(lines, "catch_deep_throw()"), (std::vector<int>{ 1 }));
+    EXPECT_EQ(depths_of_function(lines, "return_from_deep_jump()"), (std::vector<int>{ 1 }));
+    EXPECT_EQ(depths_of_function(lines, "deep_throw(int)"), depths_of_the_deep_recursion());
+    EXPECT_EQ(depths_of_function(lines, "deep_jump(int)"), depths_of_the_deep_recursion());
+    // After each recursion was left: a call by the function that started it, and
+    // one by main.
+    EXPECT_EQ(depths_of_function(lines, "deep_marker()"), (std::vector<int>{ 2, 1, 2, 1 }));
+    for (const auto& line : lines) {
+        EXPECT_LT(line.size(), utils::FORMAT_BUF_SIZE / 2) << "a line outgrew the drawn levels";
+    }
+}
+
+} // namespace
+
+TEST(DeepUnwindTest, EveryFrameHasItsLineAndTheCallsAfterwardsTheirDepth) {
+    expect_deep_unwind_tree(run_deep_unwind_driver(DEEP_UNWIND_PROGRAM_PATH));
+}
+
+TEST(DeepUnwindMarksTest, EveryFrameHasItsLineAndTheCallsAfterwardsTheirDepth) {
+    expect_deep_unwind_tree(run_deep_unwind_driver(DEEP_UNWIND_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH));
+}
+
+// The mark of a frame that was left is one byte patched into the file where the
+// frame's line has its glyph. Every one of the 2,000 frames must carry its
+// mark, and no other byte of the file may have changed: a mark that misses its
+// line lands in a later line's timestamp or indentation, or behind the end of
+// the file, which leaves NUL bytes in front of the next line.
+TEST(DeepUnwindMarksTest, MarksLandOnTheLinesOfTheFramesThatWereLeft) {
+    const std::string content = run_deep_unwind_driver(DEEP_UNWIND_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH);
+    EXPECT_EQ(content.find('\0'), std::string::npos) << "a mark was written behind the end of the file";
+
+    // "[<timestamp>] [<12-byte column>] ", then nothing but tree elements, an
+    // optional depth number and one glyph, then the text.
+    const std::regex layout(R"(^\[\d{2}-\d{2}-\d{4} \d{2}:\d{2}:\d{2}\.\d{3}\] \[.{10}\] )"
+                            R"((\|  )*(\(depth \d+\) )?([|!~]_ |!! )?[^|!~ ].*$)");
+    int thrown = 0;
+    int jumped = 0;
+    for (const auto& line : split_lines(content)) {
+        if (line.empty() || line[0] == '=') continue; // the header of the run
+        EXPECT_TRUE(std::regex_match(line, layout)) << "a damaged line:\n" << line.substr(0, 60) << " ... "
+                                                    << line.substr(line.size() > 120 ? line.size() - 120 : 0);
+        if (line.find(" deep_throw(int)  (called from: ") != std::string::npos) {
+            ++thrown;
+            EXPECT_EQ(tree_glyph_of(line), '!') << "depth " << count_indentation_depth(line);
+            EXPECT_EQ(line[utils::TIMESTAMP_PREFIX_WIDTH + 1], '!') << "depth " << count_indentation_depth(line);
+        } else if (line.find(" deep_jump(int)  (called from: ") != std::string::npos) {
+            ++jumped;
+            EXPECT_EQ(tree_glyph_of(line), '~') << "depth " << count_indentation_depth(line);
+            EXPECT_NE(line.find("[~ unwound ]"), std::string::npos) << "depth " << count_indentation_depth(line);
+        } else if (line.find("(called from: ") != std::string::npos && count_indentation_depth(line) > 0) {
+            EXPECT_EQ(tree_glyph_of(line), '|') << "a frame that returned was marked:\n" << line;
+        }
+        EXPECT_EQ(line.find("pending"), std::string::npos) << line.substr(0, 60);
+    }
+    EXPECT_EQ(thrown, 1000);
+    EXPECT_EQ(jumped, 1000);
+}
+
+// The event lines sit in the same tree: the throw is a child of the deepest
+// frame and carries its depth as a number, the catch a child of the catcher.
+TEST(DeepUnwindMarksTest, EventLinesSitAtTheirDepth) {
+    const std::string content = run_deep_unwind_driver(DEEP_UNWIND_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH);
+    int throws = 0;
+    int catches = 0;
+    for (const auto& line : split_lines(content)) {
+        if (line.find("!! throw std::runtime_error \"bottom reached\"  (thrown at: ") != std::string::npos) {
+            ++throws;
+            EXPECT_EQ(count_indentation_depth(line), 1002) << line.substr(line.size() > 160 ? line.size() - 160 : 0);
+            EXPECT_NE(line.find("(depth 1002) !! throw"), std::string::npos);
+        }
+        if (line.find("!! catch std::runtime_error \"bottom reached\"  (caught at: ") != std::string::npos) {
+            ++catches;
+            EXPECT_EQ(count_indentation_depth(line), 2) << line;
+        }
+    }
+    EXPECT_EQ(throws, 1);
+    EXPECT_EQ(catches, 1);
 }
 
 // ============================================================================

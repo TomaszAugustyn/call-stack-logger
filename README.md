@@ -144,6 +144,24 @@ running: from the library's own startup constructor (`trace_begin`, which runs b
   `return`. With `LOG_EXCEPTIONS`, an exception that nobody caught leaves a `terminate`
   line naming it as the last line of the trace.
 
+### Deep call trees ###
+
+The tree is drawn for 256 levels. A call deeper than that keeps the indentation of
+level 256 and says its depth as a number in front of its name. These are levels 256
+and 257 of a recursion 1,000 deep (`...` stands for the rest of the 255 `|  `):
+
+```
+[09-12-2026 17:30:14.060] |  |  |  ...  |  |_ deep_throw(int)  (called from: deep_unwind_traced_program.cpp:53)
+[09-12-2026 17:30:14.060] |  |  |  ...  |  (depth 257) |_ deep_throw(int)  (called from: deep_unwind_traced_program.cpp:53)
+```
+
+The indentation takes three bytes per level and a line holds 2,047, so without the
+limit a line some 660 levels deep would have no room left for its name, and a
+recursion 3,000 deep would write 13 MB of indentation. With it every line keeps at
+least 1,100 bytes for the name and the call site; a longer line is cut at the end.
+An event line of `LOG_EXCEPTIONS` carries its depth the same way:
+`(depth 1002) !! throw ...`.
+
 ## :jigsaw: Integrating into your own project ##
 
 Call Stack Logger ships a CMake target (`callstacklogger::instrumented`) that carries
@@ -783,6 +801,9 @@ its width and its columns:
 | `[  throw   ]` `[ rethrow  ]` `[  catch   ]` `[ terminate]` | An event line, see above                                                                      |
 
 A line at depth 0 has no glyph, so only its duration field can carry the mark.
+A line deeper than 256 levels has its glyph behind its depth number
+(see [Deep call trees](#deep-call-trees)), and the mark goes there:
+`(depth 257) !_ deep_throw(int)`.
 
 ### Cost ###
 

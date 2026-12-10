@@ -184,6 +184,16 @@ add_custom_command(TARGET cslg_hand_called_hooks_traced_program POST_BUILD
             $<TARGET_FILE:cslg_hand_called_hooks_traced_program>_without_debug_info
     COMMENT "Copying cslg_hand_called_hooks_traced_program without its debug information")
 
+# Deep-unwind driver: recursions 1,000 levels deep, one left by an exception and
+# one by longjmp. Beyond 256 levels a line carries its depth as a number, and
+# the mark for a frame that was left has to land on that line's glyph (see
+# DeepUnwindTest). Built a second time below against the LOG_EXCEPTIONS +
+# LOG_ELAPSED variant, which writes the marks.
+add_executable(cslg_deep_unwind_traced_program deep_unwind_traced_program.cpp)
+target_compile_features(cslg_deep_unwind_traced_program PRIVATE cxx_std_17)
+target_link_libraries(cslg_deep_unwind_traced_program PRIVATE callstacklogger_instrumented)
+cslg_apply_sanitizers(cslg_deep_unwind_traced_program)
+
 # Stray-exit driver: calls the exit hook by hand for a function that was never
 # entered. An exit that finds no record of its frame must leave the other
 # frames' records alone (see StrayExitTest).
@@ -416,6 +426,17 @@ target_compile_options(cslg_inlined_std_host_traced_program_log_exceptions_elaps
 target_link_libraries(cslg_inlined_std_host_traced_program_log_exceptions_elapsed PRIVATE
     callstacklogger_log_exceptions_elapsed)
 cslg_apply_sanitizers(cslg_inlined_std_host_traced_program_log_exceptions_elapsed)
+
+# The deep-unwind driver (see above) against the LOG_EXCEPTIONS + LOG_ELAPSED
+# variant.
+add_executable(cslg_deep_unwind_traced_program_log_exceptions_elapsed
+    deep_unwind_traced_program.cpp)
+target_compile_features(cslg_deep_unwind_traced_program_log_exceptions_elapsed PRIVATE cxx_std_17)
+target_compile_options(cslg_deep_unwind_traced_program_log_exceptions_elapsed PRIVATE
+    ${INSTRUMENT_FLAGS})
+target_link_libraries(cslg_deep_unwind_traced_program_log_exceptions_elapsed PRIVATE
+    callstacklogger_log_exceptions_elapsed)
+cslg_apply_sanitizers(cslg_deep_unwind_traced_program_log_exceptions_elapsed)
 
 # The split-function driver (see above) against the LOG_EXCEPTIONS +
 # LOG_ELAPSED variant.
@@ -681,6 +702,8 @@ target_compile_definitions(cslg_integration_tests PRIVATE
     LONGJMP_TRACED_PROGRAM_WITHOUT_DEBUG_INFO_PATH="$<TARGET_FILE:cslg_longjmp_traced_program>_without_debug_info"
     HAND_CALLED_HOOKS_PROGRAM_PATH="$<TARGET_FILE:cslg_hand_called_hooks_traced_program>"
     HAND_CALLED_HOOKS_PROGRAM_WITHOUT_DEBUG_INFO_PATH="$<TARGET_FILE:cslg_hand_called_hooks_traced_program>_without_debug_info"
+    DEEP_UNWIND_PROGRAM_PATH="$<TARGET_FILE:cslg_deep_unwind_traced_program>"
+    DEEP_UNWIND_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH="$<TARGET_FILE:cslg_deep_unwind_traced_program_log_exceptions_elapsed>"
     STRAY_EXIT_PROGRAM_PATH="$<TARGET_FILE:cslg_stray_exit_traced_program>"
     SPLIT_FUNCTION_PROGRAM_PATH="$<TARGET_FILE:cslg_split_function_traced_program>"
     SPLIT_FUNCTION_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH="$<TARGET_FILE:cslg_split_function_traced_program_log_exceptions_elapsed>"

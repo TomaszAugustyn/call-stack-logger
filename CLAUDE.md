@@ -745,7 +745,8 @@ on; it was one byte before the
 reconciliation ran in every build). With LOG_ELAPSED
 it also carries `std::chrono::steady_clock::time_point enter_time`, and —
 shared with LOG_EXCEPTIONS under `CSLG_LINE_PATCHING` — the line's `off_t
-line_start` (-1 when the cursor was untrusted) and `int depth`. The record is pushed by the enter hook and copied
+line_start` (-1 when the cursor was untrusted) and `int glyph_offset` (where the
+line has its tree glyph, -1 when it has none). The record is pushed by the enter hook and copied
 out by the exit hook's pop, so enter/exit always operate on the matching frame.
 The exit handler computes `now() - record.enter_time`, formats into a 12-byte
 buffer, and patches it at `line_start + PLACEHOLDER_OFFSET_IN_LINE` through
@@ -815,6 +816,22 @@ A `thread_local` `current_stack_depth` counter in `trace.cpp`:
 
 The `utils::format()` function in `format.h` uses this depth to produce tree-style indentation
 with `|  ` and `|_ ` prefixes.
+
+**The tree is drawn for 256 levels** (`utils::MAX_DRAWN_DEPTH`; `tree_prefix_into()`
+writes the prefix for call lines and event lines alike). A deeper line keeps the 255
+`|  ` of level 256 and carries its depth as a number in front of its glyph:
+`(depth 300) |_ name  (called from: file:line)`, an event line `(depth 300) !! throw
+...`. The prefix takes three bytes per level and the line buffer is 2,048 bytes
+(`FORMAT_BUF_SIZE`), so without the limit a line deeper than about 660 levels ended
+inside its prefix, with no glyph, no name and no call site (2,338 of the 3,002 lines
+of the 3,000-deep recursion of `cslg_overflow_depth_program`, whose test counted
+timestamps and did not notice), and a deep recursion wrote megabytes of prefixes
+(5.6 MB for that program, 2.7 MB now). A `static_assert` in `format.h` keeps the
+longest possible prefix (timestamp, 64 bytes for the caller's columns, 256 levels,
+a ten-digit depth number) below half of the buffer, so more than 1,000 bytes stay
+for the name and the call site at any depth. Lines up to level 256 are unchanged.
+Tools that read a trace find the depth of such a line in the number, not in the
+count of `|  `.
 
 ### Frame Reconciliation After Non-Local Exits (every build)
 
@@ -1323,8 +1340,8 @@ in `tests/unit/test_frame_reconcile.cpp`):
 descriptor reopened through `/proc/self/fd`, per-thread byte cursor,
 `cursor_valid`, fixed line layout) is shared: `CSLG_LINE_PATCHING` is defined
 in `trace.cpp` when either option is on, and `FrameRecord` stores `line_start`
-(-1 when the cursor was untrusted) plus the `depth` the line was written at
-instead of a precomputed placeholder offset; `patch_line_bytes(line_start,
+(-1 when the cursor was untrusted) plus `glyph_offset`, the offset of the tree
+glyph within the line (-1 when the line has none); `patch_line_bytes(line_start,
 offset_in_line, bytes, count)` is the one pwrite site. A frame that ended
 abnormally gets its tree glyph patched by `mark_frame_end()`: the `|` of `|_ `
 becomes `utils::FRAME_END_EXCEPTION` (`!`, the exit hook saw
@@ -1332,9 +1349,20 @@ becomes `utils::FRAME_END_EXCEPTION` (`!`, the exit hook saw
 reclaimed at an enter or exit hook: longjmp on both compilers, exceptions on
 Clang). The glyph offset is `utils::tree_glyph_offset(depth, LINE_PREFIX_EXTRA)`
 with `LINE_PREFIX_EXTRA` = duration column (13) + address column
-(`utils::ADDR_COLUMN_WIDTH`, 27 on 64-bit) as compiled in; `FormatTest.
+(`utils::ADDR_COLUMN_WIDTH`, 27 on 64-bit) as compiled in, plus the width of the
+depth number of a line deeper than 256 levels; `FormatTest.
 TreeGlyphOffsetMatchesFormattedLines` pins it for every depth and column
-combination. With LOG_ELAPSED the duration field gets the same character in
+combination. **A mark is patched only where the glyph was written.** The enter hook
+does not store the depth and trust the formula: it asks
+`utils::written_glyph_offset()`, which looks at the formatted line and answers with
+the offset only when the bytes there are `|_`, and the record keeps that answer.
+The mark of a frame whose line has no glyph at that place is not written at all.
+Before, `mark_frame_end()` computed the offset from the depth, and for a line that
+had been cut inside its prefix (deeper than about 660 levels, see "Indentation /
+Nesting Depth") the byte landed in a later line or behind the end of the file: a
+recursion 800 deep left by an exception damaged nine timestamps of its trace, one
+3,000 deep left 36 damaged timestamps and 4,929 NUL bytes (a `pwrite` behind the end
+of a file leaves a hole). Pinned by `DeepUnwindMarksTest`. With LOG_ELAPSED the duration field gets the same character in
 byte 1 (`utils::set_duration_flag`; byte 1 is a space in every rendering,
 pinned by `DurationFormatTest.FlagByteIsASpaceInEveryRendering`): `[!  1.234ms]`
 for a measured exceptional exit, `[! unwound ]` / `[~ unwound ]`
@@ -1526,6 +1554,12 @@ Nested calls are indented with `|  ` prefixes, creating a visual call tree:
 [14-03-2021 01:12:00.231] |  |  |  |_ fibonacci(int)  (called from: .../src/main.cpp:23)
 ```
 
+A line deeper than 256 levels keeps the indentation of level 256 and carries its
+depth as a number in front of its glyph (see "Indentation / Nesting Depth"):
+```
+[DD-MM-YYYY HH:MM:SS.mmm] |  |  ...  |  (depth 300) |_ functionName  (called from: filename.cpp:42)
+```
+
 With optional address logging when `LOG_ADDR` is defined:
 ```
 [DD-MM-YYYY HH:MM:SS.mmm] addr: [0x00007fff12345678] |_ functionName  (called from: filename.cpp:42)
@@ -1621,6 +1655,7 @@ call-stack-logger/
 |       |-- exception_traced_program.cpp # Instrumented; throw/catch through instrumented frames, and a loop that catches what an inlined function throws (both compilers)
 |       |-- longjmp_traced_program.cpp # Instrumented; longjmp over two frames and out of a retry loop (reconciliation)
 |       |-- hand_called_hooks_traced_program.cpp # Instrumented; calls the two hooks by hand from one place for the nested frames of a script
+|       |-- deep_unwind_traced_program.cpp # Instrumented; recursions 1,000 deep left by an exception and by longjmp (lines beyond the drawn levels, their marks)
 |       |-- stray_exit_traced_program.cpp # Instrumented; calls the exit hook for a function that never entered
 |       |-- split_function_traced_program.cpp # Instrumented at -O2; a function GCC splits, whose two hooks pass different callers
 |       |-- exceptions_traced_program.cpp # Instrumented LOG_EXCEPTIONS driver: every kind of non-local exit + markers
@@ -1749,6 +1784,13 @@ exclude-file-list keeps user-TU std instantiations hook-free. Regression-pinned 
 ### `include/format.h`
 `utils::format()` takes a `ResolvedFrame` and `current_stack_depth`, produces the formatted
 log line with optional address, tree indentation, function name, and caller location.
+Also here, for the lines of both kinds: `MAX_DRAWN_DEPTH` (256) and `tree_prefix_into()`,
+which writes the tree prefix and, beyond that depth, the depth number;
+`tree_glyph_offset()` and `depth_number_width()`, the layout as a formula; and
+`written_glyph_offset()`, which reads the glyph's offset from a formatted line and is
+what the tracer stores for a frame's mark. `format_into()` is `always_inline`: the
+enter hook is its one caller on the hot path, and GCC had stopped inlining it there
+(29 instructions per traced call, counted with callgrind).
 
 ### `include/prettyTime.h`
 `utils::pretty_time()` returns current time as `"DD-MM-YYYY HH:MM:SS.mmm"` string.
@@ -2099,8 +2141,13 @@ Test pure/deterministic functions from the include headers:
   3000-char function name (result exactly buffer-size − 1 bytes, prefix intact);
   `TreeGlyphOffsetMatchesFormattedLines` and `PrefixWidthConstantsMatchOutput` pin the
   in-place patch layout (`tree_glyph_offset`, `TIMESTAMP_PREFIX_WIDTH`,
-  `ADDR_COLUMN_WIDTH`) against real `format()` output for depths 1–5 with and without
-  the duration splice and the address column
+  `ADDR_COLUMN_WIDTH`) against real `format()` output for depths 1–5, 255 to 257 and
+  up to 100,000, with and without the duration splice and the address column, and
+  that `written_glyph_offset()` reads the same offset from the line; the deepest
+  drawn level has one segment per level, a deeper line carries `(depth N) ` and keeps
+  a 1,000-character name and its call site at any depth; `written_glyph_offset()`
+  answers "none" for a depth-0 line, a line cut inside its prefix, a line read with
+  the wrong layout and an empty line
 - `test_pretty_time.cpp` — timestamp format, length, milliseconds, `to_ms()` conversion;
   `LengthMatchesConstant` enforces `pretty_time().size() == utils::PRETTY_TIME_LENGTH`
   (LOG_ELAPSED depends on this for byte-offset derivation);
@@ -2126,7 +2173,7 @@ Test pure/deterministic functions from the include headers:
   `format_event_into()` (throw line layout, depth 0/1/2 prefixes, catch without
   `what()`, rethrow suffix, `???` fallbacks, the terminate line without a site, the
   column order with the LOG_ELAPSED word and the LOG_ADDR site address, newline and
-  clamping like call lines)
+  clamping like call lines, the depth number of an event line beyond the drawn levels)
 - `test_frame_reconcile.cpp` — every rule in `frameReconcile.h` against synthetic
   records: deeper records reclaimed at enter, reused slot (equal level, different
   caller) reclaimed, equal level with equal caller kept (inline host / same-site
@@ -2257,6 +2304,10 @@ Test pure/deterministic functions from the include headers:
   instrumented frames), `cslg_longjmp_traced_program` (instrumented; `longjmp`s
   over two frames and out of a retry loop), `cslg_hand_called_hooks_traced_program`
   (instrumented; calls the hooks by hand from one place for nested frames),
+  `cslg_deep_unwind_traced_program` and
+  `cslg_deep_unwind_traced_program_log_exceptions_elapsed` (instrumented; recursions
+  1,000 deep left by an exception and by `longjmp`, against the default library and
+  the `callstacklogger_log_exceptions_elapsed` variant library),
   `cslg_stray_exit_traced_program`
   (instrumented; calls the exit hook for a function that never entered),
   `cslg_split_function_traced_program` and
@@ -2299,6 +2350,22 @@ Test pure/deterministic functions from the include headers:
   Verifies every enter still produced a timestamped line (3002 total: main + 3000
   recursion + marker) and that `post_overflow_marker()`, traced after all exits, sits
   at the same depth as the first recursion frame — pins on-demand growth end-to-end.
+  Every one of the 3000 recursion lines must be whole: glyph, name and call site, at
+  its own depth, with the depth number from level 257 on and no line longer than half
+  the line buffer (2,338 of them had no name before the drawn levels were limited).
+- `DeepUnwindTest` (1 test, default library) and `DeepUnwindMarksTest` (3 tests,
+  LOG_EXCEPTIONS + LOG_ELAPSED variant) — drive `deep_unwind_traced_program.cpp`: a
+  recursion 1,000 deep left by an exception, another left by `longjmp`, and a call
+  after each from the function that started it and from main. Both fixtures assert
+  the depth of all 2,000 recursion frames (2 to 1001) and of the four calls
+  afterwards. The marks fixture asserts that the trace holds no NUL byte, that every
+  line has the fixed layout (timestamp, 12-byte column, tree elements, an optional
+  depth number, one glyph, text), that each of the 1,000 frames the exception left
+  carries `!` on its glyph and in its duration field and each of the 1,000 the jump
+  left `~` and `[~ unwound ]`, that no other line is marked and none stayed
+  `[  pending ]`; and that the throw line sits at depth 1002 with its depth number
+  and the catch line at depth 2. With the old layout and marks placed by formula all
+  five tests of the three suites fail (658 damaged lines in the marks trace).
 - `FilteredOverflowTest.UnloggedFramesBeyondInitialCapacityKeepDepthExact` — runs
   `cslg_filtered_overflow_program` (same recursion, plus a call at every level into
   `cslg_filtered_overflow_lib`, an instrumented shared library stripped after the build whose
@@ -3125,3 +3192,9 @@ The project evolved through these milestones (earliest first):
     versions were worse than the code before (ranges that discarded sections leave in
     the debug information of a position-independent file, hooks called by hand from one
     place); both were corrected before the changes went in, and each has a test.
+16. Weaknesses that the same review met in old and new code alike, each with a fix of
+    its own (December 2026). The tree is drawn for 256 levels and a deeper line
+    carries its depth as a number: a line deeper than about 660 levels had ended
+    inside its indentation, and
+    with `LOG_EXCEPTIONS` the mark of such a frame was patched into another line or
+    behind the end of the file. A mark is patched only where the line has its glyph.

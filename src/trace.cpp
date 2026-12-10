@@ -141,12 +141,13 @@ struct FrameRecord {
     // Byte offset (into this thread's trace file) of the first byte of this
     // frame's line; -1 when the cursor was untrustworthy at enter time (then no
     // patch is ever written for the frame). Every patch offset — the duration
-    // field's (LOG_ELAPSED) and the tree glyph's (LOG_EXCEPTIONS) — derives from
-    // it and the fixed line layout (see LINE_PREFIX_EXTRA and
-    // utils::tree_glyph_offset). off_t keeps its signedness explicit at the use site.
+    // field's (LOG_ELAPSED) and the tree glyph's (LOG_EXCEPTIONS) — is counted
+    // from it. off_t keeps its signedness explicit at the use site.
     off_t line_start;
-    // Depth the line was written at, which places its tree glyph.
-    int depth;
+    // Offset of the line's tree glyph within the line, as the enter hook found
+    // it in the line it wrote (utils::written_glyph_offset); -1 for a line
+    // without one. A mark is patched there and nowhere else.
+    int glyph_offset;
 #endif
 };
 
@@ -442,8 +443,7 @@ void patch_line_bytes(off_t line_start, std::size_t offset_in_line, const char* 
 #ifdef LOG_EXCEPTIONS
 // Bytes between "[<timestamp>] " and the tree on every line of this build: the
 // duration column (LOG_ELAPSED) and the address column (LOG_ADDR). Both are
-// fixed-width, which is what makes the glyph offset derivable from a line's
-// start and its depth alone.
+// fixed-width, so a line's depth says where its tree glyph is.
 static constexpr std::size_t LINE_PREFIX_EXTRA = 0
 #ifdef LOG_ELAPSED
         + utils::DURATION_FIELD_WIDTH + 1
@@ -474,9 +474,8 @@ void mark_frame_end(const FrameRecord& record, char how, const char* field) {
 #else
     (void)field;
 #endif
-    if (record.depth >= 1) {
-        patch_line_bytes(record.line_start, utils::tree_glyph_offset(record.depth, LINE_PREFIX_EXTRA),
-                         &how, 1);
+    if (record.glyph_offset >= 0) {
+        patch_line_bytes(record.line_start, static_cast<std::size_t>(record.glyph_offset), &how, 1);
     }
 }
 
@@ -1575,6 +1574,7 @@ void __cyg_profile_func_enter(void *callee, void *caller) {
         bool have_slot = false;
 #ifdef CSLG_LINE_PATCHING
         off_t line_start = 0;
+        int glyph_offset = -1;
 #endif
         // This frame's identity for the reconciliation rules (frameReconcile.h). The
         // hook's return address and frame address must be read here, in the hook
@@ -1670,6 +1670,13 @@ void __cyg_profile_func_enter(void *callee, void *caller) {
                     // ---- no-throw zone ----
                     t_state.current_stack_depth++;
                     logged = true;
+#ifdef LOG_EXCEPTIONS
+                    // Where a mark for this frame would go, read from the line
+                    // itself: a mark must never land on a byte that is not the
+                    // glyph, whatever the formatter did with the line.
+                    glyph_offset = utils::written_glyph_offset(line, line_size, t_state.current_stack_depth,
+                                                               LINE_PREFIX_EXTRA);
+#endif
 #ifdef CSLG_LINE_PATCHING
                     // Remember where this line starts: every patch offset of the
                     // frame's record derives from it (recorded after the push below).
@@ -1739,14 +1746,14 @@ void __cyg_profile_func_enter(void *callee, void *caller) {
 #endif
 #ifdef CSLG_LINE_PATCHING
             record.line_start = -1;
-            record.depth = 0;
+            record.glyph_offset = -1;
             if (logged && t_state.cursor_valid) {
                 // Only when the cursor is still trustworthy (this line's write
                 // included — a failure in it invalidated the cursor above); with
                 // an untrusted cursor, keep the -1 sentinel so no patch is ever
                 // written for this frame (its placeholder stays "[  pending ]").
                 record.line_start = line_start;
-                record.depth = t_state.current_stack_depth;
+                record.glyph_offset = glyph_offset;
             }
 #endif
 #ifdef LOG_ELAPSED
