@@ -267,7 +267,8 @@ TEST(UnitRangesTest, RangesOfDiscardedSectionsFillNoGaps) {
 }
 
 // The four values linkers write for the address of a discarded section: 0
-// (GNU ld, gold), 1 (GNU ld in .debug_ranges), -1 and -2 (lld). Each time a
+// (GNU ld, gold, lld), 1 (GNU ld and lld in .debug_ranges), -1 and -2 (lld
+// when it is told to, or in certain versions). Each time a
 // long range starts there and two units have real code inside its span, one
 // of them with a range inside the other's, so that the list is rewritten.
 TEST(UnitRangesTest, EveryLinkersMarkOfADiscardedSection) {

@@ -438,6 +438,22 @@ target_link_libraries(cslg_deep_unwind_traced_program_log_exceptions_elapsed PRI
     callstacklogger_log_exceptions_elapsed)
 cslg_apply_sanitizers(cslg_deep_unwind_traced_program_log_exceptions_elapsed)
 
+# First-cold-catch driver: a catch whose handler is the first code of its
+# compilation unit, where GCC 13 at -O2 leaves the site of the catch without
+# any line row (see FirstColdCatchTest). The function that throws is a source
+# file of its own, so that its unlikely code is not in the handler's unit. At
+# -O2, against the LOG_EXCEPTIONS + LOG_ELAPSED variant: catch lines exist with
+# LOG_EXCEPTIONS only.
+add_executable(cslg_first_cold_catch_traced_program_log_exceptions_elapsed
+    first_cold_catch_traced_program.cpp
+    first_cold_catch_thrower.cpp)
+target_compile_features(cslg_first_cold_catch_traced_program_log_exceptions_elapsed PRIVATE cxx_std_17)
+target_compile_options(cslg_first_cold_catch_traced_program_log_exceptions_elapsed PRIVATE
+    ${INSTRUMENT_FLAGS} -O2)
+target_link_libraries(cslg_first_cold_catch_traced_program_log_exceptions_elapsed PRIVATE
+    callstacklogger_log_exceptions_elapsed)
+cslg_apply_sanitizers(cslg_first_cold_catch_traced_program_log_exceptions_elapsed)
+
 # The split-function driver (see above) against the LOG_EXCEPTIONS +
 # LOG_ELAPSED variant.
 add_executable(cslg_split_function_traced_program_log_exceptions_elapsed
@@ -625,11 +641,14 @@ cslg_apply_sanitizers(cslg_shared_inline_traced_program)
 # ranges stay in the debug information at address 0, over the first bytes of
 # the file's image (see DiscardedSectionTest). The order of the sources is the
 # order on the link line: the code without debug information comes early, where
-# the discarded long function's range reaches.
+# the discarded long function's range reaches. The last source file has a
+# function that runs and a long discarded one in one compilation unit, whose
+# rows of the line table lie between each other.
 add_executable(cslg_discarded_section_traced_program
     discarded_section_traced_program.cpp
     discarded_section_plain_caller.cpp
-    discarded_section_unused.cpp)
+    discarded_section_unused.cpp
+    discarded_section_mixed_unit.cpp)
 target_compile_features(cslg_discarded_section_traced_program PRIVATE cxx_std_17)
 target_compile_options(cslg_discarded_section_traced_program PRIVATE -fPIE -ffunction-sections)
 target_link_options(cslg_discarded_section_traced_program PRIVATE -pie -Wl,--gc-sections)
@@ -704,6 +723,7 @@ target_compile_definitions(cslg_integration_tests PRIVATE
     HAND_CALLED_HOOKS_PROGRAM_WITHOUT_DEBUG_INFO_PATH="$<TARGET_FILE:cslg_hand_called_hooks_traced_program>_without_debug_info"
     DEEP_UNWIND_PROGRAM_PATH="$<TARGET_FILE:cslg_deep_unwind_traced_program>"
     DEEP_UNWIND_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH="$<TARGET_FILE:cslg_deep_unwind_traced_program_log_exceptions_elapsed>"
+    FIRST_COLD_CATCH_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH="$<TARGET_FILE:cslg_first_cold_catch_traced_program_log_exceptions_elapsed>"
     STRAY_EXIT_PROGRAM_PATH="$<TARGET_FILE:cslg_stray_exit_traced_program>"
     SPLIT_FUNCTION_PROGRAM_PATH="$<TARGET_FILE:cslg_split_function_traced_program>"
     SPLIT_FUNCTION_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH="$<TARGET_FILE:cslg_split_function_traced_program_log_exceptions_elapsed>"

@@ -68,9 +68,10 @@
    A range that a discarded section left behind. When the linker drops a
    section (--gc-sections, or the copy of an inline function that it did not
    keep and could not point at the kept one), it writes a fixed value where
-   the debug information had the section's address: 0 (GNU ld, gold), 1 (GNU
-   ld in .debug_ranges), -1 or -2 (lld). The unit's range then starts there,
-   and libbacktrace adds the file's load address to it as to any other. In a
+   the debug information had the section's address: 0, 1, -1 or -2
+   (cslg_discarded_sections.h says which linker writes which). The unit's
+   range then starts there, and libbacktrace adds the file's load address to
+   it as to any other. In a
    position-independent file that is the start of the file's own image, so
    the range lies over the image's first bytes: over the ELF header and,
    when the discarded function was long, over real code. Such a range must
@@ -79,25 +80,22 @@
    (compiled without -g, assembler, the C runtime's start files) the file,
    the line and the name of a function that is not in the program. Here such
    a range stays in the list where it is, as the original leaves it, and is
-   never a source for an inserted entry. (Taking it out would be better
-   still, but add_unit_addr() may have merged a real range into it that
-   happened to start where it ends, and the entry does not say.)
+   never a source for an inserted entry. (It cannot be taken out here:
+   add_unit_addr() may have merged a real range into it that happened to
+   start where it ends, and the entry does not say.) In the library no such
+   range gets this far any more. The copy drops what discarded sections left
+   behind where the ranges are read, before anything is merged
+   (cslg_discarded_sections.h). The check stays: it is one comparison per
+   range, and with it the function is right on its own, which is how
+   tests/unit/test_unit_ranges.cpp calls it.
 
    A range that ends at or before its start. It covers nothing, and it would
    break the pass, which counts on a range ending behind its start. Such
    entries are taken out first.  */
 
-/* True when a range that starts at LOW is what a discarded section leaves
-   behind: LOW is one of the four values linkers write for the address of a
-   discarded section (0, 1, -1, -2), with the load address added.  ZERO is the
-   load address, the place of the file's address 0.  No code of a loaded file
-   starts at one of these addresses.  */
-
-static int
-cslg_starts_at_discarded_section (uintptr_t low, uintptr_t zero)
-{
-  return (uintptr_t) (low - zero + 2) <= 3;
-}
+/* cslg_starts_at_discarded_section(), which says whether a range is what a
+   discarded section left behind, is defined in cslg_discarded_sections.h; the
+   copy includes that file further up.  */
 
 /* Appends one entry to VEC.  Returns 1 on success, 0 on failure.  */
 

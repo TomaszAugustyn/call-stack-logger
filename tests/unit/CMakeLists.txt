@@ -7,13 +7,16 @@
 # Contact Email: t.augustyn@poczta.fm
 
 # Unit tests — compiled WITHOUT instrumentation flags.
-# Tests pure/deterministic functions from the include/ headers, and two parts
-# of the vendored libbacktrace: its zlib inflater (test_zlib_inflate.cpp) and
-# the way it finds the compilation unit of an address (test_unit_ranges.cpp).
+# Tests pure/deterministic functions from the include/ headers, and three parts
+# of the vendored libbacktrace: its zlib inflater (test_zlib_inflate.cpp), the
+# way it finds the compilation unit of an address (test_unit_ranges.cpp) and
+# what it does with the debug information of sections the linker discarded
+# (test_discarded_sections.cpp).
 # The cslg_ prefix on the target and ctest name keeps it distinct from a
 # parent project's own "cslg_unit_tests" target.
 
 add_executable(cslg_unit_tests
+    test_discarded_sections.cpp
     test_duration_format.cpp
     test_event_format.cpp
     test_format.cpp
@@ -36,7 +39,8 @@ cslg_apply_sanitizers(cslg_zlib_inflate_hook)
 
 # The list of the compilation units' address ranges, its sorting, the step that
 # makes overlapping ranges findable and the search are static functions of
-# dwarf.c. The hook file includes the copy of dwarf.c that the library
+# dwarf.c, and so are the readers of address ranges and of the line table. The
+# hook file includes the copy of dwarf.c that the library
 # compiles and calls them. It gets the copy's complete path, because the
 # pinned dwarf.c is on the include path under the same name. Compiled like
 # the library's own copy: the code is upstream's, hence -w.

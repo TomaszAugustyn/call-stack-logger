@@ -274,8 +274,8 @@ Address resolution happens in stages (implemented in `src/callStack.cpp`):
    file's load address. (i) A section the linker discarded (`--gc-sections`,
    or a copy of an inline function it did not keep and could not point at the
    kept one, because the sizes differ) leaves a range that starts at a fixed
-   value: 0 with GNU ld and gold, 1 with GNU ld in `.debug_ranges`, -1 or -2
-   with lld. libbacktrace adds the load address like to any other, so in a
+   value: 0, 1, -1 or -2 (correction (5) says which linker writes which).
+   libbacktrace adds the load address like to any other, so in a
    position-independent file the range lies over the first bytes of the image.
    Taken for a range that "started earlier and has not ended", it would fill
    every stretch that no unit describes (code compiled without `-g`,
@@ -291,20 +291,16 @@ Address resolution happens in stages (implemented in `src/callStack.cpp`):
    the file's start to the code, and code that no unit describes; no program
    of the suite had all three, so every run had passed. Such a range now stays where it
    is, as upstream leaves it, does not count as an overlap, and is never a
-   source for an inserted entry. It is not taken out, because
+   source for an inserted entry. It is not taken out there, because
    `add_unit_addr()` may have merged a real range into it that happened to
    start where it ends, and the entry does not say. (ii) A range that ends at
    or before its start covers nothing and would break the pass; such entries
    are taken out first.
-   NOT corrected, in the pinned code as in the copy (same review, its
-   reproducers are in the hand-over of the change): a left-over range still
-   answers for an address that lies in front of every described range, and a
-   unit's FUNCTION ranges and LINE rows of discarded sections are read like
-   any others, so live code within the first bytes of a position-independent
-   file (as many as the longest discarded function of the same unit has) can
-   get that function's lines although the debug information is complete.
-   Dropping what starts at those four values when it is read would cure all
-   three; it means changing three more places of `dwarf.c`.
+   Since correction (5) no range of a discarded section gets as far as this
+   function in the library: they are dropped where they are read, before
+   anything is merged. The function keeps its own check (one comparison per
+   range), so it stays right on its own, which is how `UnitRangesTest` calls
+   it and how it was proposed to libbacktrace.
    Measured on the reference host (GCC 16.2, Debug builds) with a scanner that
    asks the old and the new libbacktrace and binutils' `addr2line` about the
    last byte of every call instruction of a binary, the address the tracer
@@ -322,6 +318,112 @@ Address resolution happens in stages (implemented in `src/callStack.cpp`):
    31,137 call sites in `parse` built by Clang, none built by GCC).
    Pinned by `UnitRangesTest` (unit tests, through `dwarf.c`'s own functions),
    by `SharedInlineFunctionsTest` and by `DiscardedSectionTest`.
+   (5) `add_ranges()` and `read_line_program()` in `dwarf.c`: what a discarded
+   section leaves in the debug information. When the linker drops a section
+   (`--gc-sections`, or a copy of an inline function it did not keep and could
+   not point at the kept one), the function's entry with its address range,
+   the range in its unit's list and the function's rows of the unit's line
+   table all stay in the file, with a fixed value where the section's address
+   was. Measured with GNU ld 2.46 and its gold and with lld 22: all three write
+   0, in the range lists of DWARF 5, in a function's own entry and in the line
+   table; GNU ld and lld write 1 at both ends of an entry of DWARF 4's
+   `.debug_ranges`, so that range is empty, where gold writes 0 and the length;
+   and lld writes -1 when it is told to (`-z dead-reloc-in-nonalloc`), from
+   which the addresses of the rows wrap around to small ones. -2 is what
+   certain versions of lld wrote, by gdb's account. libbacktrace read all of
+   it like the description of live code and added the load address. In a
+   position-independent file the
+   result lies over the first bytes of the image, and a long discarded
+   function reaches the program's code. Three things followed. The rows of the
+   discarded function are sorted between the rows of a live function of the
+   same unit, and `line_search()` takes the last row at or before an address:
+   a call site in the live function got a line of the discarded one, in a
+   program with complete debug information. The function's range sat among the
+   unit's functions. And the unit's range answered for addresses in front of
+   every described range (what (4) left open). The review that found it used a
+   unit with a 60 KB function that nothing calls and a function with six calls:
+   14 of 24 call sites wrong in four builds with GNU ld; built twelve ways
+   (GCC and Clang, with and without optimization, GNU ld, gold and lld) 28 of
+   72, in ten of the twelve builds. With the correction none.
+   The copy drops such entries where they are read. For ranges there is one
+   place through which the ranges of every unit and every function pass, in
+   every form the three range readers know: `add_ranges()`. The pinned function
+   is renamed to `cslg_add_ranges_unfiltered()` by one text replacement, and
+   `third_party/libbacktrace/cslg_discarded_sections.h`, which the copy includes
+   right behind it, defines `add_ranges()` anew: the pinned function with
+   `cslg_add_range_of_code()` in front of the caller's callback, which passes a
+   range on unless `cslg_starts_at_discarded_section()` says that its start,
+   minus the load address, is one of the four values. For the line table,
+   `read_line_program()` gets a flag that is set at every `DW_LNE_set_address`
+   (`cslg_is_discarded_section_address()`, which knows the width of an
+   address), cleared at `DW_LNE_end_sequence`, and asked before each of the two
+   calls of `add_line()`: five text replacements. gdb's reader of the line
+   table skips a sequence that starts at 0, -1 or -2 the same way (its
+   `check_line_address`). Both filters rest on one fact: no code of a linked
+   program or shared library starts at address 0 or 1 of its file. In a
+   position-independent file the ELF header lies there, and a file linked to a
+   fixed address starts far above it. Cost: one comparison per range and per
+   `DW_LNE_set_address`, and the rows and ranges of discarded functions are no
+   longer kept in memory.
+   What each filter does for an answer. The rows are what a program sees:
+   without the filter for them the running function's calls name lines of the
+   discarded one. The filter for ranges cannot be seen from outside in any
+   program tried; a second independent review switched it off, and only its
+   unit test failed. The reason: the check of (4) keeps a left-over range from
+   filling a gap, so it can answer only for an address in front of every
+   described range, and with the rows gone the lookup finds the unit there
+   and then no row, which reads as "nothing known". The filter is there so
+   that the lists hold ranges of code only. A range of code that starts where
+   a left-over range ends can then no longer be merged into it by
+   `add_unit_addr()`, which the check of (4) could not undo.
+   One answer changed that no discarded section had given. `add_unit_addr()`
+   merges a unit's range into the one before it when it starts at that range's
+   end or one byte behind it. A left-over range between two such ranges in a
+   unit's list used to keep them apart. They are merged now, as they always
+   were where nothing stood between them, and the one padding byte between the
+   two functions gets the last line of the first one, and no function, where
+   it had nothing: 1,266 bytes among the 67.2 million addresses of 348 files
+   that the review asked about, none of them a call site or a function's entry.
+   And one kind of address lost an answer that it had by accident. Where no
+   row of a unit lies at or before an address, libbacktrace reports the unit's
+   file with line 0 and does not look for the function. A left-over row sat at
+   the start of the file's image, so in a unit that had one, EVERY address had
+   "a row before it": the answer was the right function with a line of a
+   discarded one. Without those rows, the addresses in front of a unit's first
+   row get no function and no line, as they always did in a unit without
+   left-over rows. Those are the first bytes of a unit's unlikely code, which
+   the linker puts in front of its other code, where they have no line of their
+   own: the cleanup that calls the exit hook while an exception unwinds, and,
+   with GCC 13, the entry of a catch-all handler. A third independent review
+   counted 1,376 such addresses in a traced yaml-cpp `parse` built by GCC at
+   -O2. The tracer looks an address of that kind up in one place, the site of a
+   catch, and there it showed: on Ubuntu 24.04 (GCC 13.3) the catch line of
+   such a handler read `caught at: function:???` where it had named the line,
+   through the check for a leaked row in `resolve_event_site_location()`, which
+   the left-over row had set off. That function now handles the case itself
+   (see `resolve_site()` under "Key Source Files"), for units with and without
+   left-over rows. What is still lost there is the function for the rule at a
+   catch, which then does nothing; with GCC, whose exit hooks run while an
+   exception unwinds, it has nothing to do there but after a `longjmp`.
+   NOT covered: a range given as an offset from a base address
+   (`DW_RLE_offset_pair`) whose BASE is a discarded section's. Its start is
+   then small but not one of the four values. None of the programs tried had
+   one for a unit or a function: with `-ffunction-sections`, which
+   `--gc-sections` needs to drop single functions, every function section has
+   a range of its own that starts at the section's address. And gold writes
+   some left-over entries with their addend, so that they start at a small
+   value that is none of the four. In one build of the review (GCC at -O2
+   without function sections, linked by gold, position-independent) 382
+   addresses in the area of the file's headers, none of them code, got an
+   answer from such an entry, before and after.
+   A note for whoever measures this again: binutils' `addr2line` and
+   `llvm-addr2line` read GNU ld's left-over entries in a position-independent
+   file the way libbacktrace did, and give a discarded function's line for live
+   code. Of the tools at hand only gdb agrees with the corrected reader there.
+   Pinned by `DiscardedSectionsTest` (unit tests: a made-up range through
+   `add_ranges()`, made-up line number programs through `read_line_program()`)
+   and by `DiscardedSectionTest.RunningFunctionKeepsItsLinesBesideADiscardedOneOfItsUnit`
+   (the rows; the filter for ranges has its unit test alone).
    Seen by an independent review on the way and NOT corrected, all in the
    pinned code as much as in the copy: the zstd reader mis-reads some valid
    frames with very few distinct byte values at some alignments (wrong output,
@@ -1614,6 +1716,7 @@ call-stack-logger/
 |       |-- CMakeLists.txt      # FetchContent download of the pinned commit (SHA-256 checked), the corrected copies of dwarf.c and elf.c, static library cslg_libbacktrace
 |       |-- LICENSE             # libbacktrace's BSD-3-Clause license text
 |       |-- cslg_unit_addrs_overlap.h # Part of the corrected dwarf.c: makes the list of all units' address ranges searchable where they overlap
+|       |-- cslg_discarded_sections.h # Part of the corrected dwarf.c: drops the address ranges and line rows that sections the linker discarded left behind
 |       |-- config/config.h     # Hand-written configuration (replaces the configure script's output)
 |       |-- config/backtrace-supported.h
 |       |-- config/cslg_backtrace_rename.h # cslg_vendored_ prefix for every libbacktrace function (a static link with another copy)
@@ -1642,7 +1745,8 @@ call-stack-logger/
 |   |   |-- test_zlib_inflate.cpp # Tests for the zlib inflater of the vendored libbacktrace (the corrected copy of elf.c)
 |   |   |-- zlib_inflate_hook.c # C file that hands a compressed section to that inflater through libbacktrace's test entry point
 |   |   |-- test_unit_ranges.cpp # Tests for the unit lookup of the vendored libbacktrace where units' address ranges overlap (the corrected copy of dwarf.c)
-|   |   |-- unit_ranges_hook.c  # C file that includes the corrected dwarf.c and asks its own functions which unit an address belongs to
+|   |   |-- unit_ranges_hook.c  # C file that includes the corrected dwarf.c and asks its own functions which unit an address belongs to, and which ranges and line rows its readers keep
+|   |   |-- test_discarded_sections.cpp # Tests for what the vendored libbacktrace's readers keep of the debug information that discarded sections leave behind
 |   |-- integration/
 |       |-- CMakeLists.txt      # Traced programs + integration test runner
 |       |-- traced_program.cpp  # Instrumented single-threaded program for testing
@@ -1656,6 +1760,8 @@ call-stack-logger/
 |       |-- longjmp_traced_program.cpp # Instrumented; longjmp over two frames and out of a retry loop (reconciliation)
 |       |-- hand_called_hooks_traced_program.cpp # Instrumented; calls the two hooks by hand from one place for the nested frames of a script
 |       |-- deep_unwind_traced_program.cpp # Instrumented; recursions 1,000 deep left by an exception and by longjmp (lines beyond the drawn levels, their marks)
+|       |-- first_cold_catch_traced_program.cpp # Instrumented at -O2, LOG_EXCEPTIONS + LOG_ELAPSED; a catch-all handler that is the first code of its compilation unit (GCC 13: no line row at its entry)
+|       |-- first_cold_catch_thrower.cpp # The function that throws for it, in a unit of its own
 |       |-- stray_exit_traced_program.cpp # Instrumented; calls the exit hook for a function that never entered
 |       |-- split_function_traced_program.cpp # Instrumented at -O2; a function GCC splits, whose two hooks pass different callers
 |       |-- exceptions_traced_program.cpp # Instrumented LOG_EXCEPTIONS driver: every kind of non-local exit + markers
@@ -1686,6 +1792,7 @@ call-stack-logger/
 |       |-- discarded_section_traced_program.cpp # Instrumented, position-independent, linked with --gc-sections; main file
 |       |-- discarded_section_plain_caller.cpp # Compiled without debug information: code that no compilation unit describes
 |       |-- discarded_section_unused.cpp # Two functions nothing calls, one very long; the linker discards them and their ranges stay in the debug information
+|       |-- discarded_section_mixed_unit.cpp # One unit with a function that runs and a long one nothing calls, whose line rows stay in the debug information
 |       |-- add_minidebuginfo.sh  # Strips a binary the way Fedora does: MiniDebugInfo (.gnu_debugdata) instead of the symbol table
 |       |-- other_libbacktrace.c # Stand-ins for a second libbacktrace's public functions (abort when called)
 |       |-- damaged_objects_traced_program.cpp # Instrumented; deleted, planted, truncated and malformed plugin copies, FIFOs under debug-file names, addresses in no object
@@ -1931,7 +2038,15 @@ The core implementation. Key functions:
   (`backtrace_syminfo`'s `symval`) equals the line at the byte before the symbol, the
   row leaked, and the site is taken from the first instruction after the call (the
   handler's first statement, resolved to its outermost inline frame), or left without a
-  line when that leaks too. GCC 16 and Clang give the entry the clause's line, so the
+  line when that leaks too. Where NO row covers the entry (the handler is the first
+  code of its compilation unit that has a line, so nothing of the unit lies before
+  it), the site of a catch gets the handler's first statement in the same way:
+  `SiteCall::returns_into_its_handler`, which `on_catch` passes, says that the call at
+  the site returns, so the next instruction is the handler's. The sites of the other
+  events keep their `function:???` there, since the calls behind them do not return
+  and what follows one of them is some other code. Pinned by `FirstColdCatchTest`
+  (GCC 13: `caught at: cold_catch_catcher(int) [clone .cold]:???` without it).
+  GCC 16 and Clang give the entry the clause's line, so the
   check changes nothing there. Found by CI's GCC RelWithDebInfo job on Ubuntu 24.04
   (`LogExceptionsTest.CatchLinesNameTypeMessageAndExactSite`), which still passes with
   the symbol table read through libbacktrace (BFD's walk also counted zero-size and
@@ -2262,6 +2377,21 @@ Test pure/deterministic functions from the include headers:
   before it starts; and 20,000 random layouts of real code with such entries mixed
   in, where an address behind the start of some range of code that no range of code
   covers has to stay unknown. Against the pinned `dwarf.c` nine of the fifteen fail.
+- `test_discarded_sections.cpp` (`DiscardedSectionsTest`, 6 tests) — what the
+  vendored libbacktrace's readers do with the debug information of a discarded
+  section, through two more functions of `unit_ranges_hook.c`. One gives
+  `add_ranges()` a range as a `DW_AT_low_pc` / `DW_AT_high_pc` pair for a file loaded
+  at a given address and reports whether the caller's function received it: a range
+  of code arrives with the load address added (also one that starts at address 2 or
+  at the third-highest address), a range that starts at 0, 1, -1 or -2 does not,
+  loaded at an address or not moved at all. The other runs `read_line_program()` on
+  a line number program the test writes opcode by opcode (set address, special
+  opcode, copy, end of sequence) and returns the rows that were kept: a sequence of
+  code keeps its rows; a sequence at 0 between two sequences of code loses all of
+  its rows, whichever opcode adds them, and the sequences around it keep theirs;
+  the same for 1, -1 and -2, while 2 and -3 are addresses like any other; and each
+  `DW_LNE_set_address` inside a sequence decides for the rows behind it (GCC
+  without the assembler's help writes one per row).
 
 ### Integration Tests (`tests/integration/`)
 
@@ -2308,6 +2438,9 @@ Test pure/deterministic functions from the include headers:
   `cslg_deep_unwind_traced_program_log_exceptions_elapsed` (instrumented; recursions
   1,000 deep left by an exception and by `longjmp`, against the default library and
   the `callstacklogger_log_exceptions_elapsed` variant library),
+  `cslg_first_cold_catch_traced_program_log_exceptions_elapsed` (instrumented at -O2,
+  two source files; a catch-all handler that is the first code of its compilation
+  unit, against the `callstacklogger_log_exceptions_elapsed` variant library),
   `cslg_stray_exit_traced_program`
   (instrumented; calls the exit hook for a function that never entered),
   `cslg_split_function_traced_program` and
@@ -2353,6 +2486,18 @@ Test pure/deterministic functions from the include headers:
   Every one of the 3000 recursion lines must be whole: glyph, name and call site, at
   its own depth, with the depth number from level 257 on and no line longer than half
   the line buffer (2,338 of them had no name before the drawn levels were limited).
+- `FirstColdCatchTest.CatchLineHasItsFileAndLine` — `first_cold_catch_traced_program.cpp`
+  with `first_cold_catch_thrower.cpp`, compiled at -O2 against the LOG_EXCEPTIONS +
+  LOG_ELAPSED variant. `cold_catch_catcher()` is the first function of its file and
+  catches with `catch (...)`; the function that throws is in the other file, so that
+  the handler is the first code of its unit that has a line. The catch line must name
+  the driver's file and the line of the catch clause (the handler is on that line),
+  and the handler's call must sit under the catcher. GCC 13 gives the handler's entry
+  no line of its own: without the case for a site that has no row, the line read
+  `caught at: cold_catch_catcher(int) [clone .cold]:???` there (Ubuntu 24.04, also
+  with the library before the rows of discarded sections were dropped, since this
+  unit has none). GCC 16 and Clang give the entry the clause's line; the test is
+  plain there.
 - `DeepUnwindTest` (1 test, default library) and `DeepUnwindMarksTest` (3 tests,
   LOG_EXCEPTIONS + LOG_ELAPSED variant) — drive `deep_unwind_traced_program.cpp`: a
   recursion 1,000 deep left by an exception, another left by `longjmp`, and a call
@@ -2725,7 +2870,8 @@ Test pure/deterministic functions from the include headers:
   align functions, so a unit's ranges do not merge and the layout does not arise; in
   those builds the test passes either way.
 - `DiscardedSectionTest.CodeWithoutDebugInformationIsNotNamedAfterADiscardedFunction`
-  — `cslg_discarded_section_traced_program` is three source files built with `-fPIE
+  — `cslg_discarded_section_traced_program` is four source files (the fourth belongs
+  to the test below; these are the first three) built with `-fPIE
   -ffunction-sections` and linked with `-pie -Wl,--gc-sections`: the main file with
   debug information, `discarded_section_plain_caller.cpp` without it (`-g0` as a
   source property, behind the target's `-g`), and `discarded_section_unused.cpp` with
@@ -2733,13 +2879,29 @@ Test pure/deterministic functions from the include headers:
   drops both, and their ranges stay in the debug information at address 0, over the
   first bytes of the file's image, where `run_callback()` of the file without debug
   information lies. The test first requires that `nm` no longer lists the long
-  function, then that the trace names `run_callback(void (*)())`, that its two calls
+  function as code (a build with `--coverage` keeps its counters as data symbols
+  named after it, and a check for the name alone failed there, in the configuration
+  of CI's coverage job), then that the trace names `run_callback(void (*)())`, that
+  its two calls
   read `(called from: run_callback(void (*)()):???)`, and that no line contains
   "unused". With a list of unit ranges that takes a discarded section's range for
   code the line read `long_unused(unsigned long)` and the two call sites named
   `discarded_section_unused.cpp`: in all four configurations with the first version
   of `cslg_resolve_unit_addrs_overlap()`, and with GCC without optimization with the
   pinned `dwarf.c` too, where upstream's own pass runs.
+- `DiscardedSectionTest.RunningFunctionKeepsItsLinesBesideADiscardedOneOfItsUnit` —
+  the same program's fourth source file, `discarded_section_mixed_unit.cpp`: one unit
+  with `runs_beside_the_discarded_function()`, which makes sixteen calls back to
+  back, each on a line of its own, and prints the first of those lines; and
+  `long_and_never_called()`, 4,096 inlined copies of a function of two statements on
+  two lines, so that its rows of the line table change line every few bytes for
+  130 KB. The linker discards the long function (the test requires that `nm` no
+  longer lists it), and its rows stay behind at address 0, over the first bytes of
+  the image, where the running function lies. The running function comes first in
+  the file, so where a row of each kind has the same address the discarded one is
+  the later one and wins. Every one of the sixteen calls must name its own line.
+  Against the reader before correction (5), 11 of the 16 named line 59 or 60, the two
+  lines of the inlined function (GCC, default build type).
 - `InlinedWithoutDebugInfoTest.CallsFromInlinedFunctionsSitUnderThem` — the inlined
   driver after `objcopy --strip-debug` (a post-build copy,
   `cslg_traced_test_program_log_exceptions_inlined_without_debug_info`; the test first
@@ -3198,3 +3360,7 @@ The project evolved through these milestones (earliest first):
     inside its indentation, and
     with `LOG_EXCEPTIONS` the mark of such a frame was patched into another line or
     behind the end of the file. A mark is patched only where the line has its glyph.
+    `dwarf.c`'s readers drop the address ranges and the line rows that sections the
+    linker discarded left behind: in a position-independent executable linked with
+    `--gc-sections`, a long discarded function's rows lay between those of a function
+    of the same unit that runs, whose calls then named lines of the discarded one.

@@ -217,19 +217,118 @@ string(CONCAT CSLG_DWARF_OVERLAP_CALL_UPSTREAM
 string(CONCAT CSLG_DWARF_OVERLAP_CALL_CORRECTED
     "  if (!cslg_resolve_unit_addrs_overlap (state, base_address, error_callback,\n"
     "\t\t\t\t\tdata, &addrs_vec))\n")
+# dwarf.c: what discarded sections leave in the debug information. When the
+# linker drops a section (--gc-sections, or the copy of an inline function it
+# did not keep), the function's entry, its address range and its rows of the
+# line table stay in the file, with a fixed value where the section's address
+# was: 0, or 1, -1 or -2 (the header says which linker writes which).
+# libbacktrace reads them like the description of live code. In a
+# position-independent file they then lie over the first bytes of the file's
+# image, and a long discarded function reaches the program's code: a call site
+# in a function of the same unit that runs got a line of the discarded
+# function, in a program with complete debug information.
+#
+# The copy drops them where they are read. For ranges, the pinned
+# add_ranges() is renamed, and cslg_discarded_sections.h, which the copy
+# includes right behind it, defines add_ranges() anew: the pinned function with
+# a filter in front of the caller's callback. That covers the ranges of units
+# and of functions, in every form the three range readers know. For the line
+# table, read_line_program() notes at each DW_LNE_set_address whether the
+# sequence starts at one of those values, and adds no row until the sequence
+# ends.
+set(CSLG_DWARF_RANGES_RENAME_WHERE "The definition of add_ranges()")
+string(CONCAT CSLG_DWARF_RANGES_RENAME_UPSTREAM
+    "static int\n"
+    "add_ranges (struct backtrace_state *state,\n")
+string(CONCAT CSLG_DWARF_RANGES_RENAME_CORRECTED
+    "static int\n"
+    "cslg_add_ranges_unfiltered (struct backtrace_state *state,\n")
+set(CSLG_DWARF_RANGES_INCLUDE_WHERE "The comment in front of find_address_ranges(), behind add_ranges()")
+string(CONCAT CSLG_DWARF_RANGES_INCLUDE_UPSTREAM
+    "/* Find the address range covered by a compilation unit, reading from\n"
+    "   UNIT_BUF and adding values to U.")
+string(CONCAT CSLG_DWARF_RANGES_INCLUDE_CORRECTED
+    "/* add_ranges() with a filter that drops the ranges discarded sections\n"
+    "   left behind, and the check read_line_program() makes for the same\n"
+    "   reason (correction made by call-stack-logger).  */\n"
+    "#include \"${CMAKE_CURRENT_SOURCE_DIR}/cslg_discarded_sections.h\"\n"
+    "\n"
+    "/* Find the address range covered by a compilation unit, reading from\n"
+    "   UNIT_BUF and adding values to U.")
+set(CSLG_DWARF_LINES_STATE_WHERE "The start of read_line_program()")
+string(CONCAT CSLG_DWARF_LINES_STATE_UPSTREAM
+    "  unsigned int disc;\n"
+    "\n"
+    "  address = 0;\n"
+    "  op_index = 0;\n"
+    "  if (hdr->filenames_count > 1)\n")
+string(CONCAT CSLG_DWARF_LINES_STATE_CORRECTED
+    "  unsigned int disc;\n"
+    "  /* Set while the sequence being read starts where a discarded section's\n"
+    "     address was (correction made by call-stack-logger).  */\n"
+    "  int cslg_discarded;\n"
+    "\n"
+    "  cslg_discarded = 0;\n"
+    "  address = 0;\n"
+    "  op_index = 0;\n"
+    "  if (hdr->filenames_count > 1)\n")
+set(CSLG_DWARF_LINES_SPECIAL_WHERE "The special opcode in read_line_program()")
+string(CONCAT CSLG_DWARF_LINES_SPECIAL_UPSTREAM
+    "\t  lineno += hdr->line_base + (int) (op % hdr->line_range);\n"
+    "\t  add_line (state, ddata, address, filename, lineno, disc,\n"
+    "\t\t    line_buf->error_callback, line_buf->data, vec);\n")
+string(CONCAT CSLG_DWARF_LINES_SPECIAL_CORRECTED
+    "\t  lineno += hdr->line_base + (int) (op % hdr->line_range);\n"
+    "\t  if (!cslg_discarded)\n"
+    "\t    add_line (state, ddata, address, filename, lineno, disc,\n"
+    "\t\t      line_buf->error_callback, line_buf->data, vec);\n")
+set(CSLG_DWARF_LINES_END_WHERE "DW_LNE_end_sequence in read_line_program()")
+string(CONCAT CSLG_DWARF_LINES_END_UPSTREAM
+    "\t      address = 0;\n"
+    "\t      op_index = 0;\n"
+    "\t      filename = reset_filename;\n")
+string(CONCAT CSLG_DWARF_LINES_END_CORRECTED
+    "\t      cslg_discarded = 0;\n"
+    "\t      address = 0;\n"
+    "\t      op_index = 0;\n"
+    "\t      filename = reset_filename;\n")
+set(CSLG_DWARF_LINES_ADDRESS_WHERE "DW_LNE_set_address in read_line_program()")
+string(CONCAT CSLG_DWARF_LINES_ADDRESS_UPSTREAM
+    "\t      address = read_address (line_buf, hdr->addrsize);\n"
+    "\t      break;\n")
+string(CONCAT CSLG_DWARF_LINES_ADDRESS_CORRECTED
+    "\t      address = read_address (line_buf, hdr->addrsize);\n"
+    "\t      cslg_discarded = cslg_is_discarded_section_address (address,\n"
+    "\t\t\t\t\t\t\t\t  hdr->addrsize);\n"
+    "\t      break;\n")
+set(CSLG_DWARF_LINES_COPY_WHERE "DW_LNS_copy in read_line_program()")
+string(CONCAT CSLG_DWARF_LINES_COPY_UPSTREAM
+    "\t    case DW_LNS_copy:\n"
+    "\t      add_line (state, ddata, address, filename, lineno, disc,\n"
+    "\t\t\tline_buf->error_callback, line_buf->data, vec);\n")
+string(CONCAT CSLG_DWARF_LINES_COPY_CORRECTED
+    "\t    case DW_LNS_copy:\n"
+    "\t      if (!cslg_discarded)\n"
+    "\t\tadd_line (state, ddata, address, filename, lineno, disc,\n"
+    "\t\t\t  line_buf->error_callback, line_buf->data, vec);\n")
 set(CSLG_LIBBACKTRACE_DWARF_C "${cslg_libbacktrace_BINARY_DIR}/dwarf.c")
 # For tests/unit/unit_ranges_hook.c, which includes the copy to reach the
 # functions around that step.
 set(CSLG_LIBBACKTRACE_CORRECTED_DWARF_C "${CSLG_LIBBACKTRACE_DWARF_C}"
     CACHE INTERNAL "the corrected copy of libbacktrace's dwarf.c that the library compiles")
 string(CONCAT CSLG_DWARF_CHANGES
-    "read_lnct() leaves a file name that is already a complete path as it is, and\n"
+    "read_lnct() leaves a file name that is already a complete path as it is,\n"
     "   build_dwarf_data() resolves overlapping address ranges of compilation units with\n"
-    "   cslg_resolve_unit_addrs_overlap(), which the copy includes.")
+    "   cslg_resolve_unit_addrs_overlap(), which the copy includes, and add_ranges() and\n"
+    "   read_line_program() drop what sections the linker discarded left behind\n"
+    "   (cslg_discarded_sections.h, included as well).")
 cslg_write_corrected_copy(
     "${cslg_libbacktrace_SOURCE_DIR}/dwarf.c" "${CSLG_LIBBACKTRACE_DWARF_C}"
     "${CSLG_DWARF_CHANGES}"
-    CSLG_DWARF_LNCT_JOIN CSLG_DWARF_OVERLAP_INCLUDE CSLG_DWARF_OVERLAP_CALL)
+    CSLG_DWARF_LNCT_JOIN CSLG_DWARF_OVERLAP_INCLUDE CSLG_DWARF_OVERLAP_CALL
+    CSLG_DWARF_RANGES_RENAME CSLG_DWARF_RANGES_INCLUDE
+    CSLG_DWARF_LINES_STATE CSLG_DWARF_LINES_SPECIAL CSLG_DWARF_LINES_END
+    CSLG_DWARF_LINES_ADDRESS CSLG_DWARF_LINES_COPY)
 
 # elf.c: the last bytes of a zlib stream. The inflater for compressed debug
 # sections (-gz=zlib, and the "ZLIB" sections of older toolchains) keeps a bit

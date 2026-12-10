@@ -1286,11 +1286,12 @@ struct EventSite {
 };
 
 NO_INSTRUMENT
-EventSite resolve_event_site(const void* address) {
+EventSite resolve_event_site(const void* address,
+                             instrumentation::SiteCall site_call = instrumentation::SiteCall::does_not_return) {
     EventSite site;
     site.address = address;
     if (address != nullptr) {
-        instrumentation::resolve_site(const_cast<void*>(address), site.location);
+        instrumentation::resolve_site(const_cast<void*>(address), site.location, site_call);
     }
     return site;
 }
@@ -1473,7 +1474,10 @@ bool on_catch(EventType type, const char* what, bool dependent, const void* wrap
     ScopedCancelDisable no_cancel;
     t_in_instrumentation = true;
     try {
-        const EventSite at = resolve_event_site(static_cast<const char*>(wrapper_site) - 1);
+        // The call of __cxa_begin_catch returns into its handler, which the
+        // resolver uses for a landing pad that has no line of its own.
+        const EventSite at = resolve_event_site(static_cast<const char*>(wrapper_site) - 1,
+                                                instrumentation::SiteCall::returns_into_its_handler);
         const char* type_name = exception_type_name(type);
         char buffer[utils::WHAT_TEXT_CAPACITY];
         if (dependent && what == nullptr) {

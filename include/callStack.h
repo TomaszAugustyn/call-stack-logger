@@ -55,6 +55,13 @@ struct ChainFunction;
 struct InlineEnterEvidence;
 struct InlinedCopies;
 
+/// What the call at an exception event's site does when it is over. The call
+/// of __cxa_begin_catch returns, into the handler it belongs to. The calls
+/// behind the other events (__cxa_throw, __cxa_rethrow, std::rethrow_exception,
+/// std::terminate) do not return, and the instruction that follows one of them
+/// is some other code.
+enum class SiteCall { does_not_return, returns_into_its_handler };
+
 struct addressResolver {
 public:
     /// What the resolver knows about one registered object file (an entry of
@@ -144,9 +151,11 @@ public:
     /// `out.caller_filename` / `out.caller_line_number` for `address` (an
     /// instruction address taken verbatim, e.g. a throw site) through the same
     /// memoized lookup call sites use, including its fallback texts. The other
-    /// fields of `out` are left untouched.
+    /// fields of `out` are left untouched. `site_call` says whether the call at
+    /// the site returns (see resolve_event_site_location()).
     NO_INSTRUMENT
-    static void resolve_location(void* address, ResolvedFrameView& out);
+    static void resolve_location(void* address, ResolvedFrameView& out,
+                                 SiteCall site_call = SiteCall::does_not_return);
 
     /// The inline chain at `address`: the base names (function_base_name in
     /// frameReconcile.h) of the functions inlined into each other there,
@@ -330,8 +339,11 @@ private:
     /// covering the address did not leak across a symbol boundary from the code
     /// before it (GCC 13 at -O2 gives a landing pad's entry no location of its
     /// own — see the definition), with the handler's first statement as the
-    /// fallback. Must be called with s_resolver_mutex held.
-    static CachedLocation resolve_event_site_location(void* address, const AddressInfo& address_info);
+    /// fallback. A catch site (`site_call` says that its call returns into the
+    /// handler) that has no row at all gets the handler's first statement as
+    /// well. Must be called with s_resolver_mutex held.
+    static CachedLocation resolve_event_site_location(void* address, const AddressInfo& address_info,
+                                                      SiteCall site_call);
 
     /// Reads the inline chain for `address` (see resolve_inline_chain) — must be
     /// called with s_resolver_mutex held; `address_info` is the address's dladdr()
@@ -544,8 +556,9 @@ bool resolve(void* callee_address, void* caller_address, ResolvedFrameView& out)
 /// verbatim, such as the site of a throw — into `out.caller_filename` /
 /// `out.caller_line_number`, exactly as call sites are resolved (memoized,
 /// with the same fallback texts). Used for the LOG_EXCEPTIONS event lines.
+/// `site_call` is `returns_into_its_handler` for the site of a catch.
 NO_INSTRUMENT
-void resolve_site(void* address, ResolvedFrameView& out);
+void resolve_site(void* address, ResolvedFrameView& out, SiteCall site_call = SiteCall::does_not_return);
 
 /// Demangles an Itanium C++ ABI symbol (a type_info name, a function symbol);
 /// returns the input unchanged when it is not a mangled name.

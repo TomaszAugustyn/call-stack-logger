@@ -762,7 +762,7 @@ addressResolver::CachedName addressResolver::cache_name(std::optional<std::strin
     return cached;
 }
 
-void addressResolver::resolve_location(void* address, ResolvedFrameView& out) {
+void addressResolver::resolve_location(void* address, ResolvedFrameView& out, SiteCall site_call) {
     // Same two-phase shape as resolve_no_unwind(): the cache is consulted under
     // s_resolver_mutex, and on a miss dladdr() runs with the mutex RELEASED (it
     // takes glibc's loader lock — see the lock-order rule in resolve_no_unwind)
@@ -782,7 +782,9 @@ void addressResolver::resolve_location(void* address, ResolvedFrameView& out) {
     std::lock_guard<std::mutex> lock(s_resolver_mutex);
     auto loc_it = location_cache().find(address);
     if (loc_it == location_cache().end()) {
-        loc_it = location_cache().emplace(address, resolve_event_site_location(address, address_info)).first;
+        loc_it = location_cache()
+                         .emplace(address, resolve_event_site_location(address, address_info, site_call))
+                         .first;
     }
     out.caller_filename = &loc_it->second.file;
     out.caller_line_number = loc_it->second.line;
@@ -834,9 +836,40 @@ LineRow outermost_line_row_at(const addressResolver::Lookup& lookup) {
 } // namespace
 
 addressResolver::CachedLocation addressResolver::resolve_event_site_location(void* address,
-                                                                             const AddressInfo& address_info) {
+                                                                             const AddressInfo& address_info,
+                                                                             SiteCall site_call) {
     CachedLocation location = resolve_filename_and_line(address, address_info);
-    if (!location.line || !address_info.valid) {
+    if (!address_info.valid) {
+        return location;
+    }
+    if (!location.line) {
+        // A catch site without any row. The entry of a landing pad that has no
+        // location of its own (see below) is covered by the row of the code
+        // before it, and where nothing of its compilation unit lies before it,
+        // by none: the pad of the first function of a source file that has
+        // unlikely code, which the linker puts in front of the unit's other
+        // code. The site would read "function:???". The call at a catch site
+        // returns into its handler, so the next instruction is the handler's
+        // first statement, the place the case below falls back to as well.
+        // (The other events' calls do not return, and what follows one of them
+        // is some other code; their sites are left as they are.)
+        // Until the rows that discarded sections leave behind were dropped,
+        // such a row, which libbacktrace put at the start of the file's image,
+        // was "the row before" for every address of a unit that had one, and
+        // the case below handled this pad by accident.
+        if (site_call != SiteCall::returns_into_its_handler) {
+            return location;
+        }
+        const ObjectFile* object = ensure_object_loaded(address_info.info, address_info.load_bias);
+        if (object == nullptr) {
+            return location;
+        }
+        const LineRow after_call = outermost_line_row_at(
+                look_up(*object, reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(address) + 1)));
+        if (after_call.line != 0) {
+            location.file = after_call.file;
+            location.line = after_call.line;
+        }
         return location;
     }
     // GCC 13 at -O2 gives the entry of a landing pad no location of its own.
@@ -1183,11 +1216,11 @@ std::optional<ResolvedFrame> resolve(void* callee_address, void* caller_address)
     return std::make_optional(own_frame(view));
 }
 
-void resolve_site(void* address, ResolvedFrameView& out) {
+void resolve_site(void* address, ResolvedFrameView& out, SiteCall site_call) {
     // Same guard as the other entry points (the interposers call this from
     // inside their own guard, so it saves/restores it unchanged).
     TracerScope guard;
-    addressResolver::resolve_location(address, out);
+    addressResolver::resolve_location(address, out, site_call);
 }
 
 std::string demangle_symbol(const char* mangled) {

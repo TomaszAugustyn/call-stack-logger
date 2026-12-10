@@ -180,6 +180,38 @@
   trace of that recursion is half as large (2.7 MB against 5.6 MB). A mark is
   patched only where the tracer found the glyph in the line it wrote. Lines up
   to level 256 are what they were, byte for byte.
+- **A function no longer gets line numbers of a function the linker
+  discarded.** When the linker drops a section (`-ffunction-sections` with
+  `-Wl,--gc-sections`, or the copy of an inline function it did not keep), the
+  debug information that describes the section stays in the file, with a fixed
+  value where the section's address was: 0, 1, -1 or -2, depending on the
+  linker. libbacktrace read it like the description of live code. In a
+  position-independent executable that puts a discarded function at the start
+  of the file's image, and when the function is long, its rows of the line
+  table lie between the rows of a function of the same source file that runs.
+  A call made by the running function then named a line of the discarded one,
+  in a program with complete debug information. A probe with six calls, built
+  twelve ways (GCC and Clang, with and without optimization, linked by GNU ld,
+  gold and lld), had 28 of its 72 call sites wrong, in ten of the twelve
+  builds; now none. It takes a discarded function that is longer than the
+  distance from the start of the file to the code that runs, a few kilobytes
+  in a small program, and a position-independent executable, which Debian's
+  and Ubuntu's compilers build by default and Fedora's do not. Address ranges
+  and line rows that start at one of those four values are now dropped where
+  they are read: `dwarf.c` is compiled from a corrected copy; see
+  `THIRD_PARTY.md`.
+- **With `LOG_EXCEPTIONS`, a catch line has its file and line also where the
+  handler is the first code of its source file** (GCC 13, optimized builds).
+  GCC 13 gives the entry of a catch-all handler no line of its own, and GCC
+  puts handlers with a function's unlikely code, which the linker places in
+  front of the other code. Where nothing of the source file lies before the
+  handler, the debug information has no line for the site of the catch at all,
+  and the line read `caught at: function:???`. The rows of discarded sections,
+  which the change above drops, had hidden this in most programs: they lay
+  before every address of their source file, and the tracer's check for a row
+  that belongs to the code before a handler then found the right line. The
+  site of a catch without a row now takes the handler's first statement, which
+  is where the call at the site returns to.
 
 ## v1.0
 

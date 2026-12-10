@@ -58,12 +58,24 @@ the build tree:
   is taken out, and one that a section the linker discarded left behind (it
   starts at address 0, 1, -1 or -2 plus the load address), which is never used
   to fill a gap. libbacktrace's two functions stay in the copy, unused.
-  Not corrected, in the pinned code as in the copy: such a left-over range can
-  still answer for an address in front of all described code, and the function
-  ranges and line rows that discarded sections leave inside a unit can give
-  code in the first bytes of a position-independent file the line of a
-  function that is not in the program (`--gc-sections` with a long unused
-  function).
+- `dwarf.c` once more: what a section that the linker discarded leaves in the
+  debug information (`--gc-sections`, or the copy of an inline function that
+  was not kept). The function's address range and its rows of the line table
+  stay in the file, with a fixed value where the section's address was: 0
+  (GNU ld, gold, lld), 1 at both ends of an entry of `.debug_ranges` (GNU ld,
+  lld), -1 or -2 (lld when it is told to, or in certain versions). libbacktrace
+  read them like the description of live code and added the load address. In a
+  position-independent file they then lie over the first bytes of the file's
+  image, and a long discarded function reached the program's code: a call site
+  in a function of the same unit that runs got a line of the discarded
+  function, although the debug information was complete. The copy drops such
+  ranges and rows where they are read. `add_ranges()`, through which the
+  ranges of every unit and every function pass, is renamed, and
+  `third_party/libbacktrace/cslg_discarded_sections.h` defines it anew with a
+  filter in front of the caller's function. `read_line_program()` notes at each
+  `DW_LNE_set_address` whether the sequence starts at one of the four values,
+  and adds no row until the sequence ends. Both rest on one fact: no code of a
+  linked program or shared library starts at address 0 or 1 of its file.
 - `elf.c`: `elf_fetch_bits()`, which refills the bit buffer of the zlib
   inflater four bytes at a time, gave up when fewer than four bytes of input
   were left. A valid stream can still need them: when it ends three bytes past

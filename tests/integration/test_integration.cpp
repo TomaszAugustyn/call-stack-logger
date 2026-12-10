@@ -3898,6 +3898,43 @@ TEST(DeepUnwindMarksTest, EventLinesSitAtTheirDepth) {
 }
 
 // ============================================================================
+// A catch whose handler is the first code of its compilation unit
+// (first_cold_catch_traced_program.cpp, compiled at -O2).
+//
+// GCC 13 gives the entry of a catch-all handler, the call of
+// __cxa_begin_catch, no line of its own, and no row of the unit lies before it
+// here: the catch line read "caught at: function:???". The resolver takes the
+// handler's first statement, where that call returns to. In the driver the
+// handler is on the line of its catch clause, which is the line GCC 16 and
+// Clang give the entry itself.
+// ============================================================================
+
+namespace {
+
+class FirstColdCatchTest : public LogExceptionsRunner {
+protected:
+    void SetUp() override { run_driver(FIRST_COLD_CATCH_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH); }
+};
+
+} // namespace
+
+TEST_F(FirstColdCatchTest, CatchLineHasItsFileAndLine) {
+    ASSERT_EQ(site_lines.count("CATCH_LINE"), 1u) << "the driver did not report its catch line";
+    const std::string expected = "first_cold_catch_traced_program.cpp:" + std::to_string(site_lines["CATCH_LINE"]) + ")";
+    int catches = 0;
+    for (const auto& line : trace_lines) {
+        if (line.find("!! catch int  (caught at: ") == std::string::npos) continue;
+        ++catches;
+        EXPECT_NE(line.find(expected), std::string::npos)
+                << "the catch line does not name the line of its catch clause:\n" << line;
+        EXPECT_EQ(line.find("???"), std::string::npos) << line;
+    }
+    EXPECT_EQ(catches, 1) << trace_content;
+    // The call the handler makes sits under the function that caught.
+    EXPECT_EQ(depths_of_function(trace_lines, "cold_catch_marker(int)"), (std::vector<int>{ 2 })) << trace_content;
+}
+
+// ============================================================================
 // Where the resolver's input lives — separate debug files, compressed debug
 // sections, object files that cannot be read, addresses outside every object,
 // and the executable layouts (PIE, non-PIE, stripped). These pin the
@@ -4498,19 +4535,44 @@ TEST(SharedInlineFunctionsTest, CallSitesBehindSharedFunctionsKeepTheirLines) {
 // that treats it like one names run_callback() after the long function that
 // was dropped and gives its two calls a line of that function's source. The
 // name has to come from the symbol table, and the call sites have no line.
-TEST(DiscardedSectionTest, CodeWithoutDebugInformationIsNotNamedAfterADiscardedFunction) {
-    // The fixture has to be what the test is about: the two functions are gone.
+namespace {
+
+// What nm lists for the discarded-section driver.
+std::string symbols_of_the_discarded_section_program() {
     const std::string command = std::string("nm \"") + DISCARDED_SECTION_PROGRAM_PATH + "\"";
     FILE* nm = popen(command.c_str(), "r");
-    ASSERT_NE(nm, nullptr);
+    if (nm == nullptr) return std::string();
     std::string symbols;
     char buffer[4096];
     while (fgets(buffer, sizeof(buffer), nm) != nullptr) {
         symbols += buffer;
     }
     pclose(nm);
-    ASSERT_NE(symbols.find("run_callback"), std::string::npos) << "nm printed no symbols";
-    ASSERT_EQ(symbols.find("long_unused"), std::string::npos) << "the linker kept the unused function";
+    return symbols;
+}
+
+// True when nm lists CODE under a name that contains `name`: a symbol of a
+// text section ("<address> T <symbol>", also t, W and w). The name alone is
+// not enough: a build with --coverage keeps the counters of a function the
+// linker discarded, as data symbols named after it ("__gcov0.<function>").
+bool lists_code_named(const std::string& symbols, const std::string& name) {
+    for (const auto& line : split_lines(symbols)) {
+        const size_t type_at = line.find(' ');
+        if (type_at == std::string::npos || type_at + 2 >= line.size() || line[type_at + 2] != ' ') continue;
+        const char type = line[type_at + 1];
+        if (type != 'T' && type != 't' && type != 'W' && type != 'w') continue;
+        if (line.find(name, type_at + 3) != std::string::npos) return true;
+    }
+    return false;
+}
+
+} // namespace
+
+TEST(DiscardedSectionTest, CodeWithoutDebugInformationIsNotNamedAfterADiscardedFunction) {
+    // The fixture has to be what the test is about: the two functions are gone.
+    const std::string symbols = symbols_of_the_discarded_section_program();
+    ASSERT_TRUE(lists_code_named(symbols, "run_callback")) << "nm printed no symbols";
+    ASSERT_FALSE(lists_code_named(symbols, "long_unused")) << "the linker kept the unused function";
 
     int status = 0;
     std::string out;
@@ -4529,6 +4591,47 @@ TEST(DiscardedSectionTest, CodeWithoutDebugInformationIsNotNamedAfterADiscardedF
     }
     EXPECT_EQ(callers, 1) << content;
     EXPECT_EQ(events, 2) << "the two calls made by code without debug information:\n" << content;
+}
+
+// The same program, another of its source files
+// (discarded_section_mixed_unit.cpp): one compilation unit with a function
+// that runs and a long one that the linker discarded. The long function's rows
+// of the unit's line table stay behind with the address 0 and lie, in a
+// position-independent file, between the rows of the function that runs. Read
+// like rows of code, they give that function's sixteen calls lines of the
+// discarded function: 11 of the 16 in a GCC build without optimization. Every
+// call must name its own line, which the program prints.
+TEST(DiscardedSectionTest, RunningFunctionKeepsItsLinesBesideADiscardedOneOfItsUnit) {
+    const std::string symbols = symbols_of_the_discarded_section_program();
+    ASSERT_TRUE(lists_code_named(symbols, "runs_beside_the_discarded_function")) << "nm printed no symbols";
+    ASSERT_FALSE(lists_code_named(symbols, "long_and_never_called"))
+            << "the linker kept the function that nothing calls";
+
+    int status = 0;
+    std::string out;
+    const std::string content = run_traced_program(DISCARDED_SECTION_PROGRAM_PATH, "", status, out);
+    ASSERT_EQ(status, 0) << out;
+    const std::string tag = "FIRST_CALL_LINE=";
+    const size_t tag_at = out.find(tag);
+    ASSERT_NE(tag_at, std::string::npos) << out;
+    const int first_line = std::atoi(out.c_str() + tag_at + tag.size());
+    ASSERT_GT(first_line, 0) << out;
+
+    std::vector<int> expected;
+    for (int i = 0; i < 16; ++i) {
+        expected.push_back(first_line + i);
+    }
+    // The calls made by the function, in order: on_event() lines whose call
+    // site is in that source file.
+    std::vector<int> called_from;
+    const std::string site = "discarded_section_mixed_unit.cpp:";
+    for (const auto& line : split_lines(content)) {
+        if (line.find("_ on_event()  (called from: ") == std::string::npos) continue;
+        const size_t at = line.find(site);
+        if (at == std::string::npos) continue;
+        called_from.push_back(std::atoi(line.c_str() + at + site.size()));
+    }
+    EXPECT_EQ(called_from, expected) << content;
 }
 
 // A stripped executable with its debug file next to it, made the way the
