@@ -597,14 +597,12 @@ if(CSLG_HAVE_LTO_FIXTURE)
     add_executable(cslg_lto_origin_traced_program lto_origin_traced_program.cpp)
     target_compile_features(cslg_lto_origin_traced_program PRIVATE cxx_std_17)
     target_compile_options(cslg_lto_origin_traced_program PRIVATE -O2 -flto)
-    # The two --undefined options make the linker take the hooks from the
-    # library before it resolves anything else. An object compiled with -flto
-    # does not announce its calls of the hooks: they appear in the code that is
-    # generated at link time, when the library's archive has been searched
-    # already. GNU ld 2.42 (Ubuntu 24.04) then binds them to the C library's
-    # own hooks, which do nothing, and the program runs untraced.
-    target_link_options(cslg_lto_origin_traced_program PRIVATE -O2 -flto
-        -Wl,--undefined=__cyg_profile_func_enter -Wl,--undefined=__cyg_profile_func_exit)
+    # Nothing here asks the linker for the hooks: an object compiled with
+    # -flto does not announce its calls of them, and the program is traced
+    # only because callstacklogger_instrumented requests them
+    # (cslg_require_hooks in the root CMakeLists.txt). The test's first
+    # assertion is about that.
+    target_link_options(cslg_lto_origin_traced_program PRIVATE -O2 -flto)
     target_link_libraries(cslg_lto_origin_traced_program PRIVATE callstacklogger_instrumented)
     cslg_apply_sanitizers(cslg_lto_origin_traced_program)
 endif()

@@ -287,6 +287,27 @@ function(cslg_set_consumer_link_options target)
     endforeach()
 endfunction()
 
+# Attaches, as INTERFACE link options of `target`, a request that the linker
+# take the two hooks from the library even when no object file has asked for
+# them yet. A program built with link-time optimization (-flto) by GCC needs
+# it. Its object files do not list the hooks among the symbols they need: the
+# calls are written when the code is generated, at link time, after the
+# library's archive has been searched. GNU ld 2.42 (Ubuntu 24.04) and gold
+# then bind the calls to the C library's own hooks, which do nothing, and the
+# program runs untraced without a word. GNU ld 2.46 takes them from the
+# archive, and Clang's objects list the hooks, so neither needs the request;
+# it changes nothing there, since an instrumented program links the hooks
+# anyway. Only for the target that instruments a program: one that links the
+# plain library for the on-demand API gets nothing it did not ask for.
+function(cslg_require_hooks target)
+    if(DISABLE_INSTRUMENTATION)
+        return()
+    endif()
+    foreach(symbol IN LISTS CSLG_HOOK_SYMBOLS)
+        target_link_options(${target} INTERFACE "-Wl,--undefined=${symbol}")
+    endforeach()
+endfunction()
+
 # ============================================================================
 # Keeping names and lines through a later strip
 # ============================================================================

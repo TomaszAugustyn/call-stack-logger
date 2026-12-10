@@ -60,6 +60,9 @@ cslg_set_consumer_link_options(callstacklogger)
 #   exclude-file-list so std library headers aren't instrumented)
 # - callstacklogger itself (transitively: include dir, -g, the exported hook
 #   symbols, -ldl, the symbolizer)
+# - a request that the linker take the hooks from the library in any case
+#   (cslg_require_hooks in the root CMakeLists.txt: a program built with -flto
+#   does not ask for them in time)
 #
 # Users integrating via add_subdirectory just do:
 #     target_link_libraries(my_app PRIVATE callstacklogger_instrumented)
@@ -76,6 +79,7 @@ add_library(callstacklogger_instrumented INTERFACE)
 if(NOT DISABLE_INSTRUMENTATION)
     target_compile_options(callstacklogger_instrumented INTERFACE ${INSTRUMENT_FLAGS})
     target_link_libraries(callstacklogger_instrumented INTERFACE callstacklogger)
+    cslg_require_hooks(callstacklogger_instrumented)
 endif()
 
 # Namespace aliases so users can spell the dependency as callstacklogger::…

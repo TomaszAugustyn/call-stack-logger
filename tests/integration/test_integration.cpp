@@ -3951,6 +3951,13 @@ protected:
 
 TEST_F(LtoOriginTest, CallOfAnOutOfLineConstructorSitsUnderIt) {
     using Depths = std::vector<int>;
+    // An object compiled with -flto does not list the hooks among the symbols
+    // it needs. Unless the library's target makes the linker take them, GNU
+    // ld 2.42 and gold bind the calls to the C library's own hooks, which do
+    // nothing, and the trace is empty.
+    ASSERT_FALSE(depths_of_function(trace_lines, "main").empty())
+            << "the program built with -flto was not traced: is it linked with the library's hooks?\n"
+            << trace_content;
     EXPECT_EQ(depths_of_function(trace_lines, "lto_host(int)"), (Depths{ 1, 1, 1 })) << trace_content;
     EXPECT_EQ(depths_of_function(trace_lines, "(anonymous namespace)::LtoSession::LtoSession(int)"),
               (Depths{ 2, 2, 2 }))

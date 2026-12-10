@@ -2334,6 +2334,7 @@ make run                                    # Build and run (generates trace.out
 | `-finstrument-functions` | Enable function entry/exit hooks (user code, both compilers) |
 | `-finstrument-functions-exclude-file-list=...` | Exclude std lib and project headers (GCC only) |
 | `-Wl,--export-dynamic-symbol=<hook>` (×2, +5 interposers with LOG_EXCEPTIONS) | Export the hooks (plugins loaded with `dlopen` bind to them) and the interposed runtime entry points; `-rdynamic` with `CSLG_EXPORT_ALL_SYMBOLS=ON` or a linker without the option |
+| `-Wl,--undefined=<hook>` (×2, through `callstacklogger::instrumented` only) | Make the linker take the two hooks from the library even when no object file has asked for them yet. A program built with GCC's `-flto` has not: the calls are written at link time. GNU ld 2.42 and gold then bound them to glibc's own empty hooks and the program ran untraced (`cslg_require_hooks()` in the root CMakeLists) |
 | `-g` | Debug symbols (DWARF: file and line numbers, inline chains) |
 | `-Wall` | All warnings |
 | `-std=c++17` | C++17 standard (for `std::optional`, structured bindings, etc.) |
@@ -2401,7 +2402,28 @@ The build produces three CMake targets:
 - `callstacklogger_instrumented` (INTERFACE, plus alias `callstacklogger::instrumented`) —
   bundles `INSTRUMENT_FLAGS` (compile-time `-finstrument-functions` plus GCC's
   exclude-file-list) and links `callstacklogger`. **The single target users link to get
-  full tracing.** With `DISABLE_INSTRUMENTATION=ON` it is empty — no flags, no `-g`, no
+  full tracing.** It also asks the linker for the two hooks by name
+  (`-Wl,--undefined=__cyg_profile_func_enter` and `..._exit`, `cslg_require_hooks()` in
+  the root CMakeLists). A program built with GCC's link-time optimization needs that:
+  an object compiled with `-flto` does not list the hooks among the symbols it needs,
+  because the calls are written when the code is generated, at link time, after the
+  library's archive has been searched. GNU ld 2.42 (Ubuntu 24.04) and gold then bind
+  the calls to glibc's own hooks, which do nothing (libc.so.6 exports both), and the
+  program runs untraced without a word. Measured: GCC 16.2 with `-flto` and gold on
+  Fedora 44, no trace line and `U __cyg_profile_func_enter@GLIBC_2.2.5`, 10 lines with
+  the request; the suite's LTO fixture on Ubuntu 24.04 (GCC 13.3, ld 2.42), 21 lines
+  with the request and none when linked again without it. GNU ld 2.46 takes the hooks
+  from the archive by itself, and Clang's objects list them (`-flto` and
+  `-flto=thin`, with ld and with lld), so nothing changes there. The request is on
+  this target ONLY, not on the plain library: README tells users to link
+  `callstacklogger::callstacklogger` on targets that are not to be traced, and a
+  program that links it without calling the API has nothing of the library in it
+  today (17 KB against 2.1 MB in a probe, no startup constructor, with
+  `LOG_EXCEPTIONS` no event lines). That has a price that is not new: a HOST that is
+  not instrumented itself and links the plain library without calling its API has no
+  hooks, so its instrumented plugins bind to glibc's and are not traced; such a host
+  passes the two options itself (README's plugin section). With
+  `DISABLE_INSTRUMENTATION=ON` the target is empty — no flags, no `-g`, no
   exports, no library — so a release build that keeps it in the link line is the same
   binary as one that never linked it (`tests/disabled/` proves it through
   `ctest --build-and-test`: NEEDED libraries, debug sections and exported symbols of
@@ -3182,14 +3204,13 @@ Test pure/deterministic functions from the include headers:
   call of its own. That call must sit under the constructor (depth 3), the host's call
   beside the constructor (depth 2). Before correction (7) the constructor's code had
   no function in the debug information, the parent rule did nothing, and the call sat
-  at depth 4, under `lto_step()`, in the two rounds that jump. The program is linked
-  with `-Wl,--undefined=` for the two hooks. An object compiled with `-flto` does not
-  announce its calls of the hooks (they appear in the code generated at link time),
-  and GNU ld 2.42 on Ubuntu 24.04 then bound them to glibc's own hooks, which do
-  nothing: the program ran untraced and the test had no lines to look at. That is so
-  for any program built with `-flto` and that linker; the library's own link options
-  do not force the hooks in (GNU ld 2.46 on Fedora 44 takes them from the library
-  without help).
+  at depth 4, under `lto_step()`, in the two rounds that jump. The test's first
+  assertion is that the program was traced at all. The fixture's own link options
+  ask for nothing: an object compiled with `-flto` does not announce its calls of the
+  hooks, and the program is traced only because `callstacklogger::instrumented`
+  requests them from the linker (see "Library Targets"). With GNU ld 2.42 on Ubuntu
+  24.04 the test fails at that assertion without the request (GNU ld 2.46 on Fedora
+  44 takes the hooks from the library without help).
 - `InlinedWithoutDebugInfoTest.CallsFromInlinedFunctionsSitUnderThem` — the inlined
   driver after `objcopy --strip-debug` (a post-build copy,
   `cslg_traced_test_program_log_exceptions_inlined_without_debug_info`; the test first
@@ -3681,3 +3702,8 @@ The project evolved through these milestones (earliest first):
     where the comparison by base name had kept a running frame alive by accident, and
     a third review a fourth; the corrections for empty ranges, for the names of
     `-flto` builds and for the catch, named above, are three of them.
+17. A program built with GCC's link-time optimization is traced with every linker
+    (December 2026): `callstacklogger::instrumented` asks the linker for the two hooks
+    by name. An object compiled with `-flto` does not list them, and GNU ld 2.42 and
+    gold bound the calls to glibc's own empty hooks, so the program ran untraced
+    without a message.

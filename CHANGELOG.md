@@ -301,6 +301,20 @@
   `ResolvedFrameView::callee_base_name` is `callee_function`,
   `caller_function_from_debug_info` is `caller_function`, and
   `inline_chain_at()` is `innermost_function_at()`.
+- **A program built with GCC's link-time optimization (`-flto`) is traced with
+  every linker.** An object file compiled with `-flto` does not list the two
+  hooks among the symbols it needs: the calls are written when the code is
+  generated, at link time, after the library's archive has been searched. GNU
+  ld 2.42 (Ubuntu 24.04) and gold then bound the calls to the C library's own
+  hooks, which do nothing, and the program ran untraced without any message.
+  `callstacklogger::instrumented` now asks the linker for the two hooks by name
+  (`-Wl,--undefined=`), so they come from the library whatever the linker.
+  Nothing changes for a program that was traced before: GNU ld 2.46 took the
+  hooks from the library by itself, and Clang's objects list them. The plain
+  target, `callstacklogger::callstacklogger`, does not carry the request, so a
+  program that links it without using it still contains nothing of the library;
+  if you add `-finstrument-functions` yourself and link that target, pass the
+  two options when you build with `-flto` (README, "Available CMake targets").
 
 ## v1.0
 

@@ -319,7 +319,7 @@ information still show their function names, with `:???` for the line.
 
 | Target                             | What it adds to your executable                                                                                                                                                                                      |
 | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `callstacklogger::instrumented`    | `-finstrument-functions` (with GCC's exclude-file-list), `-g`, the exported hook symbols, the library (symbol resolver included), `-ldl`, include path. **Use this for per-call tracing (the common case).**                   |
+| `callstacklogger::instrumented`    | `-finstrument-functions` (with GCC's exclude-file-list), `-g`, the exported hook symbols, a request that the linker take the hooks from the library, the library (symbol resolver included), `-ldl`, include path. **Use this for per-call tracing (the common case).** |
 | `callstacklogger::callstacklogger` | Library only: `-g`, the exported hook symbols, the library, `-ldl`, include path — no `-finstrument-functions`. Use this when you want just the on-demand [`get_call_stack()`](#on-demand-call-stack-capture) API without per-call hooks. |
 
 The exported symbols are the two hooks, `__cyg_profile_func_enter` and
@@ -328,6 +328,16 @@ plus the five interposed runtime entry points with `LOG_EXCEPTIONS`. They are ex
 one by one with `--export-dynamic-symbol`; with a linker that lacks the option (GNU ld
 before binutils 2.35) or with `-DCSLG_EXPORT_ALL_SYMBOLS=ON`, `-rdynamic` exports every
 symbol instead, as releases before v1.0 did.
+
+`callstacklogger::instrumented` also asks the linker for the two hooks by name
+(`-Wl,--undefined=__cyg_profile_func_enter -Wl,--undefined=__cyg_profile_func_exit`).
+A program built with GCC's link-time optimization (`-flto`) needs that. Its object
+files do not list the hooks among the symbols they need, because the calls are
+written when the code is generated, at link time. Some linkers (GNU ld 2.42, which
+Ubuntu 24.04 has, and gold) then bind the calls to the C library's own hooks,
+which do nothing, and the program runs untraced without any message. If you add
+`-finstrument-functions` yourself and link `callstacklogger::callstacklogger`, pass
+the two options as well when you build with `-flto`.
 
 Trace files are opened lazily on each thread's first traced call, so a program
 that links the plain library only for `get_call_stack()` never creates a trace
@@ -369,7 +379,13 @@ Shared libraries loaded at runtime can be traced too: compile them with
 NOT link the library into them — their hooks bind at load time to the host
 executable's exported `__cyg_profile_func_*` symbols.
 
-The host must keep those symbols exported. A link that hides the symbols of static
+The host has the hooks only when something in it asks for them: its own instrumented
+code (through `callstacklogger::instrumented`) or a call of the on-demand API. A host
+that is not instrumented itself and links `callstacklogger::callstacklogger` only so
+that its plugins are traced has none, and the plugins run untraced. Link such a host
+with `-Wl,--undefined=__cyg_profile_func_enter -Wl,--undefined=__cyg_profile_func_exit`.
+
+The host must also keep those symbols exported. A link that hides the symbols of static
 libraries (`-Wl,--exclude-libs,ALL`, or a version script that exports only some names)
 leaves the plugins' hook calls bound to glibc's own `__cyg_profile_func_enter/exit`,
 which do nothing: the plugins' functions are then missing from the trace without any
