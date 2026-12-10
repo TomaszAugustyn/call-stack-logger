@@ -76,6 +76,11 @@ the build tree:
   `DW_LNE_set_address` whether the sequence starts at one of the four values,
   and adds no row until the sequence ends. Both rest on one fact: no code of a
   linked program or shared library starts at address 0 or 1 of its file.
+  The same filter drops a range that covers no address. GCC describes a
+  function that it inlined and then optimized away as an inlined function with
+  an empty range, and in the sorted list of a function's inlined children such
+  an entry hid the inlined function around it from libbacktrace's search: an
+  address behind it was reported as lying in the function around both.
 - `elf.c`: `elf_fetch_bits()`, which refills the bit buffer of the zlib
   inflater four bytes at a time, gave up when fewer than four bytes of input
   were left. A valid stream can still need them: when it ends three bytes past

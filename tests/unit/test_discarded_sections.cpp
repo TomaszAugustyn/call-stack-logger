@@ -146,6 +146,22 @@ TEST(DiscardedSectionsTest, RangeOfADiscardedSectionIsDropped) {
     }
 }
 
+// A range that covers no address is not handed on either: an empty one, which
+// is how the compiler describes an inlined function that it optimized away,
+// and one that ends before it starts. In the sorted list of a function's
+// inlined children an empty range hid the inlined function around it. A range
+// of a single byte is a range like any other.
+TEST(DiscardedSectionsTest, RangeThatCoversNothingIsDropped) {
+    for (const std::uintptr_t load_address : { LOADED_AT, NOT_MOVED }) {
+        EXPECT_EQ(range_as_read(0x1040, 0x1040, load_address).kept, 0) << "load address " << load_address;
+        EXPECT_EQ(range_as_read(0x1040, 0x1030, load_address).kept, 0);
+        const AsRead one_byte = range_as_read(0x1040, 0x1041, load_address);
+        EXPECT_EQ(one_byte.kept, 1);
+        EXPECT_EQ(one_byte.low, load_address + 0x1040);
+        EXPECT_EQ(one_byte.high, load_address + 0x1041);
+    }
+}
+
 // A sequence of the line table that describes code keeps its rows, with the
 // load address added.
 TEST(DiscardedSectionsTest, LineSequenceOfCodeKeepsItsRows) {

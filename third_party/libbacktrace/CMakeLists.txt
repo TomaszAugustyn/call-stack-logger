@@ -236,6 +236,11 @@ string(CONCAT CSLG_DWARF_OVERLAP_CALL_CORRECTED
 # table, read_line_program() notes at each DW_LNE_set_address whether the
 # sequence starts at one of those values, and adds no row until the sequence
 # ends.
+#
+# The same filter drops a range that is empty or ends before it starts. An
+# inlined function that the compiler optimized away has such a range, and in
+# the sorted list of a function's inlined children it hid the inlined function
+# around it from the search (the header explains).
 set(CSLG_DWARF_RANGES_RENAME_WHERE "The definition of add_ranges()")
 string(CONCAT CSLG_DWARF_RANGES_RENAME_UPSTREAM
     "static int\n"

@@ -39,7 +39,20 @@
    (its check_line_address).  The filters rest on one fact: no code of a
    linked program or shared library starts at address 0 or 1 of its file.  In
    a position-independent file the ELF header lies there, and a file linked
-   to a fixed address starts far above it.  */
+   to a fixed address starts far above it.
+
+   A range that is EMPTY is dropped in the same place, for a reason of its
+   own.  The compiler describes a function that it inlined and then optimized
+   away entirely (a constructor that only stores a number) as an inlined
+   function whose range ends where it starts.  Such an entry covers no
+   address, but it can hide one: libbacktrace keeps the functions inlined into
+   a function in a list sorted by start, and report_inlined_functions() looks
+   at the last entry that starts at or before the address and at earlier ones
+   with the same start, no further.  When the empty range lies inside the
+   range of another inlined function, the search stops at it for every address
+   behind it and reports no inlined function there, so the address is said to
+   lie in the function around both.  A range that ends before it starts is
+   dropped with it.  */
 
 /* True when LOW is where a discarded section's range starts.  LOW is an
    address as libbacktrace keeps it, with the load address added; ZERO is the
@@ -79,9 +92,10 @@ struct cslg_range_filter
   uintptr_t zero;
 };
 
-/* Passes a range of code on and drops one that a discarded section left
-   behind.  Called by cslg_add_ranges_unfiltered() in place of the function
-   the caller of add_ranges() gave.  */
+/* Passes a range of code on.  Drops a range that a discarded section left
+   behind, and a range that covers no address: one that is empty, or that ends
+   before it starts.  Called by cslg_add_ranges_unfiltered() in place of the
+   function the caller of add_ranges() gave.  */
 
 static int
 cslg_add_range_of_code (struct backtrace_state *state, void *rdata,
@@ -91,7 +105,8 @@ cslg_add_range_of_code (struct backtrace_state *state, void *rdata,
 {
   struct cslg_range_filter *filter = (struct cslg_range_filter *) rdata;
 
-  if (cslg_starts_at_discarded_section (lowpc, filter->zero))
+  if (cslg_starts_at_discarded_section (lowpc, filter->zero)
+      || highpc <= lowpc)
     return 1;
   return filter->add_range (state, filter->rdata, lowpc, highpc,
 			    error_callback, data, vec);

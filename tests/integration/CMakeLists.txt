@@ -454,6 +454,27 @@ target_link_libraries(cslg_first_cold_catch_traced_program_log_exceptions_elapse
     callstacklogger_log_exceptions_elapsed)
 cslg_apply_sanitizers(cslg_first_cold_catch_traced_program_log_exceptions_elapsed)
 
+# Empty-range driver: an inlined function with a call of its own, and beside
+# it in the debug information an inlined constructor whose address range is
+# empty and lies inside the first one's range. libbacktrace's search for the
+# inlined function at an address stopped at the empty entry, and the call site
+# was reported as lying in the function around both (see EmptyRangeTest). At
+# -O2 and built twice, like the drivers above.
+add_executable(cslg_empty_range_traced_program empty_range_traced_program.cpp)
+target_compile_features(cslg_empty_range_traced_program PRIVATE cxx_std_17)
+target_compile_options(cslg_empty_range_traced_program PRIVATE -O2)
+target_link_libraries(cslg_empty_range_traced_program PRIVATE callstacklogger_instrumented)
+cslg_apply_sanitizers(cslg_empty_range_traced_program)
+
+add_executable(cslg_empty_range_traced_program_log_exceptions_elapsed
+    empty_range_traced_program.cpp)
+target_compile_features(cslg_empty_range_traced_program_log_exceptions_elapsed PRIVATE cxx_std_17)
+target_compile_options(cslg_empty_range_traced_program_log_exceptions_elapsed PRIVATE
+    ${INSTRUMENT_FLAGS} -O2)
+target_link_libraries(cslg_empty_range_traced_program_log_exceptions_elapsed PRIVATE
+    callstacklogger_log_exceptions_elapsed)
+cslg_apply_sanitizers(cslg_empty_range_traced_program_log_exceptions_elapsed)
+
 # The split-function driver (see above) against the LOG_EXCEPTIONS +
 # LOG_ELAPSED variant.
 add_executable(cslg_split_function_traced_program_log_exceptions_elapsed
@@ -724,6 +745,8 @@ target_compile_definitions(cslg_integration_tests PRIVATE
     DEEP_UNWIND_PROGRAM_PATH="$<TARGET_FILE:cslg_deep_unwind_traced_program>"
     DEEP_UNWIND_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH="$<TARGET_FILE:cslg_deep_unwind_traced_program_log_exceptions_elapsed>"
     FIRST_COLD_CATCH_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH="$<TARGET_FILE:cslg_first_cold_catch_traced_program_log_exceptions_elapsed>"
+    EMPTY_RANGE_PROGRAM_PATH="$<TARGET_FILE:cslg_empty_range_traced_program>"
+    EMPTY_RANGE_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH="$<TARGET_FILE:cslg_empty_range_traced_program_log_exceptions_elapsed>"
     STRAY_EXIT_PROGRAM_PATH="$<TARGET_FILE:cslg_stray_exit_traced_program>"
     SPLIT_FUNCTION_PROGRAM_PATH="$<TARGET_FILE:cslg_split_function_traced_program>"
     SPLIT_FUNCTION_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH="$<TARGET_FILE:cslg_split_function_traced_program_log_exceptions_elapsed>"

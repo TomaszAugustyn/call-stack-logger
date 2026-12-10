@@ -3782,6 +3782,76 @@ TEST(SplitFunctionMarksTest, EveryLineHasItsDurationAndNoMark) {
 }
 
 // ============================================================================
+// An inlined function whose call site lies behind the empty address range of
+// another inlined function (empty_range_traced_program.cpp, compiled at -O2).
+//
+// empty_load() inlines empty_convert(), which calls empty_leaf(). The
+// constructor of empty_convert()'s argument is inlined too and optimized away,
+// and GCC describes it with an empty address range inside the range of the
+// inlined empty_convert(). libbacktrace's search for the inlined function at an
+// address stopped at that entry, the call site of empty_leaf() was reported as
+// lying in empty_load(), and the tracer reclaimed the record of
+// empty_convert() while it ran: marked as left by a jump, empty_leaf() drawn
+// beside it. The resolver now drops an empty range when it reads it.
+// ============================================================================
+
+namespace {
+
+class EmptyRangeRunner : public LogExceptionsRunner {
+protected:
+    // The tree, the same in every build of the driver: two calls of
+    // empty_load(), four rounds each.
+    void expect_every_call_at_its_depth() const {
+        using Depths = std::vector<int>;
+        const Depths eight_at_2(8, 2);
+        const Depths eight_at_3(8, 3);
+        EXPECT_EQ(depths_of_function(trace_lines, "empty_load(EmptyOuter)"), (Depths{ 1, 1 })) << trace_content;
+        EXPECT_EQ(depths_of_function(trace_lines, "empty_convert(EmptyInner)"), eight_at_2) << trace_content;
+        EXPECT_EQ(depths_of_function(trace_lines, "empty_small(int)"), eight_at_3) << trace_content;
+        EXPECT_EQ(depths_of_function(trace_lines, "empty_leaf(int)"), eight_at_3)
+                << "empty_leaf() was drawn beside the function that called it:\n" << trace_content;
+        EXPECT_EQ(depths_of_function(trace_lines, "empty_marker(int)"), (Depths{ 2, 2, 2, 2, 2, 2, 2, 2, 1 }))
+                << trace_content;
+    }
+};
+
+class EmptyRangeTest : public EmptyRangeRunner {
+protected:
+    void SetUp() override { run_driver(EMPTY_RANGE_PROGRAM_PATH); }
+};
+
+class EmptyRangeMarksTest : public EmptyRangeRunner {
+protected:
+    void SetUp() override { run_driver(EMPTY_RANGE_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH); }
+};
+
+} // namespace
+
+TEST_F(EmptyRangeTest, EveryCallSitsAtItsDepthInTheDefaultBuild) {
+    expect_every_call_at_its_depth();
+}
+
+TEST_F(EmptyRangeMarksTest, EveryCallSitsAtItsDepth) {
+    expect_every_call_at_its_depth();
+}
+
+// Nothing throws or jumps in the driver: no line may be marked, and every line
+// carries the duration its own exit hook measured.
+TEST_F(EmptyRangeMarksTest, NoLineIsMarked) {
+    int entries = 0;
+    for (const auto& line : trace_lines) {
+        if (line.find("(called from:") == std::string::npos) continue;
+        ++entries;
+        if (count_indentation_depth(line) > 0) {
+            EXPECT_EQ(tree_glyph_of(line), '|') << "a frame that returned was marked:\n" << line;
+        }
+        EXPECT_EQ(line.find("pending"), std::string::npos) << "an exit hook did not patch its line:\n" << line;
+        EXPECT_EQ(line.find("unwound"), std::string::npos) << line;
+    }
+    EXPECT_EQ(entries, 36) << trace_content;
+}
+
+// ============================================================================
 // Frames deeper than the tree is drawn, left without their exit hooks: a
 // recursion 1,000 deep left by an exception, another by longjmp
 // (deep_unwind_traced_program.cpp).

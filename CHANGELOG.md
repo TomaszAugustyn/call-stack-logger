@@ -212,6 +212,25 @@
   that belongs to the code before a handler then found the right line. The
   site of a catch without a row now takes the handler's first statement, which
   is where the call at the site returns to.
+- **A call made by an inlined function is drawn under it also where GCC left an
+  empty entry beside it.** When GCC inlines a function and then optimizes it
+  away entirely (a constructor that only stores a number), the debug
+  information still lists it, as an inlined function whose address range is
+  empty. libbacktrace looks for the inlined function at an address in a sorted
+  list, at the last entry that starts at or before the address, and gave up
+  when that entry did not cover it. Where the empty entry lay inside the range
+  of another inlined function, the search stopped at it for every address
+  behind it, and a call site there was reported as lying in the function
+  around both, with the right file and line. The tracer took that function for
+  the calling frame's parent and reclaimed the record of the inlined function
+  while it ran: its callee was drawn beside it, and with `LOG_EXCEPTIONS` its
+  line was marked `~_` and lost its duration. In the suite's new driver, 8 of
+  36 lines were marked and 8 more sat one level too shallow. In programs built
+  by GCC at `RelWithDebInfo`, 43 of the 15,961 call sites of yaml-cpp's `parse`
+  tool and 20 of the 22,150 of spdlog's example named the function around the
+  inlined one; none in the same programs built by Clang, or by GCC without
+  optimization. A range that covers no address is now dropped where it is
+  read.
 
 ## v1.0
 

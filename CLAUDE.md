@@ -424,6 +424,39 @@ Address resolution happens in stages (implemented in `src/callStack.cpp`):
    `add_ranges()`, made-up line number programs through `read_line_program()`)
    and by `DiscardedSectionTest.RunningFunctionKeepsItsLinesBesideADiscardedOneOfItsUnit`
    (the rows; the filter for ranges has its unit test alone).
+   (6) The filter of `add_ranges()` also drops a range that covers no address:
+   one that is empty, or that ends before it starts.
+   `report_inlined_functions()` finds the function inlined at an address in a
+   function's list of inlined children, sorted by start address, the way the
+   units are searched: it takes the last entry that starts at or before the
+   address, looks at earlier ones only when they have the same start, and
+   gives up when none of them covers the address. GCC describes a function
+   that it inlined and then optimized away entirely (a constructor that only
+   stores a number) as an inlined function whose range ends where it starts.
+   Such an entry covers nothing. But where it lies inside the range of another
+   inlined function, it is the last entry at or before every address behind
+   it, and the search stopped there: for the rest of the other function's
+   range no inlined function was reported, and a call site in it was said to
+   lie in the function around both, with the right file and line. The tracer
+   takes that function for the calling frame's parent (the parent rule under
+   "Inline chains"), so it reclaimed the record of the inlined function while
+   it ran: the callee was drawn beside it, and with LOG_EXCEPTIONS its line
+   read `[~ unwound ] ~_`. Dropped where it is read, the entry hides nothing.
+   How often: counted as the call sites whose innermost function changes with
+   the correction, in traced programs built by GCC at RelWithDebInfo: 43 of
+   15,961 in yaml-cpp's `parse` (37 in inlined functions of the standard
+   library, 4 in a function of yaml-cpp that is inlined into another one, 2 in
+   the tracer's own copy of libbacktrace) and 20 of 22,150 in spdlog's example
+   (18 and 2, none in spdlog's own functions). None in the same programs built
+   by Clang, none in `parse` built by GCC without optimization, and no call
+   site got another file or line. The traces of those programs did not change:
+   with GCC the standard library's functions have no records, and none of the
+   runs made a traced call from one of the four places. A unit's empty
+   range was taken out before already, by the function of (4). The second
+   independent review found this through a generated program in which the
+   function around both happened to have the inlined function's base name.
+   Pinned by `DiscardedSectionsTest.RangeThatCoversNothingIsDropped` and by
+   `EmptyRangeTest` / `EmptyRangeMarksTest`.
    Seen by an independent review on the way and NOT corrected, all in the
    pinned code as much as in the copy: the zstd reader mis-reads some valid
    frames with very few distinct byte values at some alignments (wrong output,
@@ -1716,7 +1749,7 @@ call-stack-logger/
 |       |-- CMakeLists.txt      # FetchContent download of the pinned commit (SHA-256 checked), the corrected copies of dwarf.c and elf.c, static library cslg_libbacktrace
 |       |-- LICENSE             # libbacktrace's BSD-3-Clause license text
 |       |-- cslg_unit_addrs_overlap.h # Part of the corrected dwarf.c: makes the list of all units' address ranges searchable where they overlap
-|       |-- cslg_discarded_sections.h # Part of the corrected dwarf.c: drops the address ranges and line rows that sections the linker discarded left behind
+|       |-- cslg_discarded_sections.h # Part of the corrected dwarf.c: drops the address ranges and line rows that sections the linker discarded left behind, and ranges that cover no address
 |       |-- config/config.h     # Hand-written configuration (replaces the configure script's output)
 |       |-- config/backtrace-supported.h
 |       |-- config/cslg_backtrace_rename.h # cslg_vendored_ prefix for every libbacktrace function (a static link with another copy)
@@ -1793,6 +1826,7 @@ call-stack-logger/
 |       |-- discarded_section_plain_caller.cpp # Compiled without debug information: code that no compilation unit describes
 |       |-- discarded_section_unused.cpp # Two functions nothing calls, one very long; the linker discards them and their ranges stay in the debug information
 |       |-- discarded_section_mixed_unit.cpp # One unit with a function that runs and a long one nothing calls, whose line rows stay in the debug information
+|       |-- empty_range_traced_program.cpp # Instrumented at -O2; an inlined function whose call site lies behind the empty address range of an inlined constructor
 |       |-- add_minidebuginfo.sh  # Strips a binary the way Fedora does: MiniDebugInfo (.gnu_debugdata) instead of the symbol table
 |       |-- other_libbacktrace.c # Stand-ins for a second libbacktrace's public functions (abort when called)
 |       |-- damaged_objects_traced_program.cpp # Instrumented; deleted, planted, truncated and malformed plugin copies, FIFOs under debug-file names, addresses in no object
@@ -2377,7 +2411,7 @@ Test pure/deterministic functions from the include headers:
   before it starts; and 20,000 random layouts of real code with such entries mixed
   in, where an address behind the start of some range of code that no range of code
   covers has to stay unknown. Against the pinned `dwarf.c` nine of the fifteen fail.
-- `test_discarded_sections.cpp` (`DiscardedSectionsTest`, 6 tests) — what the
+- `test_discarded_sections.cpp` (`DiscardedSectionsTest`, 7 tests) — what the
   vendored libbacktrace's readers do with the debug information of a discarded
   section, through two more functions of `unit_ranges_hook.c`. One gives
   `add_ranges()` a range as a `DW_AT_low_pc` / `DW_AT_high_pc` pair for a file loaded
@@ -2391,7 +2425,10 @@ Test pure/deterministic functions from the include headers:
   its rows, whichever opcode adds them, and the sequences around it keep theirs;
   the same for 1, -1 and -2, while 2 and -3 are addresses like any other; and each
   `DW_LNE_set_address` inside a sequence decides for the rows behind it (GCC
-  without the assembler's help writes one per row).
+  without the assembler's help writes one per row). The seventh test is about
+  ranges that cover no address: an empty one and one that ends before it starts
+  are not handed on, loaded at an address or not moved, and a range of one byte
+  is.
 
 ### Integration Tests (`tests/integration/`)
 
@@ -2441,6 +2478,10 @@ Test pure/deterministic functions from the include headers:
   `cslg_first_cold_catch_traced_program_log_exceptions_elapsed` (instrumented at -O2,
   two source files; a catch-all handler that is the first code of its compilation
   unit, against the `callstacklogger_log_exceptions_elapsed` variant library),
+  `cslg_empty_range_traced_program` and
+  `cslg_empty_range_traced_program_log_exceptions_elapsed` (instrumented at -O2; an
+  inlined function behind the empty address range of an inlined constructor, against
+  the default library and that variant library),
   `cslg_stray_exit_traced_program`
   (instrumented; calls the exit hook for a function that never entered),
   `cslg_split_function_traced_program` and
@@ -2902,6 +2943,20 @@ Test pure/deterministic functions from the include headers:
   the later one and wins. Every one of the sixteen calls must name its own line.
   Against the reader before correction (5), 11 of the 16 named line 59 or 60, the two
   lines of the inlined function (GCC, default build type).
+- `EmptyRangeTest` (1 test, default library) and `EmptyRangeMarksTest` (2 tests,
+  LOG_EXCEPTIONS + LOG_ELAPSED variant) — drive `empty_range_traced_program.cpp`,
+  compiled at -O2. `empty_load()` inlines `empty_convert()`, which calls
+  `empty_leaf()`; the argument of `empty_convert()` is built by a constructor that
+  only stores a number, which GCC inlines, optimizes away and describes with an empty
+  address range inside the range of the inlined `empty_convert()`. Nothing throws or
+  jumps. Both fixtures assert the depth of every call: `empty_leaf()` under
+  `empty_convert()`, eight times. The marks fixture asserts that none of the 36 lines
+  is marked and none stayed `[  pending ]`. Against the reader before correction (6),
+  with GCC, the eight lines of `empty_convert()` read `[~ unwound ] ~_` and the eight
+  of `empty_leaf()` sat beside them. The try block and the depth count the driver
+  keeps are there for the shape of the compiled code: without them GCC 16 puts the
+  empty range at the very start of the other one, where it hides nothing. Clang
+  writes no such entry; the driver is plain there.
 - `InlinedWithoutDebugInfoTest.CallsFromInlinedFunctionsSitUnderThem` — the inlined
   driver after `objcopy --strip-debug` (a post-build copy,
   `cslg_traced_test_program_log_exceptions_inlined_without_debug_info`; the test first
@@ -3354,8 +3409,8 @@ The project evolved through these milestones (earliest first):
     versions were worse than the code before (ranges that discarded sections leave in
     the debug information of a position-independent file, hooks called by hand from one
     place); both were corrected before the changes went in, and each has a test.
-16. Weaknesses that the same review met in old and new code alike, each with a fix of
-    its own (December 2026). The tree is drawn for 256 levels and a deeper line
+16. Weaknesses that the same review, and a second one of the fixes for them, met in old
+    and new code alike, each with a fix of its own (December 2026). The tree is drawn for 256 levels and a deeper line
     carries its depth as a number: a line deeper than about 660 levels had ended
     inside its indentation, and
     with `LOG_EXCEPTIONS` the mark of such a frame was patched into another line or
@@ -3364,3 +3419,6 @@ The project evolved through these milestones (earliest first):
     linker discarded left behind: in a position-independent executable linked with
     `--gc-sections`, a long discarded function's rows lay between those of a function
     of the same unit that runs, whose calls then named lines of the discarded one.
+    They also drop a range that covers no address: GCC describes an inlined function
+    that it optimized away with an empty range, and such an entry hid the inlined
+    function around it, so that a call made there was drawn beside its caller.
