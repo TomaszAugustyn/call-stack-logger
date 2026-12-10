@@ -457,6 +457,35 @@ Address resolution happens in stages (implemented in `src/callStack.cpp`):
    function around both happened to have the inlined function's base name.
    Pinned by `DiscardedSectionsTest.RangeThatCoversNothingIsDropped` and by
    `EmptyRangeTest` / `EmptyRangeMarksTest`.
+   (7) `read_referenced_name()`: a function's name behind two references. An
+   entry of the debug information that has no name of its own refers to the
+   entry that has it with `DW_AT_abstract_origin` (an inlined or out-of-line
+   copy refers to the function's abstract entry). `read_referenced_name()`
+   reads the name from the entry referred to and, through
+   `DW_AT_specification`, from the declaration that one names. It did not go
+   on when the entry referred to has a `DW_AT_abstract_origin` of its own. GCC
+   writes such chains when it optimizes at link time (`-flto`): the entry of
+   the code, in the unit the link step writes, refers to the entry of the same
+   function in the unit the compilation wrote, and that one refers to the
+   abstract entry, whose declaration has the name. For a function with a
+   linkage name the entry in between carries it. A constructor or destructor
+   of a type with internal linkage has none (GCC writes no linkage name for
+   it), so its out-of-line code had no name: `backtrace_pcinfo()` reported its
+   file and line with no function, where `llvm-dwarfdump` prints the name. The
+   tracer then named the frame's record from the symbol table and had no
+   function for the call sites and catch sites inside that code. The parent
+   rule and the rule at a catch knew nothing there, and a function that was
+   inlined into such a constructor and left by `longjmp` kept its record until
+   the constructor returned (the driver below: the constructor's next call one
+   level too deep). The copy follows `DW_AT_abstract_origin` there the way it
+   follows `DW_AT_specification`: one text replacement, a second `case`. The
+   recursion is the one the function had for `DW_AT_specification` already; a
+   chain that refers back to itself, in a damaged file, would not end, there
+   as here. A third independent review found it. Its check of twenty builds of
+   one source found code without a name only with `g++ -O2 -flto`: the
+   constructor and the destructor of a type in an anonymous namespace, and
+   `std::function`'s constructor for a local lambda; none in yaml-cpp built
+   that way. Pinned by `LtoOriginTest` (GCC only).
    Seen by an independent review on the way and NOT corrected, all in the
    pinned code as much as in the copy: the zstd reader mis-reads some valid
    frames with very few distinct byte values at some alignments (wrong output,
@@ -1827,6 +1856,7 @@ call-stack-logger/
 |       |-- discarded_section_unused.cpp # Two functions nothing calls, one very long; the linker discards them and their ranges stay in the debug information
 |       |-- discarded_section_mixed_unit.cpp # One unit with a function that runs and a long one nothing calls, whose line rows stay in the debug information
 |       |-- empty_range_traced_program.cpp # Instrumented at -O2; an inlined function whose call site lies behind the empty address range of an inlined constructor
+|       |-- lto_origin_traced_program.cpp # Instrumented, -O2 -flto, GCC only; an out-of-line constructor of a type with internal linkage, whose name is two references away in the debug information
 |       |-- add_minidebuginfo.sh  # Strips a binary the way Fedora does: MiniDebugInfo (.gnu_debugdata) instead of the symbol table
 |       |-- other_libbacktrace.c # Stand-ins for a second libbacktrace's public functions (abort when called)
 |       |-- damaged_objects_traced_program.cpp # Instrumented; deleted, planted, truncated and malformed plugin copies, FIFOs under debug-file names, addresses in no object
@@ -2482,6 +2512,8 @@ Test pure/deterministic functions from the include headers:
   `cslg_empty_range_traced_program_log_exceptions_elapsed` (instrumented at -O2; an
   inlined function behind the empty address range of an inlined constructor, against
   the default library and that variant library),
+  `cslg_lto_origin_traced_program` (instrumented, compiled and linked with `-O2 -flto`;
+  built only by GCC and where CMake finds link-time optimization supported),
   `cslg_stray_exit_traced_program`
   (instrumented; calls the exit hook for a function that never entered),
   `cslg_split_function_traced_program` and
@@ -2957,6 +2989,22 @@ Test pure/deterministic functions from the include headers:
   keeps are there for the shape of the compiled code: without them GCC 16 puts the
   empty range at the very start of the other one, where it hides nothing. Clang
   writes no such entry; the driver is plain there.
+- `LtoOriginTest.CallOfAnOutOfLineConstructorSitsUnderIt` — `lto_origin_traced_program.cpp`,
+  compiled and linked by GCC with `-O2 -flto` (with Clang, or where CMake's
+  `check_ipo_supported` says no, the test skips). `LtoSession`, a type in an anonymous
+  namespace, has a constructor that is not inlined. It calls `lto_step()`, which is
+  inlined into it and leaves by `longjmp` in two of three rounds, and then makes a
+  call of its own. That call must sit under the constructor (depth 3), the host's call
+  beside the constructor (depth 2). Before correction (7) the constructor's code had
+  no function in the debug information, the parent rule did nothing, and the call sat
+  at depth 4, under `lto_step()`, in the two rounds that jump. The program is linked
+  with `-Wl,--undefined=` for the two hooks. An object compiled with `-flto` does not
+  announce its calls of the hooks (they appear in the code generated at link time),
+  and GNU ld 2.42 on Ubuntu 24.04 then bound them to glibc's own hooks, which do
+  nothing: the program ran untraced and the test had no lines to look at. That is so
+  for any program built with `-flto` and that linker; the library's own link options
+  do not force the hooks in (GNU ld 2.46 on Fedora 44 takes them from the library
+  without help).
 - `InlinedWithoutDebugInfoTest.CallsFromInlinedFunctionsSitUnderThem` — the inlined
   driver after `objcopy --strip-debug` (a post-build copy,
   `cslg_traced_test_program_log_exceptions_inlined_without_debug_info`; the test first
@@ -3422,3 +3470,6 @@ The project evolved through these milestones (earliest first):
     They also drop a range that covers no address: GCC describes an inlined function
     that it optimized away with an empty range, and such an entry hid the inlined
     function around it, so that a call made there was drawn beside its caller.
+    And they follow a second reference to a function's name: with GCC's `-flto` the
+    constructor of a type with internal linkage had none, and the tracer knew no
+    parent for the calls it makes.

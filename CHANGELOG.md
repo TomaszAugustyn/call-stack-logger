@@ -231,6 +231,18 @@
   inlined one; none in the same programs built by Clang, or by GCC without
   optimization. A range that covers no address is now dropped where it is
   read.
+- **With GCC's link-time optimization (`-flto`), the constructor or destructor
+  of a type with internal linkage has its name in the debug information.** In
+  such a build the debug information of a function's code reaches the
+  function's name through two references, and libbacktrace followed one. A
+  function with a linkage name has it at the first. A constructor or
+  destructor of a type in an anonymous namespace has none, so its code had a
+  file and a line and no function. The tracer finds the parent of a call by
+  the function its call site lies in, and for the calls of such a constructor
+  it found none: when a function that was inlined into the constructor had
+  left by `longjmp`, the constructor's next call was drawn under the frame
+  that had been left. The reader now follows the second reference
+  (`THIRD_PARTY.md`).
 
 ## v1.0
 

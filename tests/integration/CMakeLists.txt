@@ -547,6 +547,33 @@ if(CSLG_HAVE_ZSTD_DEBUG_SECTIONS)
 endif()
 cslg_apply_sanitizers(cslg_debug_objects_traced_program)
 
+# LTO-origin driver: optimized at link time, which makes GCC write the debug
+# information of a function's code with two references between it and the
+# function's name. The constructor of a type with internal linkage then had no
+# name for the resolver (see LtoOriginTest). With GCC only: the shape of the
+# debug information is GCC's, and Clang's -flto needs a linker plugin that is
+# not there everywhere.
+set(CSLG_HAVE_LTO_FIXTURE FALSE)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT CSLG_HAVE_LTO_FIXTURE OUTPUT CSLG_LTO_CHECK_OUTPUT LANGUAGES CXX)
+endif()
+if(CSLG_HAVE_LTO_FIXTURE)
+    add_executable(cslg_lto_origin_traced_program lto_origin_traced_program.cpp)
+    target_compile_features(cslg_lto_origin_traced_program PRIVATE cxx_std_17)
+    target_compile_options(cslg_lto_origin_traced_program PRIVATE -O2 -flto)
+    # The two --undefined options make the linker take the hooks from the
+    # library before it resolves anything else. An object compiled with -flto
+    # does not announce its calls of the hooks: they appear in the code that is
+    # generated at link time, when the library's archive has been searched
+    # already. GNU ld 2.42 (Ubuntu 24.04) then binds them to the C library's
+    # own hooks, which do nothing, and the program runs untraced.
+    target_link_options(cslg_lto_origin_traced_program PRIVATE -O2 -flto
+        -Wl,--undefined=__cyg_profile_func_enter -Wl,--undefined=__cyg_profile_func_exit)
+    target_link_libraries(cslg_lto_origin_traced_program PRIVATE callstacklogger_instrumented)
+    cslg_apply_sanitizers(cslg_lto_origin_traced_program)
+endif()
+
 # Two instrumented plugins for the reload case: the larger reload_lib_a is
 # loaded, called and unloaded, then the smaller reload_lib_b lands in part of
 # its old address range at a different base; b's frames must be named after b
@@ -799,6 +826,10 @@ endif()
 if(CSLG_HAVE_ZSTD_DEBUG_SECTIONS)
     target_compile_definitions(cslg_integration_tests PRIVATE CSLG_HAVE_ZSTD_DEBUG
         ZSTD_DEBUG_LIB_PATH="$<TARGET_FILE:cslg_zstd_debug_lib>")
+endif()
+if(CSLG_HAVE_LTO_FIXTURE)
+    target_compile_definitions(cslg_integration_tests PRIVATE
+        LTO_ORIGIN_PROGRAM_PATH="$<TARGET_FILE:cslg_lto_origin_traced_program>")
 endif()
 if(CSLG_EXPORT_ALL_SYMBOLS OR NOT CSLG_LINKER_HAS_EXPORT_DYNAMIC_SYMBOL)
     # Programs are linked with -rdynamic: a stripped executable keeps its

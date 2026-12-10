@@ -3852,6 +3852,54 @@ TEST_F(EmptyRangeMarksTest, NoLineIsMarked) {
 }
 
 // ============================================================================
+// A function whose name sits behind two references in the debug information
+// (lto_origin_traced_program.cpp, compiled by GCC with -O2 -flto).
+//
+// With link-time optimization GCC writes the entry of a function's code with a
+// reference to the entry the compilation wrote, which refers on to the entry
+// that has the name. The constructor of a type with internal linkage has no
+// linkage name on the way, and the resolver's reader stopped after the first
+// reference: the constructor's code had a line and no function. The tracer
+// then knew no parent for a call the constructor makes, and the record of a
+// function that was inlined into the constructor and left by longjmp stayed:
+// the constructor's next call was drawn under the frame that had been left.
+// ============================================================================
+
+#ifdef LTO_ORIGIN_PROGRAM_PATH
+
+namespace {
+
+class LtoOriginTest : public LogExceptionsRunner {
+protected:
+    void SetUp() override { run_driver(LTO_ORIGIN_PROGRAM_PATH); }
+};
+
+} // namespace
+
+TEST_F(LtoOriginTest, CallOfAnOutOfLineConstructorSitsUnderIt) {
+    using Depths = std::vector<int>;
+    EXPECT_EQ(depths_of_function(trace_lines, "lto_host(int)"), (Depths{ 1, 1, 1 })) << trace_content;
+    EXPECT_EQ(depths_of_function(trace_lines, "(anonymous namespace)::LtoSession::LtoSession(int)"),
+              (Depths{ 2, 2, 2 }))
+            << trace_content;
+    EXPECT_EQ(depths_of_function(trace_lines, "lto_step(int)"), (Depths{ 3, 3, 3 })) << trace_content;
+    EXPECT_EQ(depths_of_function(trace_lines, "lto_jumper(int)"), (Depths{ 4, 4, 4 })) << trace_content;
+    // Per round: the call inside the inlined function (third round only, the
+    // first two jump out before it), the constructor's own call, the host's.
+    EXPECT_EQ(depths_of_function(trace_lines, "lto_marker(int)"), (Depths{ 3, 2, 3, 2, 4, 3, 2, 1 }))
+            << "the constructor's call after the jump was drawn under the frame the jump left:\n"
+            << trace_content;
+}
+
+#else
+
+TEST(LtoOriginTest, CallOfAnOutOfLineConstructorSitsUnderIt) {
+    GTEST_SKIP() << "the fixture is built by GCC with link-time optimization only";
+}
+
+#endif // LTO_ORIGIN_PROGRAM_PATH
+
+// ============================================================================
 // Frames deeper than the tree is drawn, left without their exit hooks: a
 // recursion 1,000 deep left by an exception, another by longjmp
 // (deep_unwind_traced_program.cpp).

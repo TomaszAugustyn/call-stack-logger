@@ -316,6 +316,31 @@ string(CONCAT CSLG_DWARF_LINES_COPY_CORRECTED
     "\t      if (!cslg_discarded)\n"
     "\t\tadd_line (state, ddata, address, filename, lineno, disc,\n"
     "\t\t\t  line_buf->error_callback, line_buf->data, vec);\n")
+
+# dwarf.c once more: a function's name behind two references. A function's
+# entry that has no name of its own refers to another entry for it
+# (DW_AT_abstract_origin: the entry of an inlined or out-of-line copy refers to
+# the function's abstract entry). read_referenced_name() reads the name from
+# the entry referred to, and from the declaration that one names with
+# DW_AT_specification, but it did not go on when the entry referred to has a
+# DW_AT_abstract_origin of its own. GCC writes such chains when it optimizes at
+# link time (-flto): the entry of the code refers to the entry that the
+# compilation wrote, and that one to the abstract entry. For a function with a
+# linkage name the first hop has the name. For a constructor or destructor of a
+# type with internal linkage it has none, so the function had no name in the
+# debug information: backtrace_pcinfo() reported its file and line with no
+# function. The copy follows DW_AT_abstract_origin there the way it follows
+# DW_AT_specification.
+set(CSLG_DWARF_ORIGIN_NAME_WHERE "read_referenced_name()")
+string(CONCAT CSLG_DWARF_ORIGIN_NAME_UPSTREAM
+    "\tcase DW_AT_specification:\n"
+    "\t  /* Second name preference: override DW_AT_name, don't override\n"
+    "\t     DW_AT_linkage_name.  */\n")
+string(CONCAT CSLG_DWARF_ORIGIN_NAME_CORRECTED
+    "\tcase DW_AT_abstract_origin:\n"
+    "\tcase DW_AT_specification:\n"
+    "\t  /* Second name preference: override DW_AT_name, don't override\n"
+    "\t     DW_AT_linkage_name.  */\n")
 set(CSLG_LIBBACKTRACE_DWARF_C "${cslg_libbacktrace_BINARY_DIR}/dwarf.c")
 # For tests/unit/unit_ranges_hook.c, which includes the copy to reach the
 # functions around that step.
@@ -324,16 +349,17 @@ set(CSLG_LIBBACKTRACE_CORRECTED_DWARF_C "${CSLG_LIBBACKTRACE_DWARF_C}"
 string(CONCAT CSLG_DWARF_CHANGES
     "read_lnct() leaves a file name that is already a complete path as it is,\n"
     "   build_dwarf_data() resolves overlapping address ranges of compilation units with\n"
-    "   cslg_resolve_unit_addrs_overlap(), which the copy includes, and add_ranges() and\n"
+    "   cslg_resolve_unit_addrs_overlap(), which the copy includes, add_ranges() and\n"
     "   read_line_program() drop what sections the linker discarded left behind\n"
-    "   (cslg_discarded_sections.h, included as well).")
+    "   (cslg_discarded_sections.h, included as well), and read_referenced_name() follows\n"
+    "   a second DW_AT_abstract_origin to a function's name.")
 cslg_write_corrected_copy(
     "${cslg_libbacktrace_SOURCE_DIR}/dwarf.c" "${CSLG_LIBBACKTRACE_DWARF_C}"
     "${CSLG_DWARF_CHANGES}"
     CSLG_DWARF_LNCT_JOIN CSLG_DWARF_OVERLAP_INCLUDE CSLG_DWARF_OVERLAP_CALL
     CSLG_DWARF_RANGES_RENAME CSLG_DWARF_RANGES_INCLUDE
     CSLG_DWARF_LINES_STATE CSLG_DWARF_LINES_SPECIAL CSLG_DWARF_LINES_END
-    CSLG_DWARF_LINES_ADDRESS CSLG_DWARF_LINES_COPY)
+    CSLG_DWARF_LINES_ADDRESS CSLG_DWARF_LINES_COPY CSLG_DWARF_ORIGIN_NAME)
 
 # elf.c: the last bytes of a zlib stream. The inflater for compressed debug
 # sections (-gz=zlib, and the "ZLIB" sections of older toolchains) keeps a bit

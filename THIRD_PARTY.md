@@ -81,6 +81,14 @@ the build tree:
   an empty range, and in the sorted list of a function's inlined children such
   an entry hid the inlined function around it from libbacktrace's search: an
   address behind it was reported as lying in the function around both.
+- `dwarf.c`, `read_referenced_name()`: a function's name behind two
+  references. An entry without a name of its own refers to the entry that has
+  it (`DW_AT_abstract_origin`); the function read the name there and did not
+  go on when that entry refers further in the same way. GCC writes such chains
+  when it optimizes at link time (`-flto`), and the constructor or destructor
+  of a type with internal linkage, which has no linkage name on the way, then
+  had a file and a line and no function. The copy follows the second
+  reference like the first.
 - `elf.c`: `elf_fetch_bits()`, which refills the bit buffer of the zlib
   inflater four bytes at a time, gave up when fewer than four bytes of input
   were left. A valid stream can still need them: when it ends three bytes past
