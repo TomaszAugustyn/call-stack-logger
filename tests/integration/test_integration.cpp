@@ -3782,6 +3782,79 @@ TEST(SplitFunctionMarksTest, EveryLineHasItsDurationAndNoMark) {
 }
 
 // ============================================================================
+// A catch in a function that is inlined into its caller, in a program built
+// with -gsplit-dwarf (split_dwarf_catch_traced_program.cpp).
+//
+// Such a program has its line table and none of its functions' entries, which
+// are in a .dwo file that the resolver does not read. Asked for the function
+// that caught, the resolver answered with the symbol table's name, which is
+// the physical function's: the caller's. The catch then reclaimed the record
+// of the inlined function that had caught and went on running. Its line was
+// marked as left by the exception, and its later calls sat one level too
+// shallow. The function that caught is now taken from the debug information
+// only, like the parent of a frame.
+// ============================================================================
+
+namespace {
+
+// Defined further down, with the tests of the resolver's input.
+bool elf_has_section(const std::string& path, const std::string& name);
+
+class SplitDwarfCatchTest : public LogExceptionsRunner {
+protected:
+    void SetUp() override { run_driver(SPLIT_DWARF_CATCH_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH); }
+};
+
+} // namespace
+
+// The fixture has to be what the test is about: lines in the program, the
+// functions' entries elsewhere.
+TEST_F(SplitDwarfCatchTest, ProgramHasItsLineTableAndNoFunctionEntries) {
+    EXPECT_TRUE(elf_has_section(SPLIT_DWARF_CATCH_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH, ".debug_line"));
+    EXPECT_TRUE(elf_has_section(SPLIT_DWARF_CATCH_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH, ".debug_addr"))
+            << "the program was not built with split DWARF";
+    // A call site has its file and line all the same.
+    bool with_line = false;
+    for (const auto& line : trace_lines) {
+        if (line.find(" split_marker(int)  (called from: ") != std::string::npos
+            && line.find("split_dwarf_catch_traced_program.cpp:") != std::string::npos) {
+            with_line = true;
+        }
+    }
+    EXPECT_TRUE(with_line) << trace_content;
+}
+
+TEST_F(SplitDwarfCatchTest, FunctionThatCaughtKeepsItsRecord) {
+    using Depths = std::vector<int>;
+    // The catcher with a name of its own, three times (two exceptions), then
+    // the catcher with its caller's base name.
+    EXPECT_EQ(depths_of_function(trace_lines, "split_outer_host(int)"), (Depths{ 1, 1, 1 })) << trace_content;
+    EXPECT_EQ(depths_of_function(trace_lines, "split_inner_catcher(int)"), (Depths{ 2, 2, 2 })) << trace_content;
+    EXPECT_EQ(depths_of_function(trace_lines, "second::split_work(int)"), (Depths{ 1, 1, 1 })) << trace_content;
+    EXPECT_EQ(depths_of_function(trace_lines, "first::split_work(int)"), (Depths{ 2, 2, 2 })) << trace_content;
+    EXPECT_EQ(depths_of_function(trace_lines, "split_may_throw(int)"), (Depths{ 3, 3, 3, 3, 3, 3 })) << trace_content;
+    // Per call of an outer function: the catcher's call in its handler (when
+    // it caught), its call after the handler, the outer function's own call.
+    const Depths one_part{ 3, 3, 2, 3, 3, 2, 3, 2, 1 };
+    Depths markers = one_part;
+    markers.insert(markers.end(), one_part.begin(), one_part.end());
+    EXPECT_EQ(depths_of_function(trace_lines, "split_marker(int)"), markers)
+            << "a call of the function that caught was drawn beside it:\n" << trace_content;
+    // Only the four frames the exceptions left are marked: split_may_throw().
+    int marked = 0;
+    for (const auto& line : trace_lines) {
+        if (line.find("(called from:") == std::string::npos || count_indentation_depth(line) == 0) continue;
+        const bool thrower = line.find(" split_may_throw(int)  (called from:") != std::string::npos;
+        if (tree_glyph_of(line) != '|') {
+            ++marked;
+            EXPECT_TRUE(thrower) << "a frame that went on running was marked:\n" << line;
+        }
+        EXPECT_EQ(line.find("pending"), std::string::npos) << line;
+    }
+    EXPECT_EQ(marked, 4) << trace_content;
+}
+
+// ============================================================================
 // An inlined function whose call site lies behind the empty address range of
 // another inlined function (empty_range_traced_program.cpp, compiled at -O2).
 //

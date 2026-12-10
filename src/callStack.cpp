@@ -930,6 +930,18 @@ std::vector<std::string> addressResolver::read_inline_chain(void* address, const
     if (lookup.entries.empty() || lookup.entries.front().file.empty() || lookup.entries.front().line == 0) {
         return chain;
     }
+    // Only on the debug information's word. Where it has a line for the
+    // address and names no function (the line table is in the program and the
+    // functions' entries are not: -gsplit-dwarf, Clang's
+    // -gline-directives-only), the one name left is the symbol table's, and
+    // the symbol table knows the PHYSICAL function alone, whatever is inlined
+    // into it at that place. Taken for the function that caught, it made the
+    // catch reclaim the record of a catcher that was inlined into that
+    // function and went on running. Nothing is known then, as with no
+    // location at all.
+    if (lookup.entries.front().function.empty()) {
+        return chain;
+    }
     std::string innermost = innermost_base_name(lookup);
     if (innermost.empty()) {
         return chain;

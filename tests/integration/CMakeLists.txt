@@ -454,6 +454,21 @@ target_link_libraries(cslg_first_cold_catch_traced_program_log_exceptions_elapse
     callstacklogger_log_exceptions_elapsed)
 cslg_apply_sanitizers(cslg_first_cold_catch_traced_program_log_exceptions_elapsed)
 
+# Split-DWARF catch driver: built with -gsplit-dwarf, so that the program has
+# its line table and none of its functions' entries (they go to a .dwo file,
+# which the resolver does not read). A function that catches and is inlined
+# into its caller must keep its record at the catch (see SplitDwarfCatchTest).
+# Against the LOG_EXCEPTIONS + LOG_ELAPSED variant: the rule at a catch exists
+# with LOG_EXCEPTIONS only.
+add_executable(cslg_split_dwarf_catch_traced_program_log_exceptions_elapsed
+    split_dwarf_catch_traced_program.cpp)
+target_compile_features(cslg_split_dwarf_catch_traced_program_log_exceptions_elapsed PRIVATE cxx_std_17)
+target_compile_options(cslg_split_dwarf_catch_traced_program_log_exceptions_elapsed PRIVATE
+    ${INSTRUMENT_FLAGS} -gsplit-dwarf)
+target_link_libraries(cslg_split_dwarf_catch_traced_program_log_exceptions_elapsed PRIVATE
+    callstacklogger_log_exceptions_elapsed)
+cslg_apply_sanitizers(cslg_split_dwarf_catch_traced_program_log_exceptions_elapsed)
+
 # Empty-range driver: an inlined function with a call of its own, and beside
 # it in the debug information an inlined constructor whose address range is
 # empty and lies inside the first one's range. libbacktrace's search for the
@@ -774,6 +789,7 @@ target_compile_definitions(cslg_integration_tests PRIVATE
     FIRST_COLD_CATCH_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH="$<TARGET_FILE:cslg_first_cold_catch_traced_program_log_exceptions_elapsed>"
     EMPTY_RANGE_PROGRAM_PATH="$<TARGET_FILE:cslg_empty_range_traced_program>"
     EMPTY_RANGE_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH="$<TARGET_FILE:cslg_empty_range_traced_program_log_exceptions_elapsed>"
+    SPLIT_DWARF_CATCH_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH="$<TARGET_FILE:cslg_split_dwarf_catch_traced_program_log_exceptions_elapsed>"
     STRAY_EXIT_PROGRAM_PATH="$<TARGET_FILE:cslg_stray_exit_traced_program>"
     SPLIT_FUNCTION_PROGRAM_PATH="$<TARGET_FILE:cslg_split_function_traced_program>"
     SPLIT_FUNCTION_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH="$<TARGET_FILE:cslg_split_function_traced_program_log_exceptions_elapsed>"

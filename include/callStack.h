@@ -161,7 +161,8 @@ public:
     /// frameReconcile.h) of the functions inlined into each other there,
     /// innermost first, read from DWARF (libbacktrace reports one entry per
     /// inlined level, innermost first). Empty when the address has no DWARF
-    /// line information (then nothing is known about inlining there). Memoized
+    /// line information, or the debug information names no function for it
+    /// (then nothing is known about inlining there). Memoized
     /// per address; the pointer stays valid for the process lifetime like the
     /// other cache entries.
     NO_INSTRUMENT

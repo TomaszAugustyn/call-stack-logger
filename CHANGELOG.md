@@ -243,6 +243,30 @@
   left by `longjmp`, the constructor's next call was drawn under the frame
   that had been left. The reader now follows the second reference
   (`THIRD_PARTY.md`).
+- **With `LOG_EXCEPTIONS`, a function that catches keeps its line in a program
+  whose debug information names no functions** (built with `-gsplit-dwarf`,
+  whose `.dwo` files the resolver does not read, or with Clang's
+  `-gline-directives-only`). At a catch the tracer reclaims the records that
+  lie above the record of the function that caught. Where the debug
+  information had a line for the catch and no function, it took the symbol
+  table's function for that, and the symbol table knows the physical function
+  only, whatever is inlined into it. A function that caught an exception and
+  was inlined into its caller was then reclaimed at its own catch, while it
+  went on running: its line was marked `!_` and lost its duration, and the
+  catch line and the calls it made afterwards were drawn one level too
+  shallow. The function that caught is now taken from the debug information
+  only, as a frame's parent already is. Such a program is traced exactly like
+  one without debug information, which README describes. The price shows with
+  Clang, which runs no exit hooks while an exception unwinds: a frame that an
+  exception left inside the catcher's own physical frame is no longer
+  reclaimed at the catch on the symbol table's word, and stays until the
+  catcher returns. Measured on 200 generated programs built with
+  `-gsplit-dwarf`, with all changes of this list from the one about deep call
+  trees on, against the library before them: 421 false marks (a mark on a frame
+  that returned) before and none now; lines at a wrong depth 25,423
+  before and 18,047 now in the GCC builds, 30,562 before and 49,938 now in the
+  Clang builds, which is what the same programs have without any debug
+  information.
 
 ## v1.0
 

@@ -1253,6 +1253,28 @@ in `tests/unit/test_frame_reconcile.cpp`):
   information nothing changes: every trace of the suite's 58 program runs has
   the same tree before and after, in four configurations. Pinned by
   `InlinedWithoutDebugInfoTest.CallsFromInlinedFunctionsSitUnderThem`.
+  The rule at a CATCH keeps to the same word: `read_inline_chain()` gives an
+  empty chain where the debug information has a line for the catch site and
+  names no function there. It used to put the symbol table's function in the
+  chain's first place, the physical function. In a program built with
+  `-gsplit-dwarf`, a function that caught an exception and was inlined into
+  its caller was then reclaimed at its own catch, while it went on running:
+  its line read `[! unwound ] !_`, and what it wrote afterwards sat one level
+  too shallow (in the driver below, with GCC and with Clang: the two lines of
+  the catcher marked, and two catch lines and four calls at a wrong depth).
+  The price is the parent rule's. Where an exception leaves a frame that
+  Clang inlined into the catcher's physical frame, its record is no longer
+  reclaimed at the catch on the symbol table's word; it stays until the
+  catcher returns. Such a program is now traced exactly like one without
+  debug information. Measured on 200 generated programs built with
+  `-gsplit-dwarf` and traced with LOG_EXCEPTIONS and LOG_ELAPSED, all changes
+  of history item 16 against the library before them: false marks (a mark on
+  a frame that returned, or its line left pending) 421 before and none after;
+  lines at a wrong depth 25,423 before and 18,047 after in the two GCC builds,
+  30,562 before and 49,938 after in the two Clang builds; in each of the four
+  builds the count after is the count of the same programs stripped of their
+  debug information. The second independent review found the rule's false
+  marks. Pinned by `SplitDwarfCatchTest`.
   An empty chain (no DWARF location)
   means nothing is known and nothing is popped; a name that is not found means
   the same. With a chain that starts at the function it is read for, none of
@@ -1479,8 +1501,8 @@ in `tests/unit/test_frame_reconcile.cpp`):
   `LogExceptionsInlinedTest.CallsFromInlinedInternalLinkageFunctionsSitUnderThem`
   (anonymous-namespace, static and lambda parents, a lambda passed to
   `std::for_each`, and a C parent from `inlined_c_part.c`). The symbol-table
-  name is still what a text gets where DWARF names nothing; the parent rule
-  does not act on it (see "Inline chains").
+  name is still what a text gets where DWARF names nothing; neither the parent
+  rule nor the rule at a catch acts on it (see "Inline chains").
 - **Thread-stack confinement**: `pthread_getattr_np` bounds, resolved once per
   thread inside the enter hook's barrier (the main thread's lookup reads
   /proc/self/maps). Records off the thread stack (fibers, sigaltstack) are
@@ -1857,6 +1879,7 @@ call-stack-logger/
 |       |-- discarded_section_mixed_unit.cpp # One unit with a function that runs and a long one nothing calls, whose line rows stay in the debug information
 |       |-- empty_range_traced_program.cpp # Instrumented at -O2; an inlined function whose call site lies behind the empty address range of an inlined constructor
 |       |-- lto_origin_traced_program.cpp # Instrumented, -O2 -flto, GCC only; an out-of-line constructor of a type with internal linkage, whose name is two references away in the debug information
+|       |-- split_dwarf_catch_traced_program.cpp # Instrumented, -gsplit-dwarf, LOG_EXCEPTIONS + LOG_ELAPSED; a function that catches and is inlined into its caller
 |       |-- add_minidebuginfo.sh  # Strips a binary the way Fedora does: MiniDebugInfo (.gnu_debugdata) instead of the symbol table
 |       |-- other_libbacktrace.c # Stand-ins for a second libbacktrace's public functions (abort when called)
 |       |-- damaged_objects_traced_program.cpp # Instrumented; deleted, planted, truncated and malformed plugin copies, FIFOs under debug-file names, addresses in no object
@@ -2118,7 +2141,8 @@ The core implementation. Key functions:
   pad, which sits at the start of a sized FUNC symbol); `demangle_symbol()`
   - the public demangler (LOG_EXCEPTIONS event lines); `inline_chain_at()` /
   `addressResolver::resolve_inline_chain()` - the DWARF inline chain at an address as base
-  names, innermost first, memoized (the reconciliation of inlined frames at a catch);
+  names, innermost first, memoized (the reconciliation of inlined frames at a catch;
+  empty where the debug information names no function for the address);
   `inline_evidence_at_enter()` / `addressResolver::resolve_enter_site()` - what the two
   chains around an enter hook's call say about the entering function (`InlineEnterEvidence`),
   memoized per hook site; `function_at_entry()` names that function as the debug
@@ -2514,6 +2538,9 @@ Test pure/deterministic functions from the include headers:
   the default library and that variant library),
   `cslg_lto_origin_traced_program` (instrumented, compiled and linked with `-O2 -flto`;
   built only by GCC and where CMake finds link-time optimization supported),
+  `cslg_split_dwarf_catch_traced_program_log_exceptions_elapsed` (instrumented, built
+  with `-gsplit-dwarf`; a function that catches and is inlined into its caller,
+  against the `callstacklogger_log_exceptions_elapsed` variant library),
   `cslg_stray_exit_traced_program`
   (instrumented; calls the exit hook for a function that never entered),
   `cslg_split_function_traced_program` and
@@ -3018,6 +3045,17 @@ Test pure/deterministic functions from the include headers:
   (The driver's retry loop, whose leaf is inlined, is not asked about there: without
   debug information nothing shows the leaf's hook call as its own, and its three
   tries are a staircase, as before the rule on hook calls.)
+- `SplitDwarfCatchTest` (2 tests) — `split_dwarf_catch_traced_program.cpp`, built with
+  `-gsplit-dwarf` against the LOG_EXCEPTIONS + LOG_ELAPSED variant: the program has
+  its line table and none of its functions' entries (the first test requires
+  `.debug_line` and `.debug_addr` and a call site with its file and line).
+  `split_inner_catcher()` catches what `split_may_throw()` throws, goes on, and is
+  inlined into `split_outer_host()`; `first::split_work()` does the same inside
+  `second::split_work()`, a function of its base name. The second test asserts the
+  depth of every call and that only the four frames the exceptions left are marked.
+  With the symbol table's function taken for the one that caught, the two lines of
+  `split_inner_catcher()` that caught read `[! unwound ] !_`, and its calls and the
+  catch lines sat one level too shallow, with both compilers.
 - `HandCalledHooksTest` (2 tests) — `cslg_hand_called_hooks_traced_program`:
   `run_script()` calls the two hooks by hand, each from one place, for the functions
   of a small script whose `fact()` calls itself three levels deep and then `print()`;
@@ -3473,3 +3511,7 @@ The project evolved through these milestones (earliest first):
     And they follow a second reference to a function's name: with GCC's `-flto` the
     constructor of a type with internal linkage had none, and the tracer knew no
     parent for the calls it makes.
+    The function that caught an exception is taken from the debug information only,
+    like a frame's parent: in a program built with `-gsplit-dwarf` the symbol table's
+    function was taken for it, and a catcher inlined into its caller was reclaimed at
+    its own catch.
