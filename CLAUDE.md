@@ -903,7 +903,7 @@ site — useful debugging signal that's hard to get otherwise. See README's
 
 **Per-frame state.** `FrameRecord` (the element type of the per-thread
 `frames` stack) always carries the `logged` flag and the frame's `callee`,
-`caller`, `level`, `name_base`, `hook_site` and `level_sites` for the
+`caller`, `level`, `function`, `hook_site` and `level_sites` for the
 reconciliation (56 bytes per record in the default build, 88 with every option
 on; it was one byte before the
 reconciliation ran in every build). With LOG_ELAPSED
@@ -1014,7 +1014,7 @@ WITHOUT running its exit hook: Clang emits no exit hook on the exception-unwind
 path, and `longjmp` runs none on either compiler. The stale record makes every
 later exit pop the wrong record (indentation drifts, LOG_ELAPSED patches the
 wrong lines). Every `FrameRecord` carries the frame's `callee`, `caller`,
-`level` and `name_base` (and, with LOG_EXCEPTIONS, `uncaught_at_enter`), and
+`level` and `function` (and, with LOG_EXCEPTIONS, `uncaught_at_enter`), and
 the hooks apply the pure rules in `include/frameReconcile.h` (templates over the record type, so
 `FrameRecord` stays private to `trace.cpp`; unit-tested with synthetic records
 in `tests/unit/test_frame_reconcile.cpp`):
@@ -1186,14 +1186,16 @@ in `tests/unit/test_frame_reconcile.cpp`):
   `SplitFunctionMarksTest` (driver `split_function_traced_program.cpp` at -O2)
   and by the unit tests.
 - **Inline chains** (`function_base_name`, `dead_records_above_match` in
-  `frameReconcile.h`; `addressResolver::resolve_inline_chain` / `read_inline_chain`
-  with the leaked `inline_chain_cache()`; `reclaim_dead_inlined_records_on_enter`
+  `frameReconcile.h`; `addressResolver::resolve_innermost_function` /
+  `read_innermost_function` with the leaked `innermost_function_cache()`, the
+  function that caught at a catch site; `reclaim_dead_inlined_records_on_enter`
   / `_on_catch` / `_above_parent` in `trace.cpp`). Frames inlined into a host
   share its level AND its caller, so the level rules cannot tell a dead inlined
   frame from a live inline host. DWARF can: `backtrace_pcinfo` (one callback
   per inlined level, under `s_resolver_mutex` like every symbolizer call)
   gives the chain of functions inlined into each other at an address,
-  innermost first, cached per address as BASE NAMES (last component, no scope
+  innermost first. Every function in it is a `ChainFunction` (next bullets): its
+  demangled name, its BASE NAME (last component, no scope
   or parameter list — libbacktrace hands back linkage names where DWARF has them, so
   both sides are demangled full names run through the same
   `function_base_name`; a local entity's scope includes the enclosing
@@ -1203,9 +1205,12 @@ in `tests/unit/test_frame_reconcile.cpp`):
   the base name of its enclosing function, so a dead lambda inlined into its
   catcher matched the catcher's own name at the catch and was never reclaimed
   there; pinned by
-  `LogExceptionsInlinedTest.CallAfterCatchingAnInlinedLambdaSitsUnderTheCatcher`). Every FrameRecord stores `name_base` (a view into the leaked name
-  cache) for these comparisons. Rules: at a CATCH, records at the catcher's
-  level above the first record (from the top) whose base name is the chain's
+  `LogExceptionsInlinedTest.CallAfterCatchingAnInlinedLambdaSitsUnderTheCatcher`)
+  and whether the name was a linkage name. Every FrameRecord stores its `function`
+  (a pointer into the resolver's leaked table of functions) for these comparisons,
+  which `same_function` makes (see "Functions of one base name" below). Rules: at a
+  CATCH, records at the catcher's
+  level above the first record (from the top) whose function is the chain's
   innermost entry are dead; at an ENTER whose level equals the top record's
   (the evidence rule, next bullet), a top record with the entering frame's own
   callee/caller/level is a dead frame of another inlined copy of the function
@@ -1213,15 +1218,17 @@ in `tests/unit/test_frame_reconcile.cpp`):
   bullet above) unless a chain shows the function inlined into itself (GCC's
   recursive inlining; LLVM never inlines recursively), then records above the
   record of the entering function's inline host are dead;
-  at an ENTER by a normal call, `CachedLocation::function_base` — the base name
-  of the innermost function containing the CALL SITE, stored with every
-  memoized location and handed back in `ResolvedFrameView::caller_function_base`
-  at zero extra cost — names the direct parent, and records at the parent's
+  at an ENTER by a normal call, `CachedLocation::function` — the innermost
+  function containing the CALL SITE as the debug information names it, stored
+  with every memoized location and handed back in
+  `ResolvedFrameView::caller_function`
+  at zero extra cost — is the direct parent, and records at the parent's
   level above the parent's record are dead (an inlined leaf that longjmp'ed out
-  of a retry loop before the next call). Only a name the debug information
-  gave counts (`CachedLocation::function_from_debug_info`, handed to the hook
-  as `ResolvedFrameView::caller_function_from_debug_info`: the innermost DWARF
-  entry at the call site names a function). `innermost_base_name()` falls back
+  of a retry loop before the next call). Only a function the debug information
+  names counts: the pointer is null unless the innermost DWARF
+  entry at the call site names a function. `CachedLocation::function_base`
+  (`ResolvedFrameView::caller_function_base`) is filled from
+  `innermost_base_name()`, which falls back
   to the symbol table where DWARF names none, for the texts that need a name
   (the `function:???` call site, Clang's terminate stub), and the symbol table
   knows the PHYSICAL function only, whatever is inlined into it at that place.
@@ -1253,10 +1260,10 @@ in `tests/unit/test_frame_reconcile.cpp`):
   information nothing changes: every trace of the suite's 58 program runs has
   the same tree before and after, in four configurations. Pinned by
   `InlinedWithoutDebugInfoTest.CallsFromInlinedFunctionsSitUnderThem`.
-  The rule at a CATCH keeps to the same word: `read_inline_chain()` gives an
-  empty chain where the debug information has a line for the catch site and
-  names no function there. It used to put the symbol table's function in the
-  chain's first place, the physical function. In a program built with
+  The rule at a CATCH keeps to the same word: `read_innermost_function()`
+  gives nothing where the debug information has a line for the catch site and
+  names no function there. It used to give the symbol table's function, the
+  physical function. In a program built with
   `-gsplit-dwarf`, a function that caught an exception and was inlined into
   its caller was then reclaimed at its own catch, while it went on running:
   its line read `[! unwound ] !_`, and what it wrote afterwards sat one level
@@ -1444,14 +1451,14 @@ in `tests/unit/test_frame_reconcile.cpp`):
   functions of one name, and the dead namesake called on the same line; the
   first shape and the running host fail on the unfixed code
   with GCC, not with Clang) and by the unit tests of the evidence functions.
-- **The names on the records** (`CachedName::base`, `FrameRecord::name_base`,
-  `ResolvedFrameView::callee_base_name`). The rules above find a record by its
-  function's base name and compare it with names from the debug information:
+- **The names on the records** (`CachedName::function`, `FrameRecord::function`,
+  `ResolvedFrameView::callee_function`). The rules above find a record by its
+  function and compare it with functions from the debug information:
   chain entries, the function a call site lies in. Two things follow.
-  (1) The record's name is the debug information's too.
-  `resolve_function_name()` takes the base of the outermost DWARF function at
-  the callee's entry address whenever that name differs from the printed one,
-  which it does for GCC's internal-linkage functions (printed from the symbol
+  (1) The record's function is named by the debug information too.
+  `resolve_function_name()` takes the outermost DWARF function at
+  the callee's entry address where there is one; its name differs from the printed one
+  for GCC's internal-linkage functions (printed from the symbol
   table, which has the parameter list). Function templates make the difference
   matter: the symbol table has "void leave<int>(int)" and, for a template
   called with a lambda, "run<host(int)::{lambda()#1}>", DWARF "leave<int>" and
@@ -1470,18 +1477,127 @@ in `tests/unit/test_frame_reconcile.cpp`):
   popped the record of `Scanner::empty()`, and every exit after it the record
   of the frame below (yaml-cpp at RelWithDebInfo with Clang: 818 of 58,357
   calls of one trace under the wrong parent, 764 lines with no indentation
-  left). The name cache therefore keeps a base name for a filtered callee as
+  left). The name cache therefore keeps the function of a filtered callee as
   well (from the dynamic symbol or the looked-up name: one demangling per
   callee, once; 571 million instructions instead of 551 million on the
   yaml-cpp run above), `resolve()` hands it out together with its `false`,
   and the enter hook stores it in the record of every frame it asked the
-  resolver about. A record has no name only when the resolver was not asked
+  resolver about. A record has no function only when the resolver was not asked
   (no trace file for the thread) or nothing names the callee. Pinned by
   `InlinedStdHostTest` and `InlinedStdHostMarksTest` (driver
   `inlined_std_host_traced_program.cpp` at -O2; scenario A fails on the unfixed
   code with Clang; scenario B is a frame that is not logged, entered above a
   dead record, which needs the rule at an enter to run for every frame) and by
   the `function_base_name` unit tests.
+- **Functions of one base name** (`ChainFunction`, `chain_names_function`,
+  `same_function` in `frameReconcile.h`; `addressResolver::named_function` with
+  the leaked `named_function_cache()`). The parent rule, the rule at a catch and
+  the host rule each take the first record from the top, among the records of
+  one level, whose function is the wanted one. They used to compare BASE names,
+  and two functions can share a base name: a `parse(text)` that forwards to
+  `detail::parse(text)`, an overload that calls another overload, one lambda
+  that runs another (both `operator()`). With the inner one inlined into the
+  outer one and left by an exception or a jump, its dead record was taken for
+  the outer function's: the match was on top, nothing lay above it, nothing was
+  reclaimed, and the outer function's next calls (and with LOG_EXCEPTIONS the
+  catch line) were drawn under the dead frame until the outer function
+  returned. With Clang after an exception or a jump, with GCC after a jump.
+  Now every function the rules handle is one `ChainFunction` of the resolver's
+  table, which `named_function()` keeps per name as the debug information (or
+  the symbol table) reported it: the demangled name, its base name, and whether
+  the name was a linkage name, so that the demangled name is a full signature.
+  A record points at its function (`FrameRecord::function`, from
+  `CachedName::function`), a call site at its innermost function where the
+  debug information names it (`CachedLocation::function`), a catch site at its
+  innermost function (`innermost_function_at()`), and the evidence at an enter
+  at its host candidates (`InlineEnterEvidence::hosts`, pointers to the entries
+  of the chains, which `read_chain_functions()` hands out as pointers).
+  `same_function(of_record, wanted)` is true when the two pointers are equal,
+  or when the two are named the same way and the names agree: both with a
+  signature and the signatures equal, or both without one and the base names
+  equal. A function with a signature and one without are two functions: a
+  wanted function is always named by the debug information, which names one
+  function one way, with a linkage name or without. Equal pointers are the
+  usual case (the record on top is the parent's or the host's, named from the
+  same DWARF entry), so the comparison became cheaper: two pointers where it was
+  two strings. Not equal pointers with equal signatures happen for one function
+  under two linkage names (GCC's "C4" for an inlined constructor and "C2" for
+  its out-of-line copy). The measured effect of all changes of history item 16
+  together, counted with callgrind over 600,000 traced calls of a
+  probe: 0.5 % fewer instructions with GCC and 1.4 % fewer with Clang (library
+  at RelWithDebInfo), 1.8 % and 3.4 % fewer with the library at -O0; in time
+  the difference is inside the spread between runs (2.0 us per traced call
+  before and after with GCC, 2.7 to 4.0 us with Clang). (A first
+  cut kept the host candidates as copies and compared their names: 8
+  instructions more per traced call with GCC. And `utils::format_into` had
+  stopped being inlined into the enter hook once the hook had grown, 29 more;
+  it is `always_inline` now.)
+  What signatures there are: Clang's DWARF has a linkage name for every C++
+  function, GCC's for every function with external linkage. GCC's functions
+  with internal linkage (static, anonymous namespace, lambdas) and all C
+  functions have a bare name, and two such functions of one base name share
+  one entry of the table: the case remains for them (5 lines one level too
+  deep in a probe with two functions of an anonymous namespace and a longjmp,
+  old and new alike; README lists it). The same functions with Clang: right.
+  What the old confusion had hidden. The comparison by base name stopped at a
+  record of the wanted name on top of the records, whichever function that
+  was, and in four places that had kept a running frame alive by accident. A
+  second independent review found three of them in a first version of this
+  change, which went past the record on top and then reclaimed it, and a third
+  review the fourth.
+  (1) A wanted function that has no record at all. With GCC the standard
+  library is not instrumented, so `std::less<Key>::operator()`, which calls
+  the program's `operator<`, is the function a call site lies in and nothing
+  more. The first version let a bare name match any signature: a lambda
+  further down, a bare "operator()" in GCC's debug information, was taken for
+  the std function, and a functor running above the lambda was reclaimed.
+  Hence the rule for a signature on one side only. The comparison by base name
+  had made the same mistake where a lambda's frame held a function of ANOTHER
+  name (the review's probe with a `std::set` lookup: 6 lines at a wrong depth
+  before, none now).
+  (2) libbacktrace lost an inlined function behind an empty range and named
+  the function around it for a call site (correction (6) under "The
+  corrections to libbacktrace"). Where that function had the inlined one's
+  base name, the old comparison found the inlined one's record on top.
+  (3) The rule at a catch took the symbol table's function where the debug
+  information names none (see "Inline chains"). Where that function had the
+  base name of a catcher inlined into it, the same.
+  (4) The reader could not read every name. With GCC's `-flto` the out-of-line
+  code of a constructor of a type with internal linkage had no name in the
+  debug information (correction (7) under "The corrections to libbacktrace").
+  Its record was then named from the symbol table, with a signature, while an
+  inlined copy of the same constructor had its bare name from the debug
+  information. The rule for a signature on one side took the two for two
+  functions; the comparison by base name had matched them. Three small
+  programs built with `-flto` were right before and wrong with (1) to (3)
+  alone: a call after a C function that LTO inlined into such a constructor
+  had been left by an exception, a function of the constructor's base name
+  underneath it, and a catch inside the constructor.
+  (2), (3) and (4) hit functions of different names before as well; each got a
+  correction of its own, which this change needs. Measured with all of them,
+  the library before against the library after: 1,401 generated programs
+  (functions of one name with external and with internal linkage, exceptions,
+  jumps, destructors, recursion), each built by GCC and Clang without and with
+  optimization, and 201 of them again at -O3, had 4,735 lines at a wrong depth
+  and 60 false marks before and none after, and no program got worse. Another
+  101 built with `-flto` had 1,611 and 289 before (nearly all in the GCC builds
+  with optimization) and none after.
+  Stripped of their debug information, every one has the same number of wrong
+  lines before and after. The traces of yaml-cpp's `parse` on eight inputs,
+  five of them malformed so that exceptions unwind, are identical before and
+  after in all four configurations, with and without the marks (23.4 million
+  lines). spdlog's example, whose runs differ by themselves, has the same pairs
+  of parent and child in 23 of 24 comparisons; in the 24th, one run of the
+  library before had 24 pairs more, which three repeats did not show again. For
+  `-gsplit-dwarf` see the rule at a catch under "Inline chains".
+  Pinned by `SameNameHostTest` and `SameNameHostMarksTest` (driver
+  `same_name_traced_program.cpp` at -O2: another namespace with an exception,
+  another namespace with a longjmp, another overload with a longjmp, one
+  lambda that runs another with an exception, and a lambda that runs a functor
+  which compares through `std::less`; with the base-name comparison 7 of its
+  51 lines sit one level too deep with GCC and 13 with Clang, and with a bare
+  name taken for any signature the functor of the last scenario is reclaimed
+  while it runs) and by the unit tests of `same_function`.
 - **Naming the innermost function for the reconciliation**
   (`addressResolver::innermost_base_name`, used for `CachedLocation::function_base`
   and for the innermost entry of an inline chain): the DWARF name whenever DWARF
@@ -1713,9 +1829,9 @@ the bridge between the two files is the internal `include/exceptionEvents.h`).
   the first catch resolves the five give-up code ranges once. The option adds
   nothing measurable per traced call: the reconciliation it once carried runs
   in every build, and its per-call work is kept off the -O0 hot path
-  deliberately (the callee's base name is computed once into the name cache,
-  `CachedName`, handed to the hook as `ResolvedFrameView::callee_base_name` —
-  parsing it per call with `std::string_view` at -O0 cost about a microsecond —
+  deliberately (the callee's function, with its base name, is looked up once into the name cache,
+  `CachedName`, and handed to the hook as `ResolvedFrameView::callee_function` —
+  parsing a base name per call with `std::string_view` at -O0 cost about a microsecond —
   and `frame_level()` consults a 256-slot direct-mapped front cache before the
   per-site hash map). Measured through an external CMake consumer on the
   reference host (hpet VM, trace to /dev/null): a throw+catch pair costs about
@@ -1855,6 +1971,7 @@ call-stack-logger/
 |       |-- inlined_c_part.c    # C part of the inlined driver: a C function (no DWARF linkage name) inlined into its host
 |       |-- inlined_constructor_traced_program.cpp # Instrumented at -O2; inlined constructors, a delegating one, a forwarding overload, an inlined enter after a jump, templates with internal linkage, functions of one name, a retry loop through two overloads
 |       |-- inlined_std_host_traced_program.cpp # Instrumented at -O2; std functions as inline hosts (unlogged under Clang): same-named user function, unlogged frame above a dead record
+|       |-- same_name_traced_program.cpp # Instrumented at -O2; a function that forwards to an inlined function of its own base name (namespace, overload, lambda), left by an exception or a longjmp; a functor in a lambda that compares through std::less
 |       |-- crash_traced_program.cpp # Instrumented, LOG_ELAPSED; abort()s mid-chain (pending-placeholder crash diagnostics)
 |       |-- global_dtor_traced_program.cpp # Instrumented; global object dtor calls traced code during exit()
 |       |-- cancel_traced_program.cpp # Instrumented; worker thread is pthread_cancel()ed while tracing
@@ -2010,8 +2127,11 @@ any record type with `callee`, `caller` and `level` fields: `FrameKey`, `StackBo
 through the hook call of a record of its level; acted on only where
 `InlineEnterEvidence` shows the hook call as the entering function's own), and for
 inlined frames `function_base_name()`,
-`dead_records_above_match()` and the evidence at an enter: `ChainFunction`,
-`chain_names_function()`, `InlineEnterEvidence`, `add_inline_reading()`,
+`dead_records_above_match()`, `ChainFunction` with `chain_names_function()` and
+`same_function()` (whether a record's function is the wanted one: the same entry of
+the resolver's table, or named the same way with the same name: two signatures that
+agree, or two bare names), and the
+evidence at an enter: `InlineEnterEvidence`, `add_inline_reading()`,
 `dead_records_above_hosts()`, and for functions of one name `InlinedCopies`,
 `add_inlined_copies()`, `may_be_one_inlined_copy()` and
 `namesake_may_be_running()`. `exiting_record_index()` answers "no record" with the
@@ -2139,10 +2259,11 @@ The core implementation. Key functions:
   the symbol table read through libbacktrace (BFD's walk also counted zero-size and
   NOTYPE symbols and a section's first byte as a stop; neither matters for a landing
   pad, which sits at the start of a sized FUNC symbol); `demangle_symbol()`
-  - the public demangler (LOG_EXCEPTIONS event lines); `inline_chain_at()` /
-  `addressResolver::resolve_inline_chain()` - the DWARF inline chain at an address as base
-  names, innermost first, memoized (the reconciliation of inlined frames at a catch;
-  empty where the debug information names no function for the address);
+  - the public demangler (LOG_EXCEPTIONS event lines); `innermost_function_at()` /
+  `addressResolver::resolve_innermost_function()` - the innermost function at an address
+  as the debug information names it, memoized (the function that caught, for the
+  reconciliation of inlined frames at a catch; null where the address has no DWARF
+  location or the debug information names no function for it);
   `inline_evidence_at_enter()` / `addressResolver::resolve_enter_site()` - what the two
   chains around an enter hook's call say about the entering function (`InlineEnterEvidence`),
   memoized per hook site; `function_at_entry()` names that function as the debug
@@ -2154,11 +2275,11 @@ The core implementation. Key functions:
   copies the entries taken for the entering function are, read only when the namesake rule
   asks and memoized per hook site
 - The location cache stores `CachedLocation { file, line, function_base,
-  function_from_debug_info }`: the base name of the innermost function containing each
+  function }`: the base name of the innermost function containing each
   call site rides along with the location and reaches the enter hook as
-  `ResolvedFrameView::caller_function_base`, together with whether the debug information
-  gave it (`caller_function_from_debug_info`; a name from the symbol table is the
-  physical function's and names no frame's parent)
+  `ResolvedFrameView::caller_function_base`, together with the function itself where the
+  debug information names it (`caller_function`, null otherwise; a name from the symbol
+  table is the physical function's and names no frame's parent)
 
 ### `src/exceptions.cpp`
 The LOG_EXCEPTIONS interposers (`cslg_cxa_throw`, `cslg_cxa_rethrow`,
@@ -2421,7 +2542,19 @@ Test pure/deterministic functions from the include headers:
   another copy of the function (another hook call) is not proven dead; the same hook
   call at another level is a running frame (recursion); the search stays in the top
   group of the level; the hook call alone is not enough (another callee or caller);
-  a host that is called again takes its inlined frames along
+  a host that is called again takes its inlined frames along;
+  `same_function`: the same object, another object with the same signature (one
+  constructor under two linkage names), one base name with two signatures (false:
+  another namespace, an overload), two bare names (the base name decides), a bare
+  name against a signature (two functions, either way round), another base name, a
+  function without a name and null; a lambda's record with its bare name is not
+  taken for a function of the standard library that has no record, for the match by
+  function and for the host rule; the dead record
+  of an inlined function of the host's base name no longer hides the host, for the
+  match by function and for the host rule, while a search from inside the inlined
+  function finds its own record on top and bare names behave as before; host
+  candidates are functions, so two overloads named as the host are two candidates
+  and only what both agree on is dead
 
 - `test_front_cache.cpp` — `instrumentation::FrontCache` with integers as values and
   made-up addresses as keys: an empty cache misses every key, a null key included;
@@ -2554,6 +2687,10 @@ Test pure/deterministic functions from the include headers:
   `cslg_inlined_std_host_traced_program` and
   `cslg_inlined_std_host_traced_program_log_exceptions_elapsed` (instrumented at -O2;
   std functions as inline hosts, against the same two libraries),
+  `cslg_same_name_traced_program` and
+  `cslg_same_name_traced_program_log_exceptions_elapsed` (instrumented at -O2; a
+  function that forwards to an inlined function of its own base name, against the
+  same two libraries),
   `cslg_traced_test_program_remapped` (the traced program compiled with
   `-fdebug-prefix-map`), `cslg_shared_inline_traced_program` (instrumented; three
   source files that share inline functions), `cslg_discarded_section_traced_program`
@@ -2709,6 +2846,27 @@ Test pure/deterministic functions from the include headers:
   the exception left. The marks fixture asserts that only the two frames the
   exception left are marked (`!`) and that no placeholder stayed. With GCC the
   standard library has no hooks and both scenarios are plain.
+- `SameNameHostTest` (1 test, default library) and `SameNameHostMarksTest` (2 tests,
+  LOG_EXCEPTIONS + LOG_ELAPSED variant) — drive `same_name_traced_program.cpp`,
+  compiled at -O2: a function that forwards to an `always_inline` function of its own
+  base name, which is left without returning while the outer function goes on. A:
+  `same_parse(int)` and `detail::same_parse(int)`, left by an exception twice and
+  returning once. B: `same_load()` and `detail::same_load(int)`, left by a `longjmp`
+  twice. C: the overloads `same_convert(int)` and `same_convert(int, int)`, a
+  `longjmp`. D: one lambda that runs another, an exception. Both fixtures assert the
+  depth of every call; the calls the outer function makes after the inner one was
+  left (`same_recover`, `same_marker`) are the lines that sat one level too deep with
+  the comparison by base name: 7 of the 51 lines with GCC (B and C), 13 with Clang
+  (all four). E is the other side of the comparison, a wanted function without a
+  record: a lambda runs `SameFunctor::operator()`, which compares two keys through
+  `std::less`, so that the program's `operator<` is called from inside
+  `std::less<SameKey>::operator()`. Nothing is left there; the functor must stay
+  under the lambda and `operator<` under the functor. With a rule that takes a bare
+  name for any signature, GCC's bare "operator()" of the lambda is taken for the std
+  function and the functor is reclaimed while it runs (three of the tests fail).
+  The marks fixture asserts that the six lines an exception left carry
+  `!`, the six a jump left `~`, no other line is marked and none stayed
+  `[  pending ]`.
 - `CallStackApiTest.GetCallStackResolvesAncestors` — runs `cslg_callstack_api_program`,
   captures stdout, verifies the on-demand stack contains the expected ancestor
   functions (`print_stack_from_leaf → callstack_mid → callstack_top → main`) in
@@ -3515,3 +3673,11 @@ The project evolved through these milestones (earliest first):
     like a frame's parent: in a program built with `-gsplit-dwarf` the symbol table's
     function was taken for it, and a catcher inlined into its caller was reclaimed at
     its own catch.
+    The frame rules compare functions, not base names: a function inlined into
+    another one of its base name (`parse()` forwarding to `detail::parse()`) and left
+    by an exception or a jump had its dead record taken for the outer function's.
+    Two functions whose signatures differ are two functions now, and so are a function
+    with a signature and one without. A second independent review found three places
+    where the comparison by base name had kept a running frame alive by accident, and
+    a third review a fourth; the corrections for empty ranges, for the names of
+    `-flto` builds and for the catch, named above, are three of them.

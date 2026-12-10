@@ -267,6 +267,40 @@
   before and 18,047 now in the GCC builds, 30,562 before and 49,938 now in the
   Clang builds, which is what the same programs have without any debug
   information.
+- **A function that forwards to an inlined function of its own name keeps its
+  later calls at their depth.** The rules that reclaim the record of a frame
+  that was left (by a `longjmp`, or with Clang by an exception) find a record
+  by its function: the function a call site lies in, the function that caught,
+  the function another one was inlined into. They compared base names, the
+  last part of a name without its scope and parameters, and two functions can
+  share that: a `parse(text)` that forwards to `detail::parse(text)`, an
+  overload that calls another overload, a lambda that runs another one (both
+  are `operator()`). When the inner function was inlined into the outer one
+  and then left by an exception or a jump, its dead record was taken for the
+  outer function's. Nothing was reclaimed, and the calls the outer function
+  made afterwards were drawn one level too deep, under the frame that had been
+  left, until the outer function returned. In the suite's new driver for this,
+  7 of 51 lines sat too deep with GCC and 13 with Clang. Every record now
+  carries its function as the debug information names it, with the full
+  signature where the debug information has one. Two functions of one base
+  name whose signatures differ are two functions, and so are a function with a
+  signature and one without. Clang's debug information
+  has a signature for every C++ function, GCC's for every function with
+  external linkage. Two functions that GCC's debug information knows by a bare
+  name (`static`, anonymous namespace, a lambda) are still compared by that
+  name, so with GCC the case remains for two such functions; README lists it.
+  In 1,401 generated programs, each built by GCC and Clang without and with
+  optimization, the changes of this list from the one about deep call trees
+  on took the lines at a wrong depth from 3,643 to none together, and no
+  program got worse.
+  The comparison is one of two pointers in the usual case, where it was one of
+  two names: counted with callgrind over 600,000 traced calls, those changes
+  together take 0.5 % (GCC) and 1.4 % (Clang) fewer instructions than the
+  library before them, built at `RelWithDebInfo`. Three names
+  in the headers changed with it, all of them for the tracer's own use:
+  `ResolvedFrameView::callee_base_name` is `callee_function`,
+  `caller_function_from_debug_info` is `caller_function`, and
+  `inline_chain_at()` is `innermost_function_at()`.
 
 ## v1.0
 

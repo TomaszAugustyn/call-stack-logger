@@ -17,6 +17,7 @@
 
 #include "frameReconcile.h"
 #include <cstdint>
+#include <deque>
 #include <gtest/gtest.h>
 #include <string>
 #include <string_view>
@@ -631,25 +632,68 @@ ChainFunction bare(const std::string& name) {
 // entered as the debug information names it at its entry address: the chain
 // inside the hook's call instruction and the chain at the first instruction
 // after it.
+// The library takes a chain as pointers to its entries (the resolver's are
+// entries of its table of functions); the tests write chains as values. The
+// chains have to outlive what is made from them.
+std::vector<const ChainFunction*> pointers_to(const std::vector<ChainFunction>& chain) {
+    std::vector<const ChainFunction*> pointers;
+    for (const ChainFunction& entry : chain) {
+        pointers.push_back(&entry);
+    }
+    return pointers;
+}
+
 InlineEnterEvidence evidence_for(const ChainFunction& function, const std::vector<ChainFunction>& at_call,
                                  const std::vector<ChainFunction>& after_call) {
     InlineEnterEvidence evidence;
-    instrumentation::add_inline_reading(evidence, at_call, function);
-    instrumentation::add_inline_reading(evidence, after_call, function);
+    instrumentation::add_inline_reading(evidence, pointers_to(at_call), function);
+    instrumentation::add_inline_reading(evidence, pointers_to(after_call), function);
     return evidence;
 }
 
-// A record that also has a base name, as the tracer's FrameRecord does. The
+// add_inlined_copies for a chain written as values.
+void add_copies(instrumentation::InlinedCopies& copies, const std::vector<ChainFunction>& chain,
+                const ChainFunction& function, const std::vector<std::uint64_t>& numbers) {
+    instrumentation::add_inlined_copies(copies, pointers_to(chain), function, numbers);
+}
+
+// A record that also has its function, as the tracer's FrameRecord does. The
 // callee and the inlined copies matter to the namesake tests only.
 struct NamedRec {
     const void* level;
-    const std::string* name;
+    const ChainFunction* function;
     const void* callee = nullptr;
     const instrumentation::InlinedCopies* copies = nullptr;
 };
 
+const ChainFunction* function_of(const NamedRec& record) {
+    return record.function;
+}
+
+// The base name of the record's function, null when nothing names it.
 const std::string* name_of(const NamedRec& record) {
-    return record.name;
+    return record.function == nullptr ? nullptr : &record.function->base;
+}
+
+// Host candidates known by their base names alone. The functions are kept for
+// the life of the test program, like the resolver's.
+std::vector<const ChainFunction*> bare_hosts(const std::vector<std::string>& names) {
+    static std::deque<ChainFunction> kept;
+    std::vector<const ChainFunction*> hosts;
+    for (const std::string& name : names) {
+        kept.push_back(bare(name));
+        hosts.push_back(&kept.back());
+    }
+    return hosts;
+}
+
+// The base names of host candidates, in order.
+std::vector<std::string> bases_of(const std::vector<const ChainFunction*>& hosts) {
+    std::vector<std::string> bases;
+    for (const ChainFunction* host : hosts) {
+        bases.push_back(host->base);
+    }
+    return bases;
 }
 
 // Made-up numbers for inlined copies (see InlinedCopies::numbers).
@@ -667,6 +711,13 @@ const std::string NAME_STARTED = "started";
 const std::string NAME_GROUP = "Group";
 const std::string NAME_CHANGES = "Changes";
 const std::string NAME_OTHER = "other";
+
+// The same four as functions that are known by their base names alone, for
+// the records.
+const ChainFunction F_STARTED = bare(NAME_STARTED);
+const ChainFunction F_GROUP = bare(NAME_GROUP);
+const ChainFunction F_CHANGES = bare(NAME_CHANGES);
+const ChainFunction F_OTHER = bare(NAME_OTHER);
 
 } // namespace
 
@@ -711,7 +762,7 @@ TEST(FrameReconcileTest, ChainsThatStartAtTheFunctionNameItsHost) {
     const InlineEnterEvidence evidence = evidence_for(with_signature("Changes::Changes()"), chain, chain);
     EXPECT_TRUE(evidence.names_function);
     EXPECT_FALSE(evidence.nested_in_itself);
-    EXPECT_EQ(evidence.hosts, std::vector<std::string>({ "Group" }));
+    EXPECT_EQ(bases_of(evidence.hosts), std::vector<std::string>({ "Group" }));
 }
 
 TEST(FrameReconcileTest, ChainAtTheCallThatStartsAtTheHostIsNotTakenForTheFunction) {
@@ -728,7 +779,7 @@ TEST(FrameReconcileTest, ChainAtTheCallThatStartsAtTheHostIsNotTakenForTheFuncti
             evidence_for(with_signature("Changes::Changes()"), at_call, after_call);
     EXPECT_TRUE(evidence.names_function);
     EXPECT_FALSE(evidence.nested_in_itself);
-    EXPECT_EQ(evidence.hosts, std::vector<std::string>({ "Group" }));
+    EXPECT_EQ(bases_of(evidence.hosts), std::vector<std::string>({ "Group" }));
 }
 
 TEST(FrameReconcileTest, ChainThatStartsInsideAnInlinedCalleeStillNamesTheHost) {
@@ -743,7 +794,7 @@ TEST(FrameReconcileTest, ChainThatStartsInsideAnInlinedCalleeStillNamesTheHost) 
             evidence_for(with_signature("Changes::Changes()"), at_call, after_call);
     EXPECT_TRUE(evidence.names_function);
     EXPECT_FALSE(evidence.nested_in_itself);
-    EXPECT_EQ(evidence.hosts, std::vector<std::string>({ "Group" }));
+    EXPECT_EQ(bases_of(evidence.hosts), std::vector<std::string>({ "Group" }));
 }
 
 TEST(FrameReconcileTest, ChainsThatDoNotNameTheFunctionSayNothing) {
@@ -772,7 +823,7 @@ TEST(FrameReconcileTest, FunctionInlinedIntoItselfIsRecognized) {
     const InlineEnterEvidence evidence = evidence_for(with_signature("countdown(int)"), chain, chain);
     EXPECT_TRUE(evidence.names_function);
     EXPECT_TRUE(evidence.nested_in_itself);
-    EXPECT_EQ(evidence.hosts, std::vector<std::string>({ "countdown", "host" }));
+    EXPECT_EQ(bases_of(evidence.hosts), std::vector<std::string>({ "countdown", "host" }));
 }
 
 TEST(FrameReconcileTest, DelegatingConstructorIsToldFromItsTargetBySignature) {
@@ -787,7 +838,7 @@ TEST(FrameReconcileTest, DelegatingConstructorIsToldFromItsTargetBySignature) {
             evidence_for(with_signature("Deleg::Deleg(int, int)"), at_call, after_call);
     EXPECT_TRUE(evidence.names_function);
     EXPECT_FALSE(evidence.nested_in_itself);
-    EXPECT_EQ(evidence.hosts, std::vector<std::string>({ "Deleg" }));
+    EXPECT_EQ(bases_of(evidence.hosts), std::vector<std::string>({ "Deleg" }));
 }
 
 TEST(FrameReconcileTest, SameNamedFunctionsWithoutSignaturesLeaveSeveralCandidates) {
@@ -799,63 +850,63 @@ TEST(FrameReconcileTest, SameNamedFunctionsWithoutSignaturesLeaveSeveralCandidat
     const InlineEnterEvidence evidence = evidence_for(bare("twice"), at_call, after_call);
     EXPECT_TRUE(evidence.names_function);
     EXPECT_TRUE(evidence.nested_in_itself);
-    EXPECT_EQ(evidence.hosts, std::vector<std::string>({ "host", "twice" }));
+    EXPECT_EQ(bases_of(evidence.hosts), std::vector<std::string>({ "host", "twice" }));
 }
 
 TEST(FrameReconcileTest, DeadRecordsAboveHostsCountsAboveTheOneHost) {
     // [started(1), Group(1), dead(1), dead(1)]: Group is the host.
-    std::vector<NamedRec> records = { { frame(0), &NAME_OTHER },
-                                      { frame(1), &NAME_STARTED },
-                                      { frame(1), &NAME_GROUP },
-                                      { frame(1), &NAME_CHANGES },
-                                      { frame(1), &NAME_CHANGES } };
+    std::vector<NamedRec> records = { { frame(0), &F_OTHER },
+                                      { frame(1), &F_STARTED },
+                                      { frame(1), &F_GROUP },
+                                      { frame(1), &F_CHANGES },
+                                      { frame(1), &F_CHANGES } };
     EXPECT_EQ(instrumentation::dead_records_above_hosts(records.data(), records.size(), frame(1),
-                                                        std::vector<std::string>({ "Group" }), name_of),
+                                                        bare_hosts({ "Group" }), function_of),
               2u);
     // The host is on top: nothing above it.
     records.resize(3);
     EXPECT_EQ(instrumentation::dead_records_above_hosts(records.data(), records.size(), frame(1),
-                                                        std::vector<std::string>({ "Group" }), name_of),
+                                                        bare_hosts({ "Group" }), function_of),
               0u);
 }
 
 TEST(FrameReconcileTest, DeadRecordsAboveHostsTakesWhatEveryCandidateAgreesOn) {
     // [started(1), Group(1), Changes(1)]: "started" as the host would reclaim
     // Group and Changes, "Group" only Changes. Group may be alive, so one goes.
-    std::vector<NamedRec> records = { { frame(1), &NAME_STARTED },
-                                      { frame(1), &NAME_GROUP },
-                                      { frame(1), &NAME_CHANGES } };
+    std::vector<NamedRec> records = { { frame(1), &F_STARTED },
+                                      { frame(1), &F_GROUP },
+                                      { frame(1), &F_CHANGES } };
     EXPECT_EQ(instrumentation::dead_records_above_hosts(records.data(), records.size(), frame(1),
-                                                        std::vector<std::string>({ "started", "Group" }),
-                                                        name_of),
+                                                        bare_hosts({ "started", "Group" }),
+                                                        function_of),
               1u);
     EXPECT_EQ(instrumentation::dead_records_above_hosts(records.data(), records.size(), frame(1),
-                                                        std::vector<std::string>({ "Group", "started" }),
-                                                        name_of),
+                                                        bare_hosts({ "Group", "started" }),
+                                                        function_of),
               1u);
 }
 
 TEST(FrameReconcileTest, DeadRecordsAboveHostsIsZeroWhenACandidateHasNoRecordOrNoneExists) {
-    const std::string* const no_name = nullptr;
-    std::vector<NamedRec> records = { { frame(1), &NAME_STARTED },
+    const ChainFunction* const no_name = nullptr;
+    std::vector<NamedRec> records = { { frame(1), &F_STARTED },
                                       { frame(1), no_name }, // an unlogged frame: no name
-                                      { frame(1), &NAME_CHANGES } };
+                                      { frame(1), &F_CHANGES } };
     // No candidate: nothing is known.
     EXPECT_EQ(instrumentation::dead_records_above_hosts(records.data(), records.size(), frame(1),
-                                                        std::vector<std::string>(), name_of),
+                                                        bare_hosts({}), function_of),
               0u);
     // One candidate has no record in the group: nothing is known either, even
     // though the other one would reclaim two records.
     EXPECT_EQ(instrumentation::dead_records_above_hosts(records.data(), records.size(), frame(1),
-                                                        std::vector<std::string>({ "started", "Group" }),
-                                                        name_of),
+                                                        bare_hosts({ "started", "Group" }),
+                                                        function_of),
               0u);
     EXPECT_EQ(instrumentation::dead_records_above_hosts(records.data(), records.size(), frame(1),
-                                                        std::vector<std::string>({ "started" }), name_of),
+                                                        bare_hosts({ "started" }), function_of),
               2u);
     // The search stays inside the group of the level.
     EXPECT_EQ(instrumentation::dead_records_above_hosts(records.data(), records.size(), frame(2),
-                                                        std::vector<std::string>({ "started" }), name_of),
+                                                        bare_hosts({ "started" }), function_of),
               0u);
 }
 
@@ -884,35 +935,34 @@ TEST(FrameReconcileTest, FunctionFoundByItsBaseNameAloneIsRemembered) {
 }
 
 TEST(FrameReconcileTest, ChainsGiveTheInlinedCopiesTakenForTheFunction) {
-    using instrumentation::add_inlined_copies;
     using instrumentation::InlinedCopies;
     const std::vector<ChainFunction> chain = { bare("Group"), bare("started"), bare("main") };
     const std::vector<std::uint64_t> numbers = { COPY_A, COPY_B, 0 };
     // Both chains start at the function and name the same copy.
     InlinedCopies copies;
-    add_inlined_copies(copies, chain, bare("Group"), numbers);
-    add_inlined_copies(copies, chain, bare("Group"), numbers);
+    add_copies(copies, chain, bare("Group"), numbers);
+    add_copies(copies, chain, bare("Group"), numbers);
     EXPECT_EQ(copies.numbers, std::vector<std::uint64_t>({ COPY_A }));
     EXPECT_FALSE(copies.incomplete);
     // The chain after the call starts inside an inlined callee: the function
     // is one entry further out, and it is still the same copy.
     const std::vector<ChainFunction> inside_callee = { bare("leaf"), bare("Group"), bare("started"),
                                                        bare("main") };
-    add_inlined_copies(copies, inside_callee, bare("Group"), { COPY_C, COPY_A, COPY_B, 0 });
+    add_copies(copies, inside_callee, bare("Group"), { COPY_C, COPY_A, COPY_B, 0 });
     EXPECT_EQ(copies.numbers, std::vector<std::uint64_t>({ COPY_A }));
     // A chain that does not name the function says nothing about its copy.
-    add_inlined_copies(copies, { bare("started"), bare("main") }, bare("Group"), { COPY_B, 0 });
+    add_copies(copies, { bare("started"), bare("main") }, bare("Group"), { COPY_B, 0 });
     EXPECT_EQ(copies.numbers, std::vector<std::uint64_t>({ COPY_A }));
     EXPECT_FALSE(copies.incomplete);
     // A function of that name inlined into another one: two occurrences, two copies.
     InlinedCopies nested;
-    add_inlined_copies(nested, { bare("Group"), bare("Group"), bare("started") }, bare("Group"),
+    add_copies(nested, { bare("Group"), bare("Group"), bare("started") }, bare("Group"),
                        { COPY_C, COPY_A, 0 });
     EXPECT_EQ(nested.numbers, std::vector<std::uint64_t>({ COPY_C, COPY_A }));
     EXPECT_FALSE(nested.incomplete);
     // A function with a signature is found by it: the overload is not its copy.
     InlinedCopies by_signature;
-    add_inlined_copies(by_signature,
+    add_copies(by_signature,
                        { with_signature("Deleg::Deleg(int, int)"), with_signature("Deleg::Deleg(int)"),
                          bare("host") },
                        with_signature("Deleg::Deleg(int, int)"), { COPY_A, COPY_B, 0 });
@@ -920,27 +970,26 @@ TEST(FrameReconcileTest, ChainsGiveTheInlinedCopiesTakenForTheFunction) {
 }
 
 TEST(FrameReconcileTest, AnOccurrenceWithoutItsNumberLeavesTheCopiesIncomplete) {
-    using instrumentation::add_inlined_copies;
     using instrumentation::InlinedCopies;
     const std::vector<ChainFunction> chain = { bare("Group"), bare("started"), bare("main") };
     // A copy whose call sites are not all known.
     InlinedCopies unknown;
-    add_inlined_copies(unknown, chain, bare("Group"), { 0, COPY_B, 0 });
+    add_copies(unknown, chain, bare("Group"), { 0, COPY_B, 0 });
     EXPECT_TRUE(unknown.numbers.empty());
     EXPECT_TRUE(unknown.incomplete);
     // The physical function, the last entry, is no copy.
     InlinedCopies physical;
-    add_inlined_copies(physical, chain, bare("main"), { COPY_A, COPY_B, 0 });
+    add_copies(physical, chain, bare("main"), { COPY_A, COPY_B, 0 });
     EXPECT_TRUE(physical.incomplete);
     // Fewer numbers than entries.
     InlinedCopies short_list;
-    add_inlined_copies(short_list, chain, bare("started"), { COPY_A });
+    add_copies(short_list, chain, bare("started"), { COPY_A });
     EXPECT_TRUE(short_list.incomplete);
     // One known and one unknown occurrence: the known one is kept, and the
     // list says that it is not all.
     InlinedCopies mixed;
-    add_inlined_copies(mixed, chain, bare("Group"), { COPY_A, COPY_B, 0 });
-    add_inlined_copies(mixed, chain, bare("Group"), { 0, COPY_B, 0 });
+    add_copies(mixed, chain, bare("Group"), { COPY_A, COPY_B, 0 });
+    add_copies(mixed, chain, bare("Group"), { 0, COPY_B, 0 });
     EXPECT_EQ(mixed.numbers, std::vector<std::uint64_t>({ COPY_A }));
     EXPECT_TRUE(mixed.incomplete);
 }
@@ -987,33 +1036,33 @@ bool may_run(const std::vector<NamedRec>& records, std::size_t dead, const std::
 TEST(FrameReconcileTest, NamesakeAmongTheDeadRecordsMayBeRunning) {
     // [other, started, Group of FN_B]: the entering function is another Group,
     // FN_C. Nothing is known about the inlined copies.
-    std::vector<NamedRec> records = { { frame(0), &NAME_OTHER, FN_A },
-                                      { frame(1), &NAME_STARTED, FN_A },
-                                      { frame(1), &NAME_GROUP, FN_B } };
+    std::vector<NamedRec> records = { { frame(0), &F_OTHER, FN_A },
+                                      { frame(1), &F_STARTED, FN_A },
+                                      { frame(1), &F_GROUP, FN_B } };
     EXPECT_TRUE(may_run(records, 1, NAME_GROUP, FN_C, nullptr));
     // Another name.
     EXPECT_FALSE(may_run(records, 1, NAME_CHANGES, FN_C, nullptr));
     // Nothing is about to be reclaimed.
     EXPECT_FALSE(may_run(records, 0, NAME_GROUP, FN_C, nullptr));
     // Only the records that are about to go are looked at.
-    records.push_back({ frame(1), &NAME_CHANGES, FN_A });
+    records.push_back({ frame(1), &F_CHANGES, FN_A });
     EXPECT_FALSE(may_run(records, 1, NAME_GROUP, FN_C, nullptr));
     EXPECT_TRUE(may_run(records, 2, NAME_GROUP, FN_C, nullptr));
     // A count beyond the stack is the whole stack.
     EXPECT_TRUE(may_run(records, 99, NAME_GROUP, FN_C, nullptr));
     // A record without a name is nobody's namesake.
-    const std::string* const no_name = nullptr;
-    const std::vector<NamedRec> nameless = { { frame(1), &NAME_STARTED, FN_A }, { frame(1), no_name, FN_B } };
+    const ChainFunction* const no_name = nullptr;
+    const std::vector<NamedRec> nameless = { { frame(1), &F_STARTED, FN_A }, { frame(1), no_name, FN_B } };
     EXPECT_FALSE(may_run(nameless, 1, NAME_GROUP, FN_C, nullptr));
 }
 
 TEST(FrameReconcileTest, OnlyNamesakesAreAskedWhichCopyTheyAre) {
     // The question costs lookups, so it must be put to namesakes only, and
     // not again once one of them may be running.
-    const std::vector<NamedRec> records = { { frame(1), &NAME_STARTED, FN_A },
-                                            { frame(1), &NAME_GROUP, FN_B },
-                                            { frame(1), &NAME_CHANGES, FN_A },
-                                            { frame(1), &NAME_GROUP, FN_A } };
+    const std::vector<NamedRec> records = { { frame(1), &F_STARTED, FN_A },
+                                            { frame(1), &F_GROUP, FN_B },
+                                            { frame(1), &F_CHANGES, FN_A },
+                                            { frame(1), &F_GROUP, FN_A } };
     std::vector<const void*> asked;
     const bool running = instrumentation::namesake_may_be_running(
             records.data(), records.size(), 4, NAME_GROUP, FN_C, name_of, [&asked](const NamedRec& record) {
@@ -1035,8 +1084,8 @@ TEST(FrameReconcileTest, NamesakeThatIsAnotherInlinedCopyIsNotTheRunningHost) {
     using instrumentation::InlinedCopies;
     // [started, Group of FN_B, whose own enter found the copy COPY_B].
     const InlinedCopies of_record = copies_of({ COPY_B });
-    const std::vector<NamedRec> records = { { frame(1), &NAME_STARTED, FN_A },
-                                            { frame(1), &NAME_GROUP, FN_B, &of_record } };
+    const std::vector<NamedRec> records = { { frame(1), &F_STARTED, FN_A },
+                                            { frame(1), &F_GROUP, FN_B, &of_record } };
     // The entry taken for the entering function is another copy: the record
     // is a dead frame of that name, not what the entry stood for.
     const InlinedCopies elsewhere = copies_of({ COPY_A });
@@ -1049,14 +1098,14 @@ TEST(FrameReconcileTest, NamesakeThatIsAnotherInlinedCopyIsNotTheRunningHost) {
     // The entering side does not know its copy: it may be the host.
     EXPECT_TRUE(may_run(records, 1, NAME_GROUP, FN_C, nullptr));
     // The record does not know its copy: it may be the host.
-    const std::vector<NamedRec> unknown = { { frame(1), &NAME_STARTED, FN_A },
-                                            { frame(1), &NAME_GROUP, FN_B } };
+    const std::vector<NamedRec> unknown = { { frame(1), &F_STARTED, FN_A },
+                                            { frame(1), &F_GROUP, FN_B } };
     EXPECT_TRUE(may_run(unknown, 1, NAME_GROUP, FN_C, &elsewhere));
     // Two namesakes among the dead records: one that may be the host is enough.
     const InlinedCopies of_other = copies_of({ COPY_A });
-    const std::vector<NamedRec> two = { { frame(1), &NAME_STARTED, FN_A },
-                                        { frame(1), &NAME_GROUP, FN_B, &of_other },
-                                        { frame(1), &NAME_GROUP, FN_A, &of_record } };
+    const std::vector<NamedRec> two = { { frame(1), &F_STARTED, FN_A },
+                                        { frame(1), &F_GROUP, FN_B, &of_other },
+                                        { frame(1), &F_GROUP, FN_A, &of_record } };
     EXPECT_TRUE(may_run(two, 2, NAME_GROUP, FN_C, &elsewhere));
     const InlinedCopies third = copies_of({ COPY_C });
     EXPECT_FALSE(may_run(two, 2, NAME_GROUP, FN_C, &third));
@@ -1068,9 +1117,9 @@ TEST(FrameReconcileTest, EarlierFrameOfTheEnteringFunctionMakesTheNamesakeDead) 
     // both left by longjmp, and the outer one is entered again. Its own
     // earlier frame is among the dead records, so the namesake above it is
     // dead too, whatever is known about the copies.
-    const std::vector<NamedRec> records = { { frame(1), &NAME_STARTED, FN_A },
-                                            { frame(1), &NAME_GROUP, FN_C },
-                                            { frame(1), &NAME_GROUP, FN_B } };
+    const std::vector<NamedRec> records = { { frame(1), &F_STARTED, FN_A },
+                                            { frame(1), &F_GROUP, FN_C },
+                                            { frame(1), &F_GROUP, FN_B } };
     EXPECT_FALSE(may_run(records, 2, NAME_GROUP, FN_C, nullptr));
     // The earlier frame lies below the records that are about to go: it says
     // nothing about them.
@@ -1078,9 +1127,9 @@ TEST(FrameReconcileTest, EarlierFrameOfTheEnteringFunctionMakesTheNamesakeDead) 
     // The dead record is the entering function's own and nothing else: no namesake.
     EXPECT_FALSE(may_run(records, 1, NAME_GROUP, FN_B, nullptr));
     // The earlier frame lies ABOVE a namesake that may be running: all go as well.
-    const std::vector<NamedRec> above = { { frame(1), &NAME_STARTED, FN_A },
-                                          { frame(1), &NAME_GROUP, FN_B },
-                                          { frame(1), &NAME_GROUP, FN_C } };
+    const std::vector<NamedRec> above = { { frame(1), &F_STARTED, FN_A },
+                                          { frame(1), &F_GROUP, FN_B },
+                                          { frame(1), &F_GROUP, FN_C } };
     EXPECT_FALSE(may_run(above, 2, NAME_GROUP, FN_C, nullptr));
 }
 
@@ -1094,19 +1143,19 @@ TEST(FrameReconcileTest, HostTakenForTheEnteringFunctionKeepsItsRecord) {
     const InlineEnterEvidence evidence = evidence_for(bare("Group"), chain, chain);
     EXPECT_TRUE(evidence.names_function);
     EXPECT_FALSE(evidence.nested_in_itself);
-    EXPECT_EQ(evidence.hosts, std::vector<std::string>({ "started" }));
+    EXPECT_EQ(bases_of(evidence.hosts), std::vector<std::string>({ "started" }));
     EXPECT_EQ(evidence.found_by_base, "Group");
     InlinedCopies entering;
-    instrumentation::add_inlined_copies(entering, chain, bare("Group"), { COPY_A, 0 });
-    instrumentation::add_inlined_copies(entering, chain, bare("Group"), { COPY_A, 0 });
+    add_copies(entering, chain, bare("Group"), { COPY_A, 0 });
+    add_copies(entering, chain, bare("Group"), { COPY_A, 0 });
     // [started, outer Group]: the candidate "started" puts the outer
     // constructor's record among the dead ones. Its own enter read the same
     // chain and found the same copy for it.
     const InlinedCopies of_outer = entering;
-    const std::vector<NamedRec> records = { { frame(1), &NAME_STARTED, FN_A },
-                                            { frame(1), &NAME_GROUP, FN_B, &of_outer } };
+    const std::vector<NamedRec> records = { { frame(1), &F_STARTED, FN_A },
+                                            { frame(1), &F_GROUP, FN_B, &of_outer } };
     const std::size_t dead = instrumentation::dead_records_above_hosts(records.data(), records.size(),
-                                                                       frame(1), evidence.hosts, name_of);
+                                                                       frame(1), evidence.hosts, function_of);
     EXPECT_EQ(dead, 1u);
     // It has the entering function's name, is another function and the same
     // copy: nothing goes.
@@ -1119,18 +1168,18 @@ TEST(FrameReconcileTest, DeadNamesakeCalledFromAnotherPlaceStillGoes) {
     // entered right after it: [host, first operator() (dead)]. The chains at
     // the second one's enter start at the second one, a copy called from
     // another line than the first.
-    const std::string name_host = "host";
-    const std::string name_call = "operator()";
+    const ChainFunction name_host = bare("host");
+    const ChainFunction name_call = bare("operator()");
     const std::vector<ChainFunction> chain = { bare("operator()"), bare("host") };
     const InlineEnterEvidence evidence = evidence_for(bare("operator()"), chain, chain);
     EXPECT_EQ(evidence.found_by_base, "operator()");
     InlinedCopies entering;
-    instrumentation::add_inlined_copies(entering, chain, bare("operator()"), { COPY_B, 0 });
+    add_copies(entering, chain, bare("operator()"), { COPY_B, 0 });
     const InlinedCopies of_first = copies_of({ COPY_A });
     const std::vector<NamedRec> records = { { frame(1), &name_host, FN_A },
                                             { frame(1), &name_call, FN_B, &of_first } };
     const std::size_t dead = instrumentation::dead_records_above_hosts(records.data(), records.size(),
-                                                                       frame(1), evidence.hosts, name_of);
+                                                                       frame(1), evidence.hosts, function_of);
     EXPECT_EQ(dead, 1u);
     EXPECT_FALSE(may_run(records, dead, evidence.found_by_base, FN_C, &entering));
     // An outer lambda that called an inner one, both left by the jump, then
@@ -1148,15 +1197,163 @@ TEST(FrameReconcileTest, DeadRecordOfAnotherNameStillGoesForAFunctionKnownByItsB
     // An inlined function with internal linkage entered right after another
     // one jumped out: [host, jumper(dead)]. The entering function is known by
     // its base name alone, but no record that is about to go has that name.
-    const std::string name_host = "host";
-    const std::string name_jumper = "jumper";
+    const ChainFunction name_host = bare("host");
+    const ChainFunction name_jumper = bare("jumper");
     const std::vector<ChainFunction> chain = { bare("next"), bare("host") };
     const InlineEnterEvidence evidence = evidence_for(bare("next"), chain, chain);
     EXPECT_EQ(evidence.found_by_base, "next");
     const std::vector<NamedRec> records = { { frame(1), &name_host, FN_A },
                                             { frame(1), &name_jumper, FN_B } };
     const std::size_t dead = instrumentation::dead_records_above_hosts(records.data(), records.size(),
-                                                                       frame(1), evidence.hosts, name_of);
+                                                                       frame(1), evidence.hosts, function_of);
     EXPECT_EQ(dead, 1u);
     EXPECT_FALSE(may_run(records, dead, evidence.found_by_base, FN_C, nullptr));
+}
+
+// -------- two functions of one base name that both have a signature --------
+
+TEST(FrameReconcileTest, SameFunctionIsTheSamePointerOrTheSameNameAsFarAsItIsKnown) {
+    using instrumentation::same_function;
+    const ChainFunction outer = with_signature("parse(int)");
+    const ChainFunction inner = with_signature("detail::parse(int)");
+    // The resolver hands out one object per function: the usual case.
+    EXPECT_TRUE(same_function(&outer, &outer));
+    // Another object with the same signature: GCC's debug information has two
+    // linkage names for one constructor (inlined "C4", out of line "C2"), which
+    // read the same once demangled.
+    const ChainFunction outer_again = with_signature("parse(int)");
+    EXPECT_TRUE(same_function(&outer_again, &outer));
+    // One base name, two signatures: two functions.
+    EXPECT_FALSE(same_function(&inner, &outer));
+    EXPECT_FALSE(same_function(&outer, &inner));
+    const ChainFunction overload = with_signature("parse(int, int)");
+    EXPECT_FALSE(same_function(&overload, &outer));
+    // Without a signature on either side the base name decides, as it always
+    // did.
+    const ChainFunction bare_parse = bare("parse");
+    const ChainFunction bare_parse_again = bare("parse");
+    EXPECT_TRUE(same_function(&bare_parse, &bare_parse));
+    EXPECT_TRUE(same_function(&bare_parse_again, &bare_parse));
+    // A signature on one side only: two functions. The debug information names
+    // one function one way.
+    EXPECT_FALSE(same_function(&bare_parse, &outer));
+    EXPECT_FALSE(same_function(&inner, &bare_parse));
+    // Another base name, or no name at all.
+    const ChainFunction other = with_signature("load(int)");
+    EXPECT_FALSE(same_function(&other, &outer));
+    const ChainFunction nameless;
+    EXPECT_FALSE(same_function(&nameless, &nameless));
+    EXPECT_FALSE(same_function(nullptr, &outer));
+    EXPECT_FALSE(same_function(&outer, nullptr));
+    EXPECT_FALSE(same_function(nullptr, nullptr));
+}
+
+TEST(FrameReconcileTest, DeadRecordOfAnInlinedNamesakeDoesNotHideItsHost) {
+    // parse(int) forwards to detail::parse(int), which is inlined into it and
+    // was left by an exception: [main, parse, detail::parse (dead)]. Then
+    // parse() catches, or makes a call of its own. The rule looks for the
+    // record of the function the catch or the call site lies in, parse(int),
+    // from the top. By base name alone it stopped at the dead record, found
+    // nothing above it and reclaimed nothing.
+    const ChainFunction f_main = with_signature("main");
+    const ChainFunction outer = with_signature("parse(int)");
+    const ChainFunction inner = with_signature("detail::parse(int)");
+    const std::vector<NamedRec> records = { { frame(0), &f_main },
+                                            { frame(1), &outer },
+                                            { frame(1), &inner } };
+    const ChainFunction wanted = with_signature("parse(int)");
+    const auto is_wanted = [&wanted](const NamedRec& record) {
+        return instrumentation::same_function(record.function, &wanted);
+    };
+    EXPECT_EQ(instrumentation::dead_records_above_match(records.data(), records.size(), frame(1), is_wanted), 1u);
+    // The same for an inline host: something entered in parse()'s frame whose
+    // chain names parse(int) as its host.
+    EXPECT_EQ(instrumentation::dead_records_above_hosts(records.data(), records.size(), frame(1),
+                                                        std::vector<const ChainFunction*>({ &wanted }),
+                                                        function_of),
+              1u);
+
+    // Looked for from inside the inlined function while it runs, the record on
+    // top is its own: nothing is dead.
+    const ChainFunction wanted_inner = with_signature("detail::parse(int)");
+    const auto is_inner = [&wanted_inner](const NamedRec& record) {
+        return instrumentation::same_function(record.function, &wanted_inner);
+    };
+    EXPECT_EQ(instrumentation::dead_records_above_match(records.data(), records.size(), frame(1), is_inner), 0u);
+
+    // Without signatures (GCC, both with internal linkage) the two cannot be
+    // told apart, and the record on top is taken, as before.
+    const ChainFunction bare_outer = bare("parse");
+    const ChainFunction bare_inner = bare("parse");
+    const std::vector<NamedRec> bare_records = { { frame(1), &bare_outer }, { frame(1), &bare_inner } };
+    const auto is_bare = [&bare_outer](const NamedRec& record) {
+        return instrumentation::same_function(record.function, &bare_outer);
+    };
+    EXPECT_EQ(instrumentation::dead_records_above_match(bare_records.data(), bare_records.size(), frame(1),
+                                                        is_bare),
+              0u);
+}
+
+TEST(FrameReconcileTest, HostCandidatesAreFunctionsAndOverloadsAreTwo) {
+    // Both chains name one host: one candidate.
+    const std::vector<ChainFunction> chain = { with_signature("leaf()"), with_signature("parse(int)"),
+                                               with_signature("main") };
+    const InlineEnterEvidence one = evidence_for(with_signature("leaf()"), chain, chain);
+    ASSERT_EQ(one.hosts.size(), 1u);
+    EXPECT_EQ(one.hosts[0]->name, "parse(int)");
+    EXPECT_TRUE(one.hosts[0]->mangled);
+    // Chains that name two overloads as the host: two candidates, where the
+    // base name alone made them one.
+    const std::vector<ChainFunction> other = { with_signature("leaf()"), with_signature("parse(int, int)"),
+                                               with_signature("main") };
+    const InlineEnterEvidence two = evidence_for(with_signature("leaf()"), chain, other);
+    EXPECT_EQ(bases_of(two.hosts), std::vector<std::string>({ "parse", "parse" }));
+    // Only what both agree on is dead: with a record for one overload alone,
+    // the other candidate has none, and nothing is known.
+    const ChainFunction f_parse = with_signature("parse(int)");
+    const ChainFunction f_dead = with_signature("gone()");
+    const std::vector<NamedRec> records = { { frame(1), &f_parse }, { frame(1), &f_dead } };
+    EXPECT_EQ(instrumentation::dead_records_above_hosts(records.data(), records.size(), frame(1), one.hosts,
+                                                        function_of),
+              1u);
+    EXPECT_EQ(instrumentation::dead_records_above_hosts(records.data(), records.size(), frame(1), two.hosts,
+                                                        function_of),
+              0u);
+}
+
+TEST(FrameReconcileTest, RecordWithABareNameIsNotAFunctionOfTheStandardLibrary) {
+    // GCC, where the standard library is not instrumented: a lambda (a bare
+    // "operator()" in the debug information) runs a functor with external
+    // linkage, inlined into it, and the functor compares two keys through
+    // std::less. The call of the program's operator< lies in
+    // std::less<Key>::operator(), which has no record. The records of the
+    // physical frame: [lambda, functor]. Neither is the wanted function, so
+    // nothing is known and nothing is reclaimed. Taking the lambda for it,
+    // because it has the base name and no signature to say otherwise,
+    // reclaimed the functor while it ran.
+    const ChainFunction lambda = bare("operator()");
+    const ChainFunction functor = with_signature("Functor::operator()(int, int) const");
+    const ChainFunction wanted = with_signature("std::less<Key>::operator()(Key const&, Key const&) const");
+    const std::vector<NamedRec> records = { { frame(1), &lambda }, { frame(1), &functor } };
+    const auto is_wanted = [&wanted](const NamedRec& record) {
+        return instrumentation::same_function(record.function, &wanted);
+    };
+    EXPECT_EQ(instrumentation::dead_records_above_match(records.data(), records.size(), frame(1), is_wanted), 0u);
+    EXPECT_EQ(instrumentation::dead_records_above_hosts(records.data(), records.size(), frame(1),
+                                                        std::vector<const ChainFunction*>({ &wanted }),
+                                                        function_of),
+              0u);
+    // The reverse: a wanted function with a bare name is no record that has a
+    // signature.
+    const ChainFunction wanted_bare = bare("operator()");
+    const std::vector<NamedRec> only_functor = { { frame(1), &functor } };
+    const auto is_bare = [&wanted_bare](const NamedRec& record) {
+        return instrumentation::same_function(record.function, &wanted_bare);
+    };
+    EXPECT_EQ(instrumentation::dead_records_above_match(only_functor.data(), only_functor.size(), frame(1),
+                                                        is_bare),
+              0u);
+    EXPECT_FALSE(instrumentation::same_function(&functor, &wanted_bare));
+    // The lambda itself is found by its bare name.
+    EXPECT_TRUE(instrumentation::same_function(&lambda, &wanted_bare));
 }

@@ -100,16 +100,16 @@ struct FrameRecord {
     const void* callee;
     const void* caller;
     const void* level;
-    // Base name (function_base_name) of the frame's function as the debug
-    // information names it — a pointer into the resolver's leaked name cache.
-    // Compared with the base names DWARF gives for inlined functions when
-    // records share a physical frame (see reclaim_dead_inlined_records_*). A
-    // frame that wrote no line keeps its name as well: under Clang an inlined
-    // std function is filtered but is the inline host of what is inlined into
-    // it, and a host's record is found by this name. Null when the resolver
-    // was not asked (no trace file for the thread) or the enter hook's barrier
-    // was left early; an empty string when nothing names the callee.
-    const std::string* name_base;
+    // The frame's function as the debug information names it (ChainFunction in
+    // frameReconcile.h) — a pointer into the resolver's leaked table of
+    // functions. Compared with the functions DWARF gives for inlined code when
+    // records share a physical frame (see reclaim_dead_inlined_records_* and
+    // same_function). A frame that wrote no line keeps its function as well:
+    // under Clang an inlined std function is filtered but is the inline host of
+    // what is inlined into it, and a host's record is found by this. Null when
+    // the resolver was not asked (no trace file for the thread), the enter
+    // hook's barrier was left early, or nothing names the callee.
+    const instrumentation::ChainFunction* function;
     // The return address of the enter hook's call for this frame: the frame's
     // place in the code. A frame that enters through the same hook call at
     // the same level proves this one dead (dead_records_from_same_hook_call).
@@ -670,18 +670,21 @@ void reclaim_dead_records(std::size_t count, Reclaim where) {
     }
 }
 
-// True when `record` belongs to a frame whose base name is `base` (see
-// function_base_name in frameReconcile.h). A frame that wrote no line has a
-// name too when the resolver could give it one (FrameRecord::name_base).
+// The base name of a record's function, for the one rule that asks for
+// functions of one name (namesake_may_be_running); null when nothing names the
+// record's function.
 NO_INSTRUMENT
-bool record_has_base_name(const FrameRecord& record, const std::string& base) {
-    return record.name_base != nullptr && !record.name_base->empty() && *record.name_base == base;
+const std::string* base_name_of_record(const FrameRecord& record) {
+    return record.function == nullptr ? nullptr : &record.function->base;
 }
 
 // Reclaims dead inlined records sitting ABOVE the parent of a frame that is
-// being entered by a normal call: `parent_base` is the base name of the
-// innermost function containing the call site (cached with the site's
-// location, so this costs no lookup), i.e. the frame's direct parent. Records
+// being entered by a normal call: `parent` is the innermost function
+// containing the call site as the debug information names it (cached with the
+// site's location, so this costs no lookup), i.e. the frame's direct parent,
+// and null when the debug information names none. A record is the parent's
+// when same_function says so (frameReconcile.h): in the usual case, where the
+// record on top is the parent's, that is one comparison of two pointers. Records
 // at the parent's level above the parent's own record are frames inlined into
 // that physical frame that were entered after the parent and never exited
 // (an inlined leaf that longjmp'ed out of a retry loop, a frame inlined into a
@@ -689,8 +692,8 @@ bool record_has_base_name(const FrameRecord& record, const std::string& base) {
 // touched, when the parent's record is not found in its group.
 NO_INSTRUMENT
 void reclaim_dead_inlined_records_above_parent(const instrumentation::FrameKey& key,
-                                               const std::string* parent_base, Reclaim where) {
-    if (parent_base == nullptr || parent_base->empty() || t_state.frames.empty()) {
+                                               const instrumentation::ChainFunction* parent, Reclaim where) {
+    if (parent == nullptr || t_state.frames.empty()) {
         return;
     }
     const FrameRecord& top = t_state.frames.back();
@@ -702,8 +705,8 @@ void reclaim_dead_inlined_records_above_parent(const instrumentation::FrameKey& 
     const void* parent_level = top.level;
     reclaim_dead_records(instrumentation::dead_records_above_match(
                                  t_state.frames.data(), t_state.frames.size(), parent_level,
-                                 [parent_base](const FrameRecord& record) {
-                                     return record_has_base_name(record, *parent_base);
+                                 [parent](const FrameRecord& record) {
+                                     return instrumentation::same_function(record.function, parent);
                                  }),
                          where);
 }
@@ -807,9 +810,9 @@ void reclaim_dead_inlined_records_on_enter(const instrumentation::FrameKey& key,
            && t_state.frames.back().level == key.level) {
         reclaim_dead_records(1, where);
     }
-    const auto base_name_of = [](const FrameRecord& record) { return record.name_base; };
     std::size_t dead = instrumentation::dead_records_above_hosts(
-            t_state.frames.data(), t_state.frames.size(), key.level, evidence->hosts, base_name_of);
+            t_state.frames.data(), t_state.frames.size(), key.level, evidence->hosts,
+            [](const FrameRecord& record) { return record.function; });
     if (dead > 0 && !evidence->found_by_base.empty()) {
         // Which inlined copy a frame is costs two more lookups per hook site,
         // so it is read here, for the records in question, and not at every
@@ -824,8 +827,8 @@ void reclaim_dead_inlined_records_on_enter(const instrumentation::FrameKey& key,
                                                             copies_at(record.hook_site, record.callee));
         };
         if (instrumentation::namesake_may_be_running(t_state.frames.data(), t_state.frames.size(), dead,
-                                                     evidence->found_by_base, key.callee, base_name_of,
-                                                     may_be_the_entry)) {
+                                                     evidence->found_by_base, key.callee,
+                                                     base_name_of_record, may_be_the_entry)) {
             dead = 0;
         }
     }
@@ -833,9 +836,9 @@ void reclaim_dead_inlined_records_on_enter(const instrumentation::FrameKey& key,
 }
 
 // Reclaims dead records that share the CATCHER's level: frames inlined into the
-// catcher's physical frame that the exception unwound. `chain` is the inline
-// chain at the catch site, whose innermost entry is the function that caught;
-// every record of the group above that function's record is dead.
+// catcher's physical frame that the exception unwound. The innermost function
+// at the catch site is the function that caught; every record of the group
+// above that function's record is dead.
 #ifdef LOG_EXCEPTIONS
 NO_INSTRUMENT
 void reclaim_dead_inlined_records_on_catch(const void* catch_level, const void* site) {
@@ -843,15 +846,15 @@ void reclaim_dead_inlined_records_on_catch(const void* catch_level, const void* 
         || !instrumentation::on_thread_stack(t_state.stack_bounds, catch_level)) {
         return;
     }
-    const std::vector<std::string>* chain = instrumentation::inline_chain_at(const_cast<void*>(site));
-    if (chain == nullptr || chain->empty()) {
+    const instrumentation::ChainFunction* catcher =
+            instrumentation::innermost_function_at(const_cast<void*>(site));
+    if (catcher == nullptr) {
         return;
     }
-    const std::string& catcher = (*chain)[0];
     reclaim_dead_records(instrumentation::dead_records_above_match(
                                  t_state.frames.data(), t_state.frames.size(), catch_level,
-                                 [&catcher](const FrameRecord& record) {
-                                     return record_has_base_name(record, catcher);
+                                 [catcher](const FrameRecord& record) {
+                                     return instrumentation::same_function(record.function, catcher);
                                  }),
                          Reclaim::at_catch);
 }
@@ -1589,7 +1592,7 @@ void __cyg_profile_func_enter(void *callee, void *caller) {
         // The hook call's bit in the records' summaries (FrameRecord::level_sites).
         const std::uint64_t site_bit = hook_site_bit(hook_site);
         instrumentation::FrameKey key{ callee, caller, nullptr };
-        const std::string* frame_base_name = nullptr;
+        const instrumentation::ChainFunction* frame_function = nullptr;
         // Exception barrier: a tracing hook must never inject an exception into the
         // traced program. Everything that can realistically throw (bad_alloc from
         // growing the frame stack, from the std::string work in get_thread_fp's
@@ -1640,21 +1643,21 @@ void __cyg_profile_func_enter(void *callee, void *caller) {
             if (fp != nullptr) {
                 instrumentation::ResolvedFrameView frame;
                 const bool loggable = instrumentation::resolve(callee, caller, frame);
-                // The frame's base name for its record: a pointer into the leaked
-                // name cache, valid for the process lifetime. A callee that is
-                // filtered has one too (see FrameRecord::name_base).
-                frame_base_name = frame.callee_base_name;
+                // The frame's function for its record: a pointer into the
+                // resolver's leaked table of functions, valid for the process
+                // lifetime. A callee that is filtered has one too (see
+                // FrameRecord::function).
+                frame_function = frame.callee_function;
                 if (loggable) {
                     // The call site names this frame's direct parent; dead inlined
                     // frames above the parent's record are reclaimed before this
-                    // line's depth is fixed. Only on the debug information's word:
-                    // where it has nothing for the call site, the name is the symbol
-                    // table's, which is the physical function's. A call made from a
-                    // function inlined into that one would then find its parent's
-                    // record above the "parent" and reclaim it while it runs.
-                    reclaim_dead_inlined_records_above_parent(
-                            key, frame.caller_function_from_debug_info ? frame.caller_function_base : nullptr,
-                            Reclaim::at_enter);
+                    // line's depth is fixed. Only on the debug information's word
+                    // (caller_function is null without it): where it has nothing
+                    // for the call site, the only name is the symbol table's, which
+                    // is the physical function's. A call made from a function
+                    // inlined into that one would then find its parent's record
+                    // above the "parent" and reclaim it while it runs.
+                    reclaim_dead_inlined_records_above_parent(key, frame.caller_function, Reclaim::at_enter);
                     // Timestamp only for frames that are actually logged; the view
                     // points at this stack buffer for the rest of the hook.
                     char timestamp[utils::PRETTY_TIME_BUF_SIZE];
@@ -1736,7 +1739,7 @@ void __cyg_profile_func_enter(void *callee, void *caller) {
             // Null only if the barrier above was left before the level was derived
             // (then the record is an unlogged one whose level nothing will match).
             record.level = key.level;
-            record.name_base = frame_base_name;
+            record.function = frame_function;
             record.hook_site = hook_site;
             // The top record is this frame's neighbour below: whatever the rules
             // above reclaimed is gone by now.

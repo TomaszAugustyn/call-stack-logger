@@ -464,7 +464,8 @@ const ChainFunction& addressResolver::function_at_entry(const Lookup& lookup) {
 }
 
 std::optional<std::string> addressResolver::resolve_function_name(void* address, const AddressInfo& address_info,
-                                                                  NameOf name_of, std::string& base) {
+                                                                  NameOf name_of,
+                                                                  const ChainFunction*& function) {
     // An invalid address_info means dladdr() failed for this address (its
     // Dl_info contents are undefined then).
     if (!address_info.valid) {
@@ -484,11 +485,11 @@ std::optional<std::string> addressResolver::resolve_function_name(void* address,
     // compile time via -finstrument-functions-exclude-file-list, so this is not needed.
     // See is_std_library_symbol() docstring for full explanation.
     if (info.dli_sname != nullptr && is_std_library_symbol(info.dli_sname)) {
-        // No line for this frame, but its record keeps a name: an inlined std
-        // function is the inline host of whatever is inlined into it, and the
-        // frame reconciliation finds a host's record by its base name. The
+        // No line for this frame, but its record keeps its function: an
+        // inlined std function is the inline host of whatever is inlined into
+        // it, and the frame reconciliation finds a host's record by that. The
         // dynamic symbol is the linkage name Clang's DWARF has as well.
-        base = std::string(function_base_name(demangle_cxa(info.dli_sname)));
+        function = &named_function(info.dli_sname);
         return std::nullopt;
     }
 #endif
@@ -500,19 +501,20 @@ std::optional<std::string> addressResolver::resolve_function_name(void* address,
 
     const Lookup lookup = look_up(*object, address);
     const std::string name = function_name_of(lookup, name_of);
-    // The base name for the frame reconciliation is that of the name the
-    // debug information gives the function whose code starts here (the
-    // outermost one it reports at the entry address), because inline chains
-    // and call sites are named from the debug information too. It differs
-    // from the printed name's for a GCC function with internal linkage, whose
-    // printed name comes from the symbol table: "void run<int>(int)" there,
-    // "run<int>" in DWARF, and for a template called with a lambda the two
-    // spell the lambda differently. Only the hooks' frames are reconciled.
-    if (name_of == NameOf::innermost_function && !lookup.entries.empty()) {
-        const std::string& dwarf = lookup.entries.back().function;
-        if (!dwarf.empty() && dwarf != name) {
-            base = std::string(function_base_name(demangle_cxa(dwarf.c_str())));
-        }
+    // For the frame reconciliation the callee is the function the debug
+    // information has where this code starts (the outermost one it reports at
+    // the entry address), because inline chains and call sites are named from
+    // the debug information too. Its name differs from the printed one for a
+    // GCC function with internal linkage, whose printed name comes from the
+    // symbol table: "void run<int>(int)" there, "run<int>" in DWARF, and for a
+    // template called with a lambda the two spell the lambda differently.
+    // Where the debug information has no function here, the printed name's is
+    // the function. Only the hooks' frames are reconciled.
+    if (name_of == NameOf::innermost_function && !lookup.entries.empty()
+        && !lookup.entries.back().function.empty()) {
+        function = &named_function(lookup.entries.back().function);
+    } else if (!name.empty()) {
+        function = &named_function(name);
     }
     if (name.empty()) {
         // Neither the debug information nor the symbol table of the file
@@ -521,6 +523,9 @@ std::optional<std::string> addressResolver::resolve_function_name(void* address,
         // not loggable (a bare line would say nothing).
         if (info.dli_sname == nullptr) {
             return std::nullopt;
+        }
+        if (function == nullptr) {
+            function = &named_function(info.dli_sname);
         }
         return demangle_cxa(info.dli_sname);
     }
@@ -533,11 +538,8 @@ std::optional<std::string> addressResolver::resolve_function_name(void* address,
     // check and get logged. Cold path only: this runs once per address, after
     // which the cached nullopt makes repeats a hash hit.
     if (is_std_library_symbol(name.c_str())) {
-        // Not logged, but named for the frame reconciliation, like the frames
-        // the first check filters.
-        if (base.empty()) {
-            base = std::string(function_base_name(demangle_cxa(name.c_str())));
-        }
+        // Not logged, but `function` is set for the frame reconciliation, like
+        // that of the frames the first check filters.
         return std::nullopt;
     }
 #endif
@@ -580,9 +582,11 @@ addressResolver::CachedLocation addressResolver::resolve_filename_and_line(void*
         // innermost_base_name() falls back to the symbol table where DWARF
         // names no function. That name is good for a text, and it is the
         // physical function's: the reconciliation must not take it for the
-        // direct parent of a call (see ResolvedFrameView).
-        location.function_from_debug_info =
-                !lookup.entries.empty() && !lookup.entries.front().function.empty();
+        // direct parent of a call (see ResolvedFrameView). So the function
+        // itself is handed on only where DWARF names it.
+        if (!lookup.entries.empty() && !lookup.entries.front().function.empty()) {
+            location.function = &named_function(lookup.entries.front().function);
+        }
     }
     // A DWARF position needs both a file and a line: libbacktrace reports the
     // compilation unit's file with line 0 for an address no line row covers,
@@ -633,7 +637,7 @@ bool addressResolver::resolve_no_unwind(void* callee_address, void* caller_addre
     const CachedName* name = hooks ? t_name_front.find(callee_address) : nullptr;
     const CachedLocation* location = hooks ? t_location_front.find(caller_address) : nullptr;
     if (name != nullptr && !name->name) {
-        out.callee_base_name = &name->base;
+        out.callee_function = name->function;
         return false;
     }
     if (name == nullptr || location == nullptr) {
@@ -660,7 +664,7 @@ bool addressResolver::resolve_no_unwind(void* callee_address, void* caller_addre
                     t_name_front.store(callee_address, name);
                 }
                 if (!name->name) {
-                    out.callee_base_name = &name->base;
+                    out.callee_function = name->function;
                     return false;
                 }
             }
@@ -709,18 +713,17 @@ bool addressResolver::resolve_no_unwind(void* callee_address, void* caller_addre
         if (name == nullptr) {
             auto name_it = names.find(callee_address);
             if (name_it == names.end()) {
-                std::string base;
-                std::optional<std::string> resolved =
-                        resolve_function_name(callee_address, callee_info, name_of, base);
-                name_it = names.emplace(callee_address, cache_name(std::move(resolved), std::move(base)))
-                                  .first;
+                CachedName resolved;
+                resolved.name =
+                        resolve_function_name(callee_address, callee_info, name_of, resolved.function);
+                name_it = names.emplace(callee_address, std::move(resolved)).first;
             }
             name = &name_it->second;
             if (hooks) {
                 t_name_front.store(callee_address, name);
             }
             if (!name->name) {
-                out.callee_base_name = &name->base;
+                out.callee_function = name->function;
                 return false;
             }
         }
@@ -740,26 +743,15 @@ bool addressResolver::resolve_no_unwind(void* callee_address, void* caller_addre
     }
 
     out.callee_function_name = &name->name.value();
-    out.callee_base_name = &name->base;
+    out.callee_function = name->function;
     out.caller_filename = &location->file;
     out.caller_line_number = location->line;
     out.caller_function_base = &location->function_base;
-    out.caller_function_from_debug_info = location->function_from_debug_info;
+    out.caller_function = location->function;
 #ifdef LOG_ADDR
     out.callee_address = std::make_optional(callee_address);
 #endif
     return true;
-}
-
-addressResolver::CachedName addressResolver::cache_name(std::optional<std::string> name, std::string base) {
-    CachedName cached;
-    if (!base.empty()) {
-        cached.base = std::move(base);
-    } else if (name) {
-        cached.base = std::string(function_base_name(*name));
-    }
-    cached.name = std::move(name);
-    return cached;
 }
 
 void addressResolver::resolve_location(void* address, ResolvedFrameView& out, SiteCall site_call) {
@@ -774,7 +766,7 @@ void addressResolver::resolve_location(void* address, ResolvedFrameView& out, Si
             out.caller_filename = &loc_it->second.file;
             out.caller_line_number = loc_it->second.line;
             out.caller_function_base = &loc_it->second.function_base;
-            out.caller_function_from_debug_info = loc_it->second.function_from_debug_info;
+            out.caller_function = loc_it->second.function;
             return;
         }
     }
@@ -789,7 +781,7 @@ void addressResolver::resolve_location(void* address, ResolvedFrameView& out, Si
     out.caller_filename = &loc_it->second.file;
     out.caller_line_number = loc_it->second.line;
     out.caller_function_base = &loc_it->second.function_base;
-    out.caller_function_from_debug_info = loc_it->second.function_from_debug_info;
+    out.caller_function = loc_it->second.function;
 }
 
 namespace {
@@ -914,21 +906,21 @@ addressResolver::CachedLocation addressResolver::resolve_event_site_location(voi
     return location;
 }
 
-std::vector<std::string> addressResolver::read_inline_chain(void* address, const AddressInfo& address_info) {
-    std::vector<std::string> chain;
+const ChainFunction* addressResolver::read_innermost_function(void* address,
+                                                              const AddressInfo& address_info) {
     if (!address_info.valid) {
-        return chain;
+        return nullptr;
     }
     const ObjectFile* object = ensure_object_loaded(address_info.info, address_info.load_bias);
     if (object == nullptr) {
-        return chain;
+        return nullptr;
     }
     const Lookup lookup = look_up(*object, address);
-    // Without a DWARF location there is no DWARF inline information either: an
-    // empty chain tells the caller that nothing is known, which it treats as
-    // "no inlining" only where that is provably safe.
+    // Without a DWARF location there is no DWARF inline information either:
+    // null tells the caller that nothing is known, which it treats as "no
+    // inlining" only where that is provably safe.
     if (lookup.entries.empty() || lookup.entries.front().file.empty() || lookup.entries.front().line == 0) {
-        return chain;
+        return nullptr;
     }
     // Only on the debug information's word. Where it has a line for the
     // address and names no function (the line table is in the program and the
@@ -939,48 +931,41 @@ std::vector<std::string> addressResolver::read_inline_chain(void* address, const
     // catch reclaim the record of a catcher that was inlined into that
     // function and went on running. Nothing is known then, as with no
     // location at all.
-    if (lookup.entries.front().function.empty()) {
-        return chain;
+    const std::string& dwarf = lookup.entries.front().function;
+    if (dwarf.empty()) {
+        return nullptr;
     }
-    std::string innermost = innermost_base_name(lookup);
-    if (innermost.empty()) {
-        return chain;
-    }
-    // The innermost function (named from DWARF, see innermost_base_name), then
-    // each function it was inlined into, outward — the order libbacktrace
-    // reports.
-    chain.push_back(std::move(innermost));
-    for (size_t i = 1; i < lookup.entries.size(); ++i) {
-        if (!lookup.entries[i].function.empty()) {
-            chain.emplace_back(function_base_name(demangle_cxa(lookup.entries[i].function.c_str())));
-        }
-    }
-    return chain;
+    const ChainFunction& function = named_function(dwarf);
+    return function.base.empty() ? nullptr : &function;
 }
 
-const std::vector<std::string>* addressResolver::resolve_inline_chain(void* address) {
+const ChainFunction* addressResolver::resolve_innermost_function(void* address) {
     // Same two-phase shape as resolve_no_unwind(): cache under s_resolver_mutex,
     // dladdr() with the mutex released, lookup and insertion under it again.
     {
         std::lock_guard<std::mutex> lock(s_resolver_mutex);
-        auto it = inline_chain_cache().find(address);
-        if (it != inline_chain_cache().end()) {
-            return &it->second;
+        auto it = innermost_function_cache().find(address);
+        if (it != innermost_function_cache().end()) {
+            return it->second;
         }
     }
     const AddressInfo address_info = query_address(address);
     std::lock_guard<std::mutex> lock(s_resolver_mutex);
-    auto it = inline_chain_cache().find(address);
-    if (it == inline_chain_cache().end()) {
-        it = inline_chain_cache().emplace(address, read_inline_chain(address, address_info)).first;
+    auto it = innermost_function_cache().find(address);
+    if (it == innermost_function_cache().end()) {
+        it = innermost_function_cache()
+                     .emplace(address, read_innermost_function(address, address_info))
+                     .first;
     }
-    return &it->second;
+    return it->second;
 }
 
-std::vector<ChainFunction> addressResolver::read_chain_functions(const ObjectFile& object, void* address,
-                                                                 std::vector<std::uint64_t>* numbers,
-                                                                 uintptr_t* symbol_value) {
-    std::vector<ChainFunction> chain;
+std::vector<const ChainFunction*> addressResolver::read_chain_functions(const ObjectFile& object,
+                                                                        void* address,
+                                                                        std::vector<std::uint64_t>* numbers,
+                                                                        uintptr_t* symbol_value) {
+    // Pointers into named_function_cache(), whose entries never move.
+    std::vector<const ChainFunction*> chain;
     const Lookup lookup = look_up(object, address);
     if (symbol_value != nullptr) {
         *symbol_value = lookup.symbol_value;
@@ -989,7 +974,7 @@ std::vector<ChainFunction> addressResolver::read_chain_functions(const ObjectFil
     if (numbers == nullptr) {
         for (const DwarfEntry& entry : entries) {
             if (!entry.function.empty()) {
-                chain.push_back(named_function(entry.function));
+                chain.push_back(&named_function(entry.function));
             }
         }
         return chain;
@@ -1006,7 +991,7 @@ std::vector<ChainFunction> addressResolver::read_chain_functions(const ObjectFil
     for (std::size_t i = entries.size(); i-- > 0;) {
         const DwarfEntry& entry = entries[i];
         if (!entry.function.empty()) {
-            chain.push_back(named_function(entry.function));
+            chain.push_back(&named_function(entry.function));
             const bool is_copy = i + 1 < entries.size();
             // 0 means "not known", so a hash that happens to be 0 becomes 1.
             numbers->push_back(!is_copy || !known ? 0 : outward != 0 ? outward : 1);
@@ -1110,7 +1095,7 @@ const InlinedCopies* addressResolver::resolve_inlined_copies(void* hook_site, vo
             const ChainFunction& function = function_at_entry(at_entry);
             std::vector<std::uint64_t> numbers;
             for (void* address : { inside_call, hook_site }) {
-                const std::vector<ChainFunction> chain
+                const std::vector<const ChainFunction*> chain
                         = read_chain_functions(*site_object, address, &numbers);
                 add_inlined_copies(copies, chain, function, numbers);
             }
@@ -1239,10 +1224,10 @@ std::string demangle_symbol(const char* mangled) {
     return demangle_cxa(mangled);
 }
 
-const std::vector<std::string>* inline_chain_at(void* address) {
+const ChainFunction* innermost_function_at(void* address) {
     // Same guard as the other entry points; the hooks already hold it.
     TracerScope guard;
-    return addressResolver::resolve_inline_chain(address);
+    return addressResolver::resolve_innermost_function(address);
 }
 
 const InlineEnterEvidence* inline_evidence_at_enter(void* hook_site, void* callee) {

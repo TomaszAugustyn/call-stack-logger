@@ -490,6 +490,26 @@ target_link_libraries(cslg_empty_range_traced_program_log_exceptions_elapsed PRI
     callstacklogger_log_exceptions_elapsed)
 cslg_apply_sanitizers(cslg_empty_range_traced_program_log_exceptions_elapsed)
 
+# Same-name driver: a function that forwards to an inlined function of its own
+# name (another namespace, another overload, another lambda), which is left by
+# an exception or a longjmp. The records of the two are told apart by their
+# signatures (see SameNameHostTest). At -O2 and built twice, like the drivers
+# above.
+add_executable(cslg_same_name_traced_program same_name_traced_program.cpp)
+target_compile_features(cslg_same_name_traced_program PRIVATE cxx_std_17)
+target_compile_options(cslg_same_name_traced_program PRIVATE -O2)
+target_link_libraries(cslg_same_name_traced_program PRIVATE callstacklogger_instrumented)
+cslg_apply_sanitizers(cslg_same_name_traced_program)
+
+add_executable(cslg_same_name_traced_program_log_exceptions_elapsed
+    same_name_traced_program.cpp)
+target_compile_features(cslg_same_name_traced_program_log_exceptions_elapsed PRIVATE cxx_std_17)
+target_compile_options(cslg_same_name_traced_program_log_exceptions_elapsed PRIVATE
+    ${INSTRUMENT_FLAGS} -O2)
+target_link_libraries(cslg_same_name_traced_program_log_exceptions_elapsed PRIVATE
+    callstacklogger_log_exceptions_elapsed)
+cslg_apply_sanitizers(cslg_same_name_traced_program_log_exceptions_elapsed)
+
 # The split-function driver (see above) against the LOG_EXCEPTIONS +
 # LOG_ELAPSED variant.
 add_executable(cslg_split_function_traced_program_log_exceptions_elapsed
@@ -790,6 +810,8 @@ target_compile_definitions(cslg_integration_tests PRIVATE
     EMPTY_RANGE_PROGRAM_PATH="$<TARGET_FILE:cslg_empty_range_traced_program>"
     EMPTY_RANGE_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH="$<TARGET_FILE:cslg_empty_range_traced_program_log_exceptions_elapsed>"
     SPLIT_DWARF_CATCH_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH="$<TARGET_FILE:cslg_split_dwarf_catch_traced_program_log_exceptions_elapsed>"
+    SAME_NAME_PROGRAM_PATH="$<TARGET_FILE:cslg_same_name_traced_program>"
+    SAME_NAME_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH="$<TARGET_FILE:cslg_same_name_traced_program_log_exceptions_elapsed>"
     STRAY_EXIT_PROGRAM_PATH="$<TARGET_FILE:cslg_stray_exit_traced_program>"
     SPLIT_FUNCTION_PROGRAM_PATH="$<TARGET_FILE:cslg_split_function_traced_program>"
     SPLIT_FUNCTION_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH="$<TARGET_FILE:cslg_split_function_traced_program_log_exceptions_elapsed>"

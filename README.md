@@ -766,6 +766,18 @@ are the debug information's, like those of the chains, not the ones a line
 prints: for a function with internal linkage GCC prints the symbol table's
 name, which spells a template differently.
 
+Two functions can share the last part of their names: a `parse(text)` that
+forwards to `detail::parse(text)`, an overload that calls another overload, a
+lambda that runs another lambda (both are `operator()`). When the inner one is
+inlined into the outer one, their records share a physical frame and that
+part of the name, and the inner one's record, once an exception or a `longjmp`
+has left it, must not be taken for the outer one's. So a record carries its
+function's full signature wherever the debug information has one. Two
+functions whose signatures differ are two functions, and so are a function
+with a signature and one that the debug information knows by a bare name.
+Clang's debug information has a signature for every C++ function, GCC's for
+every function with external linkage.
+
 ### Marking the frames that did not return ###
 
 With `LOG_EXCEPTIONS`, a reclaimed frame does not just disappear from the
@@ -865,6 +877,15 @@ spread of the numbers shown.
 
 What this does not cover, and what happens instead:
 
+- **A function with internal linkage inlined into another one of the same
+  name, compiled by GCC** (a `static` helper called like the function that
+  calls it, one lambda that runs another): GCC's debug information has one
+  bare name for both. When the inner one is left by `longjmp`, its record is
+  taken for the outer function's, and the calls the outer function makes
+  afterwards are drawn one level too deep, under the frame that was left,
+  until the outer function returns. With a signature for both, as Clang has it
+  for every C++ function and GCC for functions with external linkage, the two
+  are told apart.
 - **Two functions of one name with internal linkage, compiled by GCC**, both
   inlined into the same function and **called on the same source line**
   there: when the first is left by `longjmp` and the second is entered right

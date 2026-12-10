@@ -3973,6 +3973,133 @@ TEST(LtoOriginTest, CallOfAnOutOfLineConstructorSitsUnderIt) {
 #endif // LTO_ORIGIN_PROGRAM_PATH
 
 // ============================================================================
+// A function that forwards to an inlined function of its own name, which is
+// left by an exception or a longjmp (same_name_traced_program.cpp, compiled at
+// -O2).
+//
+// The rules that reclaim the records of frames that were left find a record
+// by its function: the function a call site lies in, the function that caught.
+// Compared by base name alone, the inlined function's dead record was taken
+// for the outer function's, nothing was reclaimed, and the outer function's
+// next calls were drawn one level too deep, under the frame that had been
+// left: after a longjmp with both compilers, after an exception with Clang.
+// The functions here have a signature in the debug information, which tells
+// them apart.
+// ============================================================================
+
+namespace {
+
+class SameNameHostRunner : public LogExceptionsRunner {
+protected:
+    // The lines of the calls a lambda's operator() made itself.
+    std::vector<int> depths_of_lambdas() const {
+        std::vector<int> depths;
+        for (const auto& line : trace_lines) {
+            if (line.find("::operator()(int) const  (called from:") != std::string::npos) {
+                depths.push_back(count_indentation_depth(line));
+            }
+        }
+        return depths;
+    }
+
+    // The tree of the four scenarios, the same in every build of the driver.
+    void expect_every_call_at_its_depth() const {
+        using Depths = std::vector<int>;
+        // A: same_parse(int) three times; detail::same_parse(int) is left by
+        // an exception the first two times.
+        EXPECT_EQ(depths_of_function(trace_lines, "same_parse(int)"), (Depths{ 1, 1, 1 })) << trace_content;
+        EXPECT_EQ(depths_of_function(trace_lines, "detail::same_parse(int)"), (Depths{ 2, 2, 2 }))
+                << trace_content;
+        // B: detail::same_load(int) is left by a longjmp twice.
+        EXPECT_EQ(depths_of_function(trace_lines, "same_load()"), (Depths{ 1 })) << trace_content;
+        EXPECT_EQ(depths_of_function(trace_lines, "detail::same_load(int)"), (Depths{ 2, 2 })) << trace_content;
+        // C: the overload same_convert(int, int) is left by a longjmp.
+        EXPECT_EQ(depths_of_function(trace_lines, "same_convert(int)"), (Depths{ 1 })) << trace_content;
+        EXPECT_EQ(depths_of_function(trace_lines, "same_convert(int, int)"), (Depths{ 2 })) << trace_content;
+        // D: the outer lambda, then the inner one, which is left by an
+        // exception.
+        EXPECT_EQ(depths_of_function(trace_lines, "same_lambdas(int)"), (Depths{ 1 })) << trace_content;
+        // E: a lambda, the functor it runs, and the program's operator<, which
+        // std::less<SameKey>::operator() calls. That function of the standard
+        // library has no record with GCC; the lambda must not be taken for it.
+        EXPECT_EQ(depths_of_function(trace_lines, "same_functor_in_lambda(int)"), (Depths{ 1 })) << trace_content;
+        EXPECT_EQ(depths_of_function(trace_lines, "SameFunctor::operator()(int, int) const"), (Depths{ 3 }))
+                << trace_content;
+        EXPECT_EQ(depths_of_function(trace_lines, "operator<(SameKey const&, SameKey const&)"), (Depths{ 4 }))
+                << "the functor was reclaimed while it ran:\n" << trace_content;
+        // The lambdas of D (outer, inner) and of E.
+        EXPECT_EQ(depths_of_lambdas(), (Depths{ 2, 3, 2 })) << trace_content;
+        // What threw or jumped, one level below the function that was left.
+        EXPECT_EQ(depths_of_function(trace_lines, "same_may_throw(int)"), (Depths{ 3, 3, 3, 4 }))
+                << trace_content;
+        EXPECT_EQ(depths_of_function(trace_lines, "same_may_jump(int)"), (Depths{ 3, 3, 3 })) << trace_content;
+        // The calls the outer function made after the inner one was left: at
+        // the outer function's own level. These are the lines that sat one
+        // level too deep.
+        EXPECT_EQ(depths_of_function(trace_lines, "same_recover(int)"), (Depths{ 2, 2, 2, 2, 2, 3 }))
+                << "a call after the inner function was left:\n" << trace_content;
+        EXPECT_EQ(depths_of_function(trace_lines, "same_marker(int)"),
+                  (Depths{ 2, 2, 2, 1, 2, 2, 2, 2, 1, 2, 1, 3, 2, 1, 4, 4, 3, 2, 1 }))
+                << "a call after the inner function was left:\n" << trace_content;
+    }
+};
+
+class SameNameHostTest : public SameNameHostRunner {
+protected:
+    void SetUp() override { run_driver(SAME_NAME_PROGRAM_PATH); }
+};
+
+class SameNameHostMarksTest : public SameNameHostRunner {
+protected:
+    void SetUp() override { run_driver(SAME_NAME_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH); }
+};
+
+} // namespace
+
+TEST_F(SameNameHostTest, EveryCallSitsAtItsDepthInTheDefaultBuild) {
+    expect_every_call_at_its_depth();
+}
+
+TEST_F(SameNameHostMarksTest, EveryCallSitsAtItsDepth) {
+    expect_every_call_at_its_depth();
+}
+
+// The frames that were left carry their mark, and only they: the inner
+// function and what it called, six lines after an exception and six after a
+// longjmp. No line kept its placeholder.
+TEST_F(SameNameHostMarksTest, OnlyTheFramesThatWereLeftAreMarked) {
+    int by_exception = 0;
+    int by_jump = 0;
+    int may_throw_seen = 0;
+    for (const auto& line : trace_lines) {
+        if (line.find("(called from:") == std::string::npos) continue;
+        EXPECT_EQ(line.find("pending"), std::string::npos) << "an exit hook did not patch its line:\n" << line;
+        if (count_indentation_depth(line) == 0) continue;
+        const char glyph = tree_glyph_of(line);
+        // The third same_parse() call returns: its inner function and
+        // same_may_throw() are not marked. They are the third of the four
+        // same_may_throw() lines and the detail::same_parse line in front.
+        const bool throws = line.find(" same_may_throw(int)  (called from:") != std::string::npos;
+        if (throws) ++may_throw_seen;
+        if (glyph == '!') {
+            ++by_exception;
+            EXPECT_TRUE(throws || line.find(" detail::same_parse(int)  (called from:") != std::string::npos
+                        || line.find("::operator()(int) const  (called from:") != std::string::npos)
+                    << "a frame that returned was marked:\n" << line;
+        } else if (glyph == '~') {
+            ++by_jump;
+            EXPECT_TRUE(line.find(" same_may_jump(int)  (called from:") != std::string::npos
+                        || line.find(" detail::same_load(int)  (called from:") != std::string::npos
+                        || line.find(" same_convert(int, int)  (called from:") != std::string::npos)
+                    << "a frame that returned was marked:\n" << line;
+        }
+    }
+    EXPECT_EQ(may_throw_seen, 4) << trace_content;
+    EXPECT_EQ(by_exception, 6) << trace_content;
+    EXPECT_EQ(by_jump, 6) << trace_content;
+}
+
+// ============================================================================
 // Frames deeper than the tree is drawn, left without their exit hooks: a
 // recursion 1,000 deep left by an exception, another by longjmp
 // (deep_unwind_traced_program.cpp).

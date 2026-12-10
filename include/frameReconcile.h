@@ -504,6 +504,45 @@ inline bool chain_names_function(const ChainFunction& entry, const ChainFunction
     return !(entry.mangled && function.mangled) || entry.name == function.name;
 }
 
+// True when a frame's record, whose function is `of_record`, belongs to the
+// function `wanted`: the function a call site lies in, the function that caught
+// an exception, an inline host. Null, or a function without a name, when
+// nothing names one of them, and then the answer is no.
+//
+// Both come out of the resolver's one table of functions, so the same pointer
+// is the same function, which is the usual case and costs no comparison of
+// names. Otherwise the names decide:
+//   * Both have a signature: the signatures have to agree. That tells two
+//     functions of one base name apart, which matters when a function is
+//     inlined into another of its name: a parse(text) that forwards to
+//     detail::parse(text) or to parse(text, options), one lambda's operator()
+//     that runs another's. The rules below take the first record from the top
+//     that matches. Compared by base name alone, the inlined function's record
+//     was taken for its host's, and once the inlined function had been left by
+//     an exception or a longjmp, its dead record stayed and hid the host's:
+//     nothing was reclaimed, and the host's next calls were drawn under the
+//     dead frame.
+//   * Neither has one (GCC's functions with internal linkage, C functions):
+//     the base names have to agree, which is all there is.
+//   * One has a signature and the other has none: two functions. Both names
+//     are the debug information's, and it names one function one way, with a
+//     linkage name or without. This matters for a wanted function that has no
+//     record at all. With GCC the standard library is not instrumented, so
+//     std::less<Key>::operator() is the function a call site lies in and has
+//     no record; a lambda of the program further down, which GCC's debug
+//     information knows as a bare "operator()", must not be taken for it, or
+//     every record above the lambda's is reclaimed while its frame runs.
+NO_INSTRUMENT
+inline bool same_function(const ChainFunction* of_record, const ChainFunction* wanted) {
+    if (of_record == nullptr || wanted == nullptr || wanted->base.empty()) {
+        return false;
+    }
+    if (of_record == wanted) {
+        return true;
+    }
+    return of_record->mangled == wanted->mangled && chain_names_function(*of_record, *wanted);
+}
+
 // What the debug information says about a function that is being ENTERED in
 // the physical frame of another one, gathered from the inline chains read
 // around its enter hook's call (add_inline_reading, once per chain).
@@ -528,12 +567,15 @@ struct InlineEnterEvidence {
     // recursion), so a record with its callee and caller may be its own live
     // outer activation.
     bool nested_in_itself = false;
-    // The base name of the function that follows each occurrence of the
-    // entering function in a chain: the candidates for its inline host. One
-    // entry when the chains agree. Several when they differ, or when a
-    // same-named function is involved (an overload known by its base name
-    // only); see dead_records_above_hosts for how that is settled.
-    std::vector<std::string> hosts;
+    // The function that follows each occurrence of the entering function in a
+    // chain: the candidates for its inline host. One entry when the chains
+    // agree. Several when they differ, or when a same-named function is
+    // involved (an overload known by its base name only); see
+    // dead_records_above_hosts for how that is settled. The pointers are the
+    // chain's own: entries of the resolver's table of functions, like the
+    // function on a frame's record, so that a host's record is usually found
+    // by comparing two pointers (same_function).
+    std::vector<const ChainFunction*> hosts;
     // The entering function's base name when some chain entry was taken for it
     // on the strength of that name alone, because one of the two had no
     // signature to compare (GCC's functions with internal linkage, C
@@ -553,22 +595,30 @@ struct InlineEnterEvidence {
 };
 
 // Adds what one inline chain (innermost first) says about `function`, the
-// function that is being entered, to `evidence`.
+// function that is being entered, to `evidence`. The chain's entries have to
+// stay where they are for as long as the evidence is used: it keeps pointers
+// to the host candidates.
 NO_INSTRUMENT
-inline void add_inline_reading(InlineEnterEvidence& evidence, const std::vector<ChainFunction>& chain,
+inline void add_inline_reading(InlineEnterEvidence& evidence, const std::vector<const ChainFunction*>& chain,
                                const ChainFunction& function) {
     std::size_t occurrences = 0;
     for (std::size_t i = 0; i < chain.size(); ++i) {
-        if (!chain_names_function(chain[i], function)) {
+        if (!chain_names_function(*chain[i], function)) {
             continue;
         }
         ++occurrences;
-        if (!(chain[i].mangled && function.mangled)) {
+        if (!(chain[i]->mangled && function.mangled)) {
             evidence.found_by_base = function.base;
         }
         if (i + 1 < chain.size()) {
-            const std::string& host = chain[i + 1].base;
-            if (std::find(evidence.hosts.begin(), evidence.hosts.end(), host) == evidence.hosts.end()) {
+            const ChainFunction* host = chain[i + 1];
+            const auto known = std::find_if(evidence.hosts.begin(), evidence.hosts.end(),
+                                            [host](const ChainFunction* candidate) {
+                                                return candidate == host
+                                                       || (candidate->mangled == host->mangled
+                                                           && candidate->name == host->name);
+                                            });
+            if (known == evidence.hosts.end()) {
                 evidence.hosts.push_back(host);
             }
         }
@@ -583,22 +633,22 @@ inline void add_inline_reading(InlineEnterEvidence& evidence, const std::vector<
 // those counts the SMALLEST. The records a wrong candidate would reclaim on
 // top of that are exactly the ones that may be alive, and a candidate without
 // a record says that nothing is known. 0 when there is no candidate.
-// `base_name_of(record)` returns the record's base name as a pointer to a
-// std::string, null when it has none.
-template <class Record, class BaseNameOf>
+// `function_of(record)` returns the record's function as a pointer to a
+// ChainFunction, null when nothing names it; a record is a candidate's when
+// same_function says so.
+template <class Record, class FunctionOf>
 NO_INSTRUMENT inline std::size_t dead_records_above_hosts(const Record* records, std::size_t count,
                                                           const void* level,
-                                                          const std::vector<std::string>& hosts,
-                                                          BaseNameOf base_name_of) {
+                                                          const std::vector<const ChainFunction*>& hosts,
+                                                          FunctionOf function_of) {
     if (hosts.empty()) {
         return 0;
     }
     std::size_t dead = count;
-    for (const std::string& host : hosts) {
+    for (const ChainFunction* host : hosts) {
         const std::size_t above = dead_records_above_match(
-                records, count, level, [&host, &base_name_of](const Record& record) {
-                    const std::string* base = base_name_of(record);
-                    return base != nullptr && !base->empty() && *base == host;
+                records, count, level, [host, &function_of](const Record& record) {
+                    return same_function(function_of(record), host);
                 });
         dead = std::min(dead, above);
     }
@@ -629,10 +679,10 @@ struct InlinedCopies {
 // per chain entry that tells which inlined copy the entry is, 0 where that is
 // not known. The entries are found the way add_inline_reading finds them.
 NO_INSTRUMENT
-inline void add_inlined_copies(InlinedCopies& copies, const std::vector<ChainFunction>& chain,
+inline void add_inlined_copies(InlinedCopies& copies, const std::vector<const ChainFunction*>& chain,
                                const ChainFunction& function, const std::vector<std::uint64_t>& numbers) {
     for (std::size_t i = 0; i < chain.size(); ++i) {
-        if (!chain_names_function(chain[i], function)) {
+        if (!chain_names_function(*chain[i], function)) {
             continue;
         }
         const std::uint64_t number = i < numbers.size() ? numbers[i] : 0;

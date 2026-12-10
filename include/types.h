@@ -18,6 +18,9 @@
 
 namespace instrumentation {
 
+// A function as the debug information names it (frameReconcile.h).
+struct ChainFunction;
+
 struct ResolvedFrame {
     std::string timestamp;
     std::optional<void*> callee_address;
@@ -62,26 +65,29 @@ struct ResolvedFrameView {
     const char* timestamp = "";
     std::optional<void*> callee_address;
     const std::string* callee_function_name = nullptr;
-    // Base name of the callee (see function_base_name in frameReconcile.h),
-    // cached with the name; used by the frame reconciliation in trace.cpp. Also
-    // set when the callee is filtered and the resolver answers "not loggable":
-    // the frame's record keeps the name.
-    const std::string* callee_base_name = nullptr;
+    // The callee as the debug information names it (see ChainFunction in
+    // frameReconcile.h), cached with the name; the frame reconciliation in
+    // trace.cpp keeps it in the frame's record. Also set when the callee is
+    // filtered and the resolver answers "not loggable": the frame's record
+    // keeps the function. Null when nothing names the callee.
+    const ChainFunction* callee_function = nullptr;
     const std::string* caller_filename = nullptr;
     std::optional<unsigned int> caller_line_number;
     // Base name (see function_base_name in frameReconcile.h) of the innermost
-    // function containing the call site — the frame's direct parent, even when
-    // that parent is an inlined copy. Empty when unknown. Cached with the
-    // location, so the enter hook reads it without another lookup; used by the
-    // frame reconciliation in trace.cpp.
+    // function containing the call site, as far as anything names it: the
+    // debug information, else the symbol table, else the dynamic symbol. Empty
+    // when unknown. Cached with the location. Good for a text and for
+    // recognizing a function by its name (Clang's terminate stub).
     const std::string* caller_function_base = nullptr;
-    // Whether the debug information gave that name. Only then is it the
-    // INNERMOST function at the call site. Where the debug information has
-    // nothing for the address, the name is the symbol table's, and the symbol
-    // table knows the physical function alone, whatever is inlined into it at
-    // that place. The frame reconciliation takes a frame's direct parent from
-    // the debug information only (see the enter hook in trace.cpp).
-    bool caller_function_from_debug_info = false;
+    // The innermost function containing the call site as the DEBUG INFORMATION
+    // names it: the frame's direct parent, even when that parent is an inlined
+    // copy. Null where the debug information names no function for the
+    // address. The symbol table's name would not do there: it knows the
+    // physical function alone, whatever is inlined into it at that place. The
+    // frame reconciliation takes a frame's direct parent from the debug
+    // information only (see the enter hook in trace.cpp). Cached with the
+    // location, so the enter hook reads it without another lookup.
+    const ChainFunction* caller_function = nullptr;
 };
 
 } // namespace instrumentation
