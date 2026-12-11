@@ -87,6 +87,47 @@ constexpr std::string_view MANGLED_NAME_PREFIX = "_Z";
 // symbol table ("foo.cold", "foo.constprop.0", "foo.isra.0").
 constexpr char CLONE_SUFFIX_SEPARATOR = '.';
 
+// How the old names of a file's global constructors and destructors start
+// ("_GLOBAL__I_<name>", "_GLOBAL__D_<name>"); Clang still names a static
+// initializer with a priority so ("_GLOBAL__I_000101").
+constexpr std::string_view GLOBAL_CDTOR_NAME_PREFIX = "_GLOBAL_";
+
+// Whether abi::__cxa_demangle reads `name` as the name of a function or an
+// object: a C++ name ("_Z...") or the old name of global constructors or
+// destructors ("global constructors keyed to <name>"). These are the two
+// tests libstdc++'s demangler makes; it reads every other text as the
+// mangling of a TYPE.
+NO_INSTRUMENT
+bool is_mangled_name(const char* name) {
+    if (std::strncmp(name, MANGLED_NAME_PREFIX.data(), MANGLED_NAME_PREFIX.size()) == 0) {
+        return true;
+    }
+    if (std::strncmp(name, GLOBAL_CDTOR_NAME_PREFIX.data(), GLOBAL_CDTOR_NAME_PREFIX.size()) != 0) {
+        return false;
+    }
+    // A separator, I or D, and an underscore; each test stops at the end of a
+    // shorter name.
+    const char* rest = name + GLOBAL_CDTOR_NAME_PREFIX.size();
+    return (rest[0] == '.' || rest[0] == '_' || rest[0] == '$') && (rest[1] == 'I' || rest[1] == 'D')
+           && rest[2] == '_';
+}
+
+// The readable form of a FUNCTION's name, from the debug information, the
+// symbol table or the dynamic symbol table: a mangled name (is_mangled_name())
+// demangled, every other name as it is. abi::__cxa_demangle reads any other
+// text as a TYPE's mangling, so a name that is not mangled but spells one
+// came out as that type: a C function f printed "float", one named i "int",
+// one named Ss "std::string", and GCC's bare name of a static function f was
+// "float" in the frame rules. (demangle_symbol() keeps the full demangler:
+// it is given the names of exception types, which are such manglings.)
+NO_INSTRUMENT
+std::string demangle_function_name(const char* name) {
+    if (!is_mangled_name(name)) {
+        return std::string(name);
+    }
+    return demangle_cxa(name);
+}
+
 // The texts printed in place of a callee name or a call site when the
 // resolver has nothing better; they are part of the trace format (tests and
 // the README spell them).
@@ -430,7 +471,7 @@ std::string addressResolver::innermost_base_name(const Lookup& lookup) {
     if (name.empty()) {
         return std::string();
     }
-    return std::string(function_base_name(demangle_cxa(name.c_str())));
+    return std::string(function_base_name(demangle_function_name(name.c_str())));
 }
 
 std::unordered_map<std::string, ChainFunction>& addressResolver::named_function_cache() {
@@ -444,7 +485,7 @@ const ChainFunction& addressResolver::named_function(const std::string& name) {
         ChainFunction function;
         if (!name.empty()) {
             function.mangled = name.compare(0, MANGLED_NAME_PREFIX.size(), MANGLED_NAME_PREFIX) == 0;
-            function.name = demangle_cxa(name.c_str());
+            function.name = demangle_function_name(name.c_str());
             function.base = std::string(function_base_name(function.name));
         }
         it = named_function_cache().emplace(name, std::move(function)).first;
@@ -527,7 +568,7 @@ std::optional<std::string> addressResolver::resolve_function_name(void* address,
         if (function == nullptr) {
             function = &named_function(info.dli_sname);
         }
-        return demangle_cxa(info.dli_sname);
+        return demangle_function_name(info.dli_sname);
     }
 #ifdef __clang__
     // Re-apply the std-library filter to the resolved name: the dladdr check
@@ -543,7 +584,7 @@ std::optional<std::string> addressResolver::resolve_function_name(void* address,
         return std::nullopt;
     }
 #endif
-    auto demangled = demangle_cxa(name.c_str());
+    auto demangled = demangle_function_name(name.c_str());
     return demangled.empty() ? std::nullopt : std::make_optional(demangled);
 }
 
@@ -560,7 +601,7 @@ addressResolver::CachedLocation addressResolver::resolve_filename_and_line(void*
     // The dynamic symbol names the containing function when nothing better turns
     // up below (a stripped object); the symbol table / DWARF answer replaces it.
     if (info.dli_sname != nullptr) {
-        location.function_base = std::string(function_base_name(demangle_cxa(info.dli_sname)));
+        location.function_base = std::string(function_base_name(demangle_function_name(info.dli_sname)));
     }
 
     const ObjectFile* object = ensure_object_loaded(info, address_info.load_bias);
@@ -604,14 +645,14 @@ addressResolver::CachedLocation addressResolver::resolve_filename_and_line(void*
         }
     }
     if (!function.empty()) {
-        location.file = demangle_cxa(function.c_str());
+        location.file = demangle_function_name(function.c_str());
         return location;
     }
     // Nothing in the file describes the address (typical for stripped objects:
     // no symbol table, no DWARF). The dynamic symbol, when there is one, is
     // the last source of a name.
     if (info.dli_sname != nullptr) {
-        location.file = demangle_cxa(info.dli_sname);
+        location.file = demangle_function_name(info.dli_sname);
         return location;
     }
     location.file = UNNAMED_FUNCTION;

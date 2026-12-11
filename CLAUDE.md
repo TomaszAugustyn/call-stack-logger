@@ -535,7 +535,17 @@ Address resolution happens in stages (implemented in `src/callStack.cpp`):
    local functions get names on Fedora).
 
 3. **`abi::__cxa_demangle()`** (from `<cxxabi.h>`) - Converts GCC-mangled C++ symbol names
-   (e.g., `_ZN1A3fooEv`) into human-readable form (e.g., `A::foo()`).
+   (e.g., `_ZN1A3fooEv`) into human-readable form (e.g., `A::foo()`). A function's name
+   is given to it only when the demangler reads it as a name (`is_mangled_name()`,
+   used by `demangle_function_name()`): a C++ name (`_Z...`) or the old name of a
+   file's global constructors or destructors (`_GLOBAL__I_<x>`, "global constructors
+   keyed to <x>"; Clang still names a static initializer with a priority so). Those
+   are the two tests libstdc++'s demangler makes, and it reads every other text as the
+   mangling of a TYPE: a C function named `f`, `i`, `Ss` or `Pi` used to be printed
+   "float", "int", "std::string" and "int*", and GCC's bare DWARF name of a static
+   function `f` was the base name "float" in the frame rules. Every other name is now
+   taken as it is. The names of exception types, which are such manglings, keep the
+   full demangler (`demangle_symbol()`).
 
 Results are **memoized per address**: `resolve_no_unwind()` consults two hash maps
 (callee address → demangled name, call-site address → file:line, both in
@@ -1963,6 +1973,7 @@ call-stack-logger/
 |       |-- first_cold_catch_traced_program.cpp # Instrumented at -O2, LOG_EXCEPTIONS + LOG_ELAPSED; a catch-all handler that is the first code of its compilation unit (GCC 13: no line row at its entry)
 |       |-- first_cold_catch_thrower.cpp # The function that throws for it, in a unit of its own
 |       |-- stray_exit_traced_program.cpp # Instrumented; calls the exit hook for a function that never entered
+|       |-- type_names_traced_program.c # Instrumented C; functions whose names are also manglings of types (f, i, Ss, Pi), and one with the old name of global constructors
 |       |-- split_function_traced_program.cpp # Instrumented at -O2; a function GCC splits, whose two hooks pass different callers
 |       |-- exceptions_traced_program.cpp # Instrumented LOG_EXCEPTIONS driver: every kind of non-local exit + markers
 |       |-- throwing_lib.cpp      # Shared lib built without instrumentation whose only function throws
@@ -2197,7 +2208,9 @@ twice), `-O2` in every build type and the sanitizer flags of the build. See
 
 ### `src/callStack.cpp`
 The core implementation. Key functions:
-- `demangle_cxa()` - Wraps `abi::__cxa_demangle` with RAII
+- `demangle_cxa()` - Wraps `abi::__cxa_demangle` with RAII; `demangle_function_name()` -
+  the same for the name of a function, only when `is_mangled_name()` says the demangler
+  reads it as a name, every other name as it is
 - `collect_pcinfo()` / `collect_syminfo()` - The C callbacks libbacktrace invokes
   (copy the strings, catch everything)
 - `addressResolver::ensure_object_loaded()` - Creates the object's own libbacktrace state and registers the object file at its load bias once, caches by `dli_fbase`
@@ -2698,6 +2711,8 @@ Test pure/deterministic functions from the include headers:
   against the `callstacklogger_log_exceptions_elapsed` variant library),
   `cslg_stray_exit_traced_program`
   (instrumented; calls the exit hook for a function that never entered),
+  `cslg_type_names_traced_program` (instrumented C; functions whose names are also
+  manglings of types),
   `cslg_split_function_traced_program` and
   `cslg_split_function_traced_program_log_exceptions_elapsed` (instrumented at -O2; a
   function GCC splits, against the default library and the
@@ -2806,6 +2821,14 @@ Test pure/deterministic functions from the include headers:
   are told from a running inline host by their hook call, which the symbol table shows
   to stand in the tried function's own code. Without the rule on hook calls they sat
   at depths 2, 3 and 4.
+- `TypeNamesTest.CFunctionsKeepNamesThatSpellATypeMangling` — runs
+  `cslg_type_names_traced_program`, a C program whose functions `Pi`, `Ss`, `i` and `f`
+  call each other in that order, after which `main` calls `_GLOBAL__I_type_names`. Each
+  of the first four lines must name its function as it is, at its depth, and no line may
+  name `int*`, `std::string`, `int` or `float`; with every name given to
+  `abi::__cxa_demangle`, the four lines read those types. The last line must read
+  "global constructors keyed to type_names", as it always did: the demangler reads that
+  form as a name, and a test of `_Z` alone would have printed it raw.
 - `StrayExitTest.ExitHookWithoutARecordLeavesTheOtherFramesAlone` — runs
   `cslg_stray_exit_traced_program`: `stray_host()` calls `__cyg_profile_func_exit` by
   hand for a function that never entered, then calls `stray_child()`. The child must
@@ -3707,3 +3730,6 @@ The project evolved through these milestones (earliest first):
     by name. An object compiled with `-flto` does not list them, and GNU ld 2.42 and
     gold bound the calls to glibc's own empty hooks, so the program ran untraced
     without a message.
+18. A finding of an attempt to tell two functions of one bare name apart, which was
+    given up (December 2026): a function's name is demangled only when it is a mangled
+    name. A C function named `f` had been printed "float".

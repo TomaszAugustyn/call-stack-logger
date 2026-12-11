@@ -121,6 +121,9 @@
 #ifndef STRAY_EXIT_PROGRAM_PATH
     #error "STRAY_EXIT_PROGRAM_PATH must be defined by CMake"
 #endif
+#ifndef TYPE_NAMES_PROGRAM_PATH
+    #error "TYPE_NAMES_PROGRAM_PATH must be defined by CMake"
+#endif
 #ifndef SPLIT_FUNCTION_PROGRAM_PATH
     #error "SPLIT_FUNCTION_PROGRAM_PATH must be defined by CMake"
 #endif
@@ -1268,6 +1271,51 @@ TEST(LongjmpTest, CallsAfterAJumpSitAtTheirTrueDepth) {
 // called by hand. Taking the record on top instead would hand the mistake on
 // to that record's frame and from there to every frame below it.
 // ============================================================================
+
+// ============================================================================
+// C functions whose names are also manglings of types (type_names_traced_program.c).
+// abi::__cxa_demangle reads "f" as float, "i" as int, "Ss" as std::string and
+// "Pi" as int*, and the tracer printed those types where the functions' names
+// belong. Only a C++ name ("_Z...") is demangled.
+// ============================================================================
+
+TEST(TypeNamesTest, CFunctionsKeepNamesThatSpellATypeMangling) {
+    char tmp_path[] = "/tmp/cslg_type_names_XXXXXX";
+    int fd = mkstemp(tmp_path);
+    ASSERT_GE(fd, 0) << "mkstemp failed";
+    close(fd);
+
+    std::string cmd = "CSLG_OUTPUT_FILE=\"" + std::string(tmp_path) + "\" \""
+                    + TYPE_NAMES_PROGRAM_PATH + "\" > /dev/null 2>&1";
+    int ret = system(cmd.c_str());
+    ASSERT_EQ(ret, 0) << "type_names_traced_program failed, exit=" << ret;
+
+    std::string content = read_file(tmp_path);
+    unlink(tmp_path);
+    const std::vector<std::string> lines = split_lines(content);
+
+    // The depths of the lines that name `name` as the called function.
+    const auto depths_of = [&lines](const std::string& name) {
+        std::vector<int> depths;
+        for (const auto& line : lines) {
+            if (line.find(" " + name + "  (called from:") != std::string::npos) {
+                depths.push_back(count_indentation_depth(line));
+            }
+        }
+        return depths;
+    };
+    // main(0) -> Pi(1) -> Ss(2) -> i(3) -> f(4).
+    EXPECT_EQ(depths_of("Pi"), (std::vector<int>{ 1 })) << content;
+    EXPECT_EQ(depths_of("Ss"), (std::vector<int>{ 2 })) << content;
+    EXPECT_EQ(depths_of("i"), (std::vector<int>{ 3 })) << content;
+    EXPECT_EQ(depths_of("f"), (std::vector<int>{ 4 })) << content;
+    for (const char* type : { "int*", "std::string", "int", "float" }) {
+        EXPECT_TRUE(depths_of(type).empty()) << "a function was named " << type << ":\n" << content;
+    }
+    // The demangler reads the old name of global constructors as a name, and
+    // the line keeps the text it always had.
+    EXPECT_EQ(depths_of("global constructors keyed to type_names"), (std::vector<int>{ 1 })) << content;
+}
 
 TEST(StrayExitTest, ExitHookWithoutARecordLeavesTheOtherFramesAlone) {
     char tmp_path[] = "/tmp/cslg_stray_exit_XXXXXX";

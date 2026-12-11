@@ -315,6 +315,15 @@
   program that links it without using it still contains nothing of the library;
   if you add `-finstrument-functions` yourself and link that target, pass the
   two options when you build with `-flto` (README, "Available CMake targets").
+- **A function whose name spells a type is printed by its name.** The tracer
+  gave every name it printed to the C++ demangler, which also reads the
+  mangling of a TYPE: a C function named `f` was printed "float", one named
+  `i` "int", `Ss` "std::string" and `Pi` "int*". The same happened to GCC's
+  bare debug-information name of a static C++ function `f`, which the frame
+  rules compare. A name is now demangled only when the demangler reads it
+  as a name: a C++ name (it starts with `_Z`) or the old name of global
+  constructors (`_GLOBAL__I_...`). Every other name is printed as it is. The
+  names of exception types in event lines are demangled as before.
 
 ## v1.0
 

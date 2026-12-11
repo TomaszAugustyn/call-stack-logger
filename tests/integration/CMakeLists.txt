@@ -202,6 +202,14 @@ target_compile_features(cslg_stray_exit_traced_program PRIVATE cxx_std_17)
 target_link_libraries(cslg_stray_exit_traced_program PRIVATE callstacklogger_instrumented)
 cslg_apply_sanitizers(cslg_stray_exit_traced_program)
 
+# Type-name driver: C functions whose names are also manglings of types (f,
+# i, Ss, Pi), and one with the old name of global constructors; the trace must
+# name the first four as they are and the last one as before (see
+# TypeNamesTest).
+add_executable(cslg_type_names_traced_program type_names_traced_program.c)
+target_link_libraries(cslg_type_names_traced_program PRIVATE callstacklogger_instrumented)
+cslg_apply_sanitizers(cslg_type_names_traced_program)
+
 # Split-function driver: a function GCC splits at -O2 (partial inlining), whose
 # two hooks then pass different callers. The exit hook must still find the
 # frame's record (see SplitFunctionTest). At -O2 in every build type, since the
@@ -811,6 +819,7 @@ target_compile_definitions(cslg_integration_tests PRIVATE
     SAME_NAME_PROGRAM_PATH="$<TARGET_FILE:cslg_same_name_traced_program>"
     SAME_NAME_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH="$<TARGET_FILE:cslg_same_name_traced_program_log_exceptions_elapsed>"
     STRAY_EXIT_PROGRAM_PATH="$<TARGET_FILE:cslg_stray_exit_traced_program>"
+    TYPE_NAMES_PROGRAM_PATH="$<TARGET_FILE:cslg_type_names_traced_program>"
     SPLIT_FUNCTION_PROGRAM_PATH="$<TARGET_FILE:cslg_split_function_traced_program>"
     SPLIT_FUNCTION_PROGRAM_LOG_EXCEPTIONS_ELAPSED_PATH="$<TARGET_FILE:cslg_split_function_traced_program_log_exceptions_elapsed>"
     GLOBAL_DTOR_PROGRAM_PATH="$<TARGET_FILE:cslg_global_dtor_traced_program>"
