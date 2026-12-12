@@ -1,4 +1,4 @@
-# Call Stack Logger #
+# Call Stack Logger / Runtime Eyes for your AI #
 
 ![GCC](https://github.com/TomaszAugustyn/call-stack-logger/actions/workflows/ci.yml/badge.svg?branch=master&event=push)
 <!-- The badge shows the status of the whole CI workflow (see CI/CD below) -->
@@ -6,7 +6,8 @@
 Call Stack Logger traces every function call of a C++ program on Linux. The compiler's
 `-finstrument-functions` hooks (GCC and Clang) write the calls to a text file as a call tree,
 with the file and line each call was made from, so the calls that led up to a crash are on disk
-when the program is gone. It is meant for debug and diagnostic builds.
+when the program is gone. It is meant for debug and diagnostic builds especially for environments
+where using debuggers is difficult.
 
 - The actual flow of execution of a run, call by call, with the file and line each call was made from.
 - The calls that led up to a crash or an unexpected exit, with their call sites, and the exception that ended the program, without a debugger: a core dump shows the stack at that moment, the trace shows how the program got there.
@@ -116,8 +117,8 @@ units list, and the last bytes of a zlib-compressed debug section;
 `THIRD_PARTY.md` has the details).
 
 Optional: the debug symbols of the C library (`libc6-dbg` on Debian and Ubuntu,
-`glibc-debuginfo` on Fedora) give the frames inside libc — the caller of `main`, for
-example — a file and a line instead of `:???`. The test suite also uses `objcopy` and
+`glibc-debuginfo` on Fedora) give the frames inside libc - the caller of `main`, for
+example - a file and a line instead of `:???`. The test suite also uses `objcopy` and
 `strip`, which come with the compiler.
 
 ## :wrench: Building and running ##
@@ -165,7 +166,7 @@ attribute). Standard library exclusion differs by compiler:
 |                                    | GCC                                                       | Clang                                                                                 |
 | ---------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------- |
 | **Std library exclusion**          | Compile-time (`-finstrument-functions-exclude-file-list`) | Runtime (mangled name filter in `resolve_function_name()`)                            |
-| **Exit hooks on exception unwind** | Emitted — the unwound frames' exits are traced            | **Not emitted** — the tracer reclaims the unwound frames at the next hook (see below) |
+| **Exit hooks on exception unwind** | Emitted - the unwound frames' exits are traced            | **Not emitted** - the tracer reclaims the unwound frames at the next hook (see below) |
 
 GCC auto-discovers std library header paths and excludes them at compile time. Clang does
 not support the exclude-file-list flag, so std library functions are filtered at runtime by
@@ -179,8 +180,8 @@ ordinary user code but can differ at the edges:
   `std::swap` overload) lives in your source file, so GCC traces it. Clang's filter only
   sees the mangled name, which starts with `std::`, and drops it.
 - **Third-party header-only code installed under `/usr/include`** (fmt, Boost, nlohmann
-  json, ...) sits inside a directory on GCC's exclude list — the list is built from the
-  compiler's system include paths, and `/usr/include` is one of them — so GCC never
+  json, ...) sits inside a directory on GCC's exclude list - the list is built from the
+  compiler's system include paths, and `/usr/include` is one of them - so GCC never
   instruments it. Clang instruments it and, because the names are not `std::`, traces it.
 
 **Exceptions under Clang, `longjmp` on both compilers.** Clang's
@@ -204,21 +205,21 @@ running: from the library's own startup constructor (`trace_begin`, which runs b
 `main()`) until the main thread's per-thread tracer state is torn down at the start of
 `exit()`. Calls outside that window are silently dropped:
 
-- **Global constructors** in your program that run before `trace_begin` — the order of
+- **Global constructors** in your program that run before `trace_begin` - the order of
   constructors across translation units and libraries is not defined, so a constructor in
   your code may run first. Instrumented functions it calls leave no trace line.
 - **After `main()` returns**, the only traced code on the main thread is the body of
   `thread_local` destructors that run before the tracer's own (glibc runs them in reverse
   order of first use, and the tracer's state is used from the very first hook, so any
-  `thread_local` object first touched during `main()` qualifies). `atexit` handlers —
-  including ones registered during `main()` — destructors of function-local statics and
+  `thread_local` object first touched during `main()` qualifies). `atexit` handlers -
+  including ones registered during `main()` - destructors of function-local statics and
   destructors of global objects are never traced. They may still call instrumented code
   safely; it just produces no lines. Worker threads are simpler: a thread's tracing stops
   when its own `thread_local` state is destroyed at thread exit.
 - **Frames still active when `exit()` is called.** `exit()` never returns, so the exit
   hooks of `main` and everything below it on the stack never fire. With `LOG_ELAPSED` those
   lines keep `[  pending ]` exactly as they would after a crash (see
-  [Crash diagnostics](#crash-diagnostics-via---pending-)) — a `[  pending ]` on `main` means
+  [Crash diagnostics](#crash-diagnostics-via---pending-)) - a `[  pending ]` on `main` means
   the program left through `exit()`, `_exit()`, `abort()` or a signal, not through
   `return`. With `LOG_EXCEPTIONS`, an exception that nobody caught leaves a `terminate`
   line naming it as the last line of the trace.
@@ -244,7 +245,7 @@ An event line of `LOG_EXCEPTIONS` carries its depth the same way:
 ## :jigsaw: Integrating into your own project ##
 
 Call Stack Logger ships a CMake target (`callstacklogger::instrumented`) that carries
-every flag needed for tracing — `-finstrument-functions`, `-g`, the exported hook
+every flag needed for tracing - `-finstrument-functions`, `-g`, the exported hook
 symbols, the GCC std-library exclude-file-list, and the library itself (with the symbol
 resolver inside, plus `-ldl`). A user project only needs to link against it; no
 per-target `target_compile_options` boilerplate.
@@ -255,7 +256,7 @@ test tree are built only for a standalone (top-level) build, so your own
 download; every test target the project does define carries a `cslg_` prefix
 (`cslg_unit_tests`, ...), so it cannot clash with a `unit_tests` target of yours; and
 the `LOG_ADDR` / `LOG_ELAPSED` macros stay private to the
-library — they are never defined in your translation units.
+library - they are never defined in your translation units.
 
 ### Prerequisites ###
 
@@ -265,7 +266,7 @@ Same as building Call Stack Logger standalone:
   `FETCHCONTENT_SOURCE_DIR_CSLG_LIBBACKTRACE` pointing at a local copy (see Requirements)
 - `libc6-dbg` recommended (file and line for the frames inside libc)
 
-### Method 1 — FetchContent (recommended) ###
+### Method 1 - FetchContent (recommended) ###
 
 No manual checkout required. CMake downloads Call Stack Logger on first configure.
 
@@ -290,7 +291,7 @@ add_executable(my_app main.cpp)
 target_link_libraries(my_app PRIVATE callstacklogger::instrumented)
 ```
 
-### Method 2 — Git submodule ###
+### Method 2 - Git submodule ###
 
 For projects that prefer to vendor the source (pinned version; for offline builds add
 `FETCHCONTENT_SOURCE_DIR_CSLG_LIBBACKTRACE`, see Requirements):
@@ -315,7 +316,7 @@ add_executable(my_app main.cpp)
 target_link_libraries(my_app PRIVATE callstacklogger::instrumented)
 ```
 
-### Method 3 — Without editing the project ###
+### Method 3 - Without editing the project ###
 
 To trace a project without changing any of its files (someone else's project, or a first
 try on your own), write the FetchContent lines into a file outside the project, say
@@ -350,7 +351,7 @@ again, delete the file and the build directory.
 
 ### Build and run ###
 
-No changes to your source code are required — the compiler's `-finstrument-functions`
+No changes to your source code are required - the compiler's `-finstrument-functions`
 flag inserts hooks into every function automatically.
 
 ```bash
@@ -374,7 +375,7 @@ Each trace line ends with `(called from: <file>:<line>)`. Call Stack Logger reso
 from the DWARF debug info (`-g`) in the CALLER's object file. The
 `callstacklogger::instrumented` target adds `-g` to targets that link against it, but
 third-party libraries you depend on (e.g. spdlog, fmt, boost) are compiled by their own
-CMake rules — and most C++ libraries default to `CMAKE_BUILD_TYPE=Release`, which omits
+CMake rules - and most C++ libraries default to `CMAKE_BUILD_TYPE=Release`, which omits
 `-g`. When a function inside such a library calls another function, both sides lack
 debug info, and the trace shows `(called from: SomeFunc:???)`.
 
@@ -393,7 +394,7 @@ The residual ~2 % is mostly inlined helpers where the compiler dropped line info
 One caveat at optimized levels (`-O2` and up): when the compiler **inlines** an
 instrumented function into its caller, the enter/exit hooks still fire (the call
 tree stays complete, durations and nesting are unaffected), but the inlined call
-has no physical stack frame — the return address the hook receives belongs to
+has no physical stack frame - the return address the hook receives belongs to
 the *enclosing* physical frame, so `(called from: ...)` reports that frame's
 call site, one level up. Functions the compiler keeps out-of-line get exact
 caller locations at every optimization level.
@@ -419,7 +420,7 @@ cslg_keep_debug_info(my_app INSTALL_DESTINATION bin)   # INSTALL_DESTINATION is 
 After every link it writes `my_app.debug` next to the binary (`objcopy
 --only-keep-debug`) and adds a `.gnu_debuglink` to the binary (`objcopy
 --add-gnu-debuglink`); the binary itself is not stripped. Strip it whenever you like
-afterwards — the link survives a full strip — and ship or install `my_app.debug` next to
+afterwards - the link survives a full strip - and ship or install `my_app.debug` next to
 it (or under `/usr/lib/debug`): the resolver follows the link and the trace is complete.
 Two costs to know: the `.debug` file is as large as the
 binary's debug information, and once the link exists the resolver reads the debug file
@@ -429,10 +430,10 @@ information still show their function names, with `:???` for the line.
 
 ### Available CMake targets ###
 
-| Target                             | What it adds to your executable                                                                                                                                                                                      |
-| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Target                             | What it adds to your executable                                                                                                                                                                                                                                         |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `callstacklogger::instrumented`    | `-finstrument-functions` (with GCC's exclude-file-list), `-g`, the exported hook symbols, a request that the linker take the hooks from the library, the library (symbol resolver included), `-ldl`, include path. **Use this for per-call tracing (the common case).** |
-| `callstacklogger::callstacklogger` | Library only: `-g`, the exported hook symbols, the library, `-ldl`, include path — no `-finstrument-functions`. Use this when you want just the on-demand [`get_call_stack()`](#on-demand-call-stack-capture) API without per-call hooks. |
+| `callstacklogger::callstacklogger` | Library only: `-g`, the exported hook symbols, the library, `-ldl`, include path - no `-finstrument-functions`. Use this when you want just the on-demand [`get_call_stack()`](#on-demand-call-stack-capture) API without per-call hooks.                               |
 
 The exported symbols are the two hooks, `__cyg_profile_func_enter` and
 `__cyg_profile_func_exit` (plugins loaded with `dlopen()` bind to them, see below),
@@ -466,7 +467,7 @@ cmake -B build -DDISABLE_INSTRUMENTATION=ON
 ```
 
 With the option on, `callstacklogger::instrumented` contributes nothing to your
-executable: no `-finstrument-functions`, no `-g`, no exported symbols and no library — a
+executable: no `-finstrument-functions`, no `-g`, no exported symbols and no library - a
 release build with the target in its link line is the same binary as one that never knew
 the library (the test suite compares the two). The `__cyg_profile_func_enter/exit` hooks
 compile out entirely. A program that calls the on-demand
@@ -478,8 +479,8 @@ out of a build that must stay byte-identical to one without the library.
 
 ### Selective instrumentation ###
 
-If you want per-target control — e.g., trace only one executable in a multi-target
-project — link `callstacklogger::instrumented` only on the targets you want traced,
+If you want per-target control - e.g., trace only one executable in a multi-target
+project - link `callstacklogger::instrumented` only on the targets you want traced,
 and link `callstacklogger::callstacklogger` (or nothing) on the others. Because
 `-finstrument-functions` is on the `instrumented` target's INTERFACE, it only reaches
 the consumers you choose.
@@ -488,7 +489,7 @@ the consumers you choose.
 
 Shared libraries loaded at runtime can be traced too: compile them with
 `-finstrument-functions` (the `callstacklogger::instrumented` compile flags) and do
-NOT link the library into them — their hooks bind at load time to the host
+NOT link the library into them - their hooks bind at load time to the host
 executable's exported `__cyg_profile_func_*` symbols.
 
 The host has the hooks only when something in it asks for them: its own instrumented
@@ -570,7 +571,7 @@ library stays under the GNU AGPLv3, with a commercial license as the alternative
 | `LOG_EXCEPTIONS`          | `OFF`   | Trace every throw, rethrow, catch and terminate in the call tree and mark the lines of the frames an exception or a `longjmp` left. Needs the shared libstdc++. See [Exceptions in the trace tree](#boom-exceptions-in-the-trace-tree-log_exceptions). |
 | `DISABLE_INSTRUMENTATION` | `OFF`   | Compile without any instrumentation hooks; `callstacklogger::instrumented` then contributes nothing to a program (see [Disabling tracing in a build](#disabling-tracing-in-a-build))                                                                   |
 | `CSLG_EXPORT_ALL_SYMBOLS` | `OFF`   | Link tracing programs with `-rdynamic` (every symbol exported) instead of exporting only the hooks and, with `LOG_EXCEPTIONS`, the interposers                                                                                                         |
-| `BUILD_BENCH`             | `OFF`   | Build the cost benchmark in `bench/` and its `bench` target (top-level builds only)                                                                                                                                                                      |
+| `BUILD_BENCH`             | `OFF`   | Build the cost benchmark in `bench/` and its `bench` target (top-level builds only)                                                                                                                                                                    |
 | `BUILD_TESTS`             | `OFF`   | Build unit and integration tests (fetches Google Test). Honored only when Call Stack Logger is the top-level project, never when consumed via `add_subdirectory` / FetchContent.                                                                       |
 | `COVERAGE`                | `OFF`   | Enable code coverage via GCC `--coverage` flag                                                                                                                                                                                                         |
 | `SANITIZE`                | (empty) | Enable a sanitizer for all cslg-owned targets: `address`, `undefined`, `address+undefined`, or `thread`. See [Sanitizers](#bug-sanitizers).                                                                                                            |
@@ -595,7 +596,7 @@ trace file descriptors) and `O_NOFOLLOW`, which rejects a symlink as the
 does not protect against symlinked *intermediate* directories. Point
 `CSLG_OUTPUT_FILE` only at directories you trust (avoid world-writable
 locations shared with untrusted users), and do not link the tracer into
-setuid/setgid binaries — the output path is taken from the environment.
+setuid/setgid binaries - the output path is taken from the environment.
 
 ## :stopwatch: Per-function timing (`LOG_ELAPSED`) ##
 
@@ -646,7 +647,7 @@ ended (see [Exceptions in the trace tree](#boom-exceptions-in-the-trace-tree-log
 The duration is written **on function exit** by patching the line in place
 (`pwrite()` over a 12-byte placeholder). If the program crashes while a
 function is still running, that line stays on disk with `[  pending ]`
-intact — **this is a feature, not a bug**. Every line carrying `[  pending ]`
+intact - **this is a feature, not a bug**. Every line carrying `[  pending ]`
 in the tail of a post-crash trace file identifies a frame that was active
 at the crash site:
 
@@ -659,16 +660,16 @@ at the crash site:
 
 Reading from the bottom up gives the call chain at the crash. Combined
 with the timestamps you also see roughly *when* each frame had been entered
-relative to the crash — additional signal that's hard to get from a stack
+relative to the crash - additional signal that's hard to get from a stack
 trace alone.
 
 The same degraded mode protects against I/O failures: if a trace line write
 fails (disk full, I/O error), the logger stops patching from that point on for
-the affected thread — later lines keep `[  pending ]` rather than risking
+the affected thread - later lines keep `[  pending ]` rather than risking
 duration bytes being written at stale offsets into the middle of other lines.
-Likewise, if the second (patching) file descriptor cannot be opened at all —
+Likewise, if the second (patching) file descriptor cannot be opened at all -
 e.g. `/proc` is not mounted in a minimal container, or the process ran out of
-descriptors — tracing itself continues normally and every line simply keeps
+descriptors - tracing itself continues normally and every line simply keeps
 `[  pending ]`; a warning on `stderr` explains why.
 
 ### What the duration measures ###
@@ -678,7 +679,7 @@ the clock as its **last** step (after symbol resolution, formatting, and the
 line write) and the exit hook reads it **first** (before its own formatting and
 `pwrite`), so the tracer's per-call work is not billed to the function it
 traces. Tracing overhead of calls nested *inside* a function does remain part
-of that function's span — a parent's duration always contains its children's
+of that function's span - a parent's duration always contains its children's
 full spans, hooks included.
 
 ### Cost ###
@@ -689,7 +690,7 @@ Adds two `steady_clock::now()` reads (~20 ns each with a TSC clocksource; over
 line (the placeholder + separator space). For a debug-time tool this is
 small next to the resolver's first lookup of each address. With
 `LOG_ELAPSED=OFF` the produced binary is byte-identical to a build without
-the option — the entire feature is gated behind compile-time `#ifdef`s.
+the option - the entire feature is gated behind compile-time `#ifdef`s.
 
 `LOG_ELAPSED` works alongside the multi-threaded per-thread-file design;
 each thread keeps its own pair of file descriptors and patches durations
@@ -699,8 +700,8 @@ One limitation: do not point two *processes* at the same `CSLG_OUTPUT_FILE`
 concurrently when `LOG_ELAPSED` is on. Each process tracks its own byte cursor
 from the position it observed at startup; a second process appending to the
 same file shifts the real offsets and the in-place duration patches would land
-inside the other process's lines. (Concurrent *threads* are fine — they write
-to separate per-thread files. Sequential runs are fine too — each run re-reads
+inside the other process's lines. (Concurrent *threads* are fine - they write
+to separate per-thread files. Sequential runs are fine too - each run re-reads
 the file size on start.)
 
 ## :boom: Exceptions in the trace tree (`LOG_EXCEPTIONS`) ##
@@ -875,7 +876,7 @@ two-frame unwind and cached per thread; afterwards each hook pays one hash
 lookup and an addition. For a frame that keeps a frame pointer the level derives
 from that pointer rather than from the hook's frame address (on x86; the two
 sit a fixed two words apart), which stays exact when the frame's size differs
-from call to call — `alloca()`, variable-length arrays — where the distance to
+from call to call - `alloca()`, variable-length arrays - where the distance to
 the hook's frame changes with every call. A catch measures the catcher's level
 afresh instead of trusting the cache: a stale distance there could reclaim the
 catcher's own record.
@@ -913,8 +914,8 @@ the first instruction after it, and both are searched for the entering function
 under the name the debug information has for it at its own address.
 A hook call is not always counted as part of the function it belongs to: GCC
 gives the call no scope of its own, so when the optimizer moves an instruction
-of the host between the function's entry and its hook call — a constructor that
-sets a few members and then constructs one — the chain at the call starts at
+of the host between the function's entry and its hook call - a constructor that
+sets a few members and then constructs one - the chain at the call starts at
 the host. A record is reclaimed only on what the chains that name the entering
 function agree on, and when none names it, nothing is reclaimed there.
 
@@ -1057,8 +1058,8 @@ takes no lock, because each thread keeps a cache in front of the shared lookup
 tables (see Thread Safety). Measured with a probe of N threads, each making
 300,000 traced calls to a tiny function, on the same host with the library at -O0
 and per-thread trace files on tmpfs: 3.0 µs per call with 1, 4 and 8 threads.
-Before the per-thread cache, the shared mutex — held for two hash lookups per
-call — made the threads sleep on it from four threads up: 4.0 µs at 4 and 5.3 µs
+Before the per-thread cache, the shared mutex - held for two hash lookups per
+call - made the threads sleep on it from four threads up: 4.0 µs at 4 and 5.3 µs
 at 8 threads, and a thread's first lookup in a large library (about 20 ms)
 stalled the other threads' calls for as long. The benchmark table above does not
 show this: it sweeps 4,000 distinct functions, more than the cache holds (1,024
@@ -1115,7 +1116,7 @@ What this does not cover, and what happens instead:
 
 Call Stack Logger has **full multi-threaded support**: each thread writes to its own
 independent trace file. The main thread writes to `CSLG_OUTPUT_FILE` (or `trace.out`
-fallback), and every worker thread writes to `<base>_tid_<gettid>` — e.g., if
+fallback), and every worker thread writes to `<base>_tid_<gettid>` - e.g., if
 `CSLG_OUTPUT_FILE=/tmp/prog.out`, a worker with kernel TID 12345 writes to
 `/tmp/prog.out_tid_12345`. The numeric TID matches what `ps -L`, `top -H`, and
 `/proc/<pid>/task/<tid>` show, making it easy to correlate a trace file with a specific
@@ -1129,32 +1130,32 @@ Each file starts with a header that includes the owning thread's ID:
 ```
 
 Per-thread state (`thread_local` call stack, re-entrancy guard) and per-thread `FILE*`
-mean the hot write path has **zero cross-thread synchronization** — each thread writes
-to its own file descriptor, and a warm traced call — one whose callee and call site the
-thread has seen before — takes no lock at all: each thread keeps a small cache (32 KB) in
-front of the shared lookup tables. Symbol resolution — the first sight of each address — is still
+mean the hot write path has **zero cross-thread synchronization** - each thread writes
+to its own file descriptor, and a warm traced call - one whose callee and call site the
+thread has seen before - takes no lock at all: each thread keeps a small cache (32 KB) in
+front of the shared lookup tables. Symbol resolution - the first sight of each address - is still
 serialized by a mutex (libbacktrace parses a compilation unit lazily, and two threads doing
 so at once would both parse it), but file I/O is fully parallel, and dynamic-linker lookups (`dladdr`)
-run outside that mutex — so a plugin whose constructors are instrumented can be
+run outside that mutex - so a plugin whose constructors are instrumented can be
 `dlopen()`ed while other threads are tracing without deadlocking on the loader lock.
 
 **Shutdown race (documented trade-off):** at program exit, the main thread flushes
 each worker's trace file but deliberately does NOT close other threads' file
-descriptors — closing a stdio `FILE*` while another thread holds a pointer to it
+descriptors - closing a stdio `FILE*` while another thread holds a pointer to it
 would be a use-after-free, and releasing a raw fd number lets a subsequent
 `open()` reuse it for an unrelated file. Per-thread destructors close their own
-descriptors at thread exit (race-free — only the owning thread accesses its own
+descriptors at thread exit (race-free - only the owning thread accesses its own
 `FILE*`), and any fds still open at process exit are closed by the kernel.
 Worst case for a worker mid-`fprintf` at shutdown is therefore a torn final
 line, bounded by line-buffered mode to at most one per thread.
 
-`fork()` is not supported — the child process inherits the parent's `thread_local`
+`fork()` is not supported - the child process inherits the parent's `thread_local`
 state including `FILE*` pointers pointing to inherited file descriptors.
 
 **Thread cancellation.** The hooks run with cancellation disabled
 (`pthread_setcancelstate`), so a `pthread_cancel()` request never lands inside the
 tracer: it is honored at the next cancellation point of the traced program itself,
-exactly as it would be without instrumentation. This is required, not optional — both
+exactly as it would be without instrumentation. This is required, not optional - both
 compilers emit the call to the hook as non-throwing, so an unwind that started inside
 a hook (glibc implements cancellation as a forced unwind) would terminate the process.
 Asynchronous cancellation (`PTHREAD_CANCEL_ASYNCHRONOUS`) is not supported.
@@ -1162,7 +1163,7 @@ Asynchronous cancellation (`PTHREAD_CANCEL_ASYNCHRONOUS`) is not supported.
 **Process start and exit** are covered in [What is not traced](#what-is-not-traced).
 
 **Signal handlers are not safe to trace.** The instrumentation hooks allocate
-memory, take a mutex, and use stdio — none of which is async-signal-safe. If a
+memory, take a mutex, and use stdio - none of which is async-signal-safe. If a
 signal interrupts a thread mid-`malloc` (or mid-resolution) and the handler runs
 instrumented functions, the enter hook re-enters the allocator on the same
 thread and can deadlock. Keep signal handlers non-instrumented: define them in a
@@ -1187,7 +1188,7 @@ ctest --output-on-failure
 
 `ctest` registers two tests, `cslg_unit_tests` and `cslg_integration_tests` (each a
 Google Test binary of the same name under `build/tests/`). `BUILD_TESTS` is honored
-only for a top-level build of this repository — see
+only for a top-level build of this repository - see
 [Integrating into your own project](#jigsaw-integrating-into-your-own-project).
 
 To generate a code coverage report (requires `lcov` 2.0+):
@@ -1235,17 +1236,17 @@ void my_function() {
 
 `get_call_stack()` returns a `std::vector<std::optional<ResolvedFrame>>` (innermost
 frame first). Unlike the automatic instrumentation, this does NOT require
-`-finstrument-functions` — it uses `backtrace()` plus the same symbol resolution at the point of call.
+`-finstrument-functions` - it uses `backtrace()` plus the same symbol resolution at the point of call.
 Useful for logging a stack snapshot from an error handler or logging site.
 
 **Optimized builds:** `backtrace()` only sees *physical* stack frames. At `-O2`
 and above the compiler may inline a function into its caller, or turn a call in
-tail position into a jump (sibling-call optimization) — such frames silently
+tail position into a jump (sibling-call optimization) - such frames silently
 disappear from the captured stack. If you need complete stacks from optimized,
 non-instrumented code, compile the relevant translation units with
 `-fno-optimize-sibling-calls` and mark must-appear functions
 `__attribute__((noinline))`. (Code traced via `-finstrument-functions` is not
-affected by the tail-call part — the exit hook after every call keeps calls out
+affected by the tail-call part - the exit hook after every call keeps calls out
 of tail position.)
 
 **Naming of captured frames:** each frame is named after the function that owns it, the
@@ -1258,7 +1259,7 @@ innermost function there, as releases before v1.0 did, called the frame after th
 
 For debugging, the build supports AddressSanitizer (ASan), UndefinedBehaviorSanitizer
 (UBSan), and ThreadSanitizer (TSan) via the `SANITIZE` CMake option. Flags are applied
-**PRIVATE** to every cslg-owned target (library, `runDemo`, test programs) — external
+**PRIVATE** to every cslg-owned target (library, `runDemo`, test programs) - external
 users who integrate via `add_subdirectory` / FetchContent never inherit sanitizer
 flags, so your production integrations are unaffected.
 
@@ -1284,7 +1285,7 @@ docker compose run sanitize-tsan-clang   # Clang — TSan
 
 The GCC sanitizer services are also run in CI on every push and pull request so
 regressions in memory safety, UB, or thread safety fail the build automatically.
-The Clang services exist for local spot-checks — Clang's LSan is stricter than
+The Clang services exist for local spot-checks - Clang's LSan is stricter than
 GCC's, so running them periodically is worth it as toolchain versions drift.
 
 LeakSanitizer runs without a suppression file: the symbol resolver allocates through
@@ -1292,7 +1293,7 @@ LeakSanitizer runs without a suppression file: the symbol resolver allocates thr
 report, and the library's own caches are reachable from static storage. Any allocation
 the library loses is reported.
 
-MSan is intentionally unsupported — it requires an MSan-instrumented libstdc++/libc,
+MSan is intentionally unsupported - it requires an MSan-instrumented libstdc++/libc,
 which is impractical without a full toolchain rebuild, and produces enormous noise
 otherwise.
 
@@ -1330,7 +1331,7 @@ docker compose run sanitize-asan
 # Run under ThreadSanitizer (GCC)
 docker compose run sanitize-tsan
 
-# Same, but with Clang (for occasional cross-checking — not run in CI)
+# Same, but with Clang (for occasional cross-checking - not run in CI)
 docker compose run sanitize-asan-clang
 docker compose run sanitize-tsan-clang
 ```
@@ -1342,7 +1343,7 @@ including `libc6-dbg` (debug symbols for libc, which give the frames inside libc
 
 GitHub Actions runs on every push and pull request to `master`:
 - **GCC (build, test, coverage):** Builds, runs unit and integration tests, generates lcov HTML report (uploaded as an artifact).
-- **GCC RelWithDebInfo (optimized build, test):** Builds with `-DCMAKE_BUILD_TYPE=RelWithDebInfo` (the build type recommended to integrators) and runs the full suite — pins caller resolution and the documented inlining semantics under optimization.
+- **GCC RelWithDebInfo (optimized build, test):** Builds with `-DCMAKE_BUILD_TYPE=RelWithDebInfo` (the build type recommended to integrators) and runs the full suite - pins caller resolution and the documented inlining semantics under optimization.
 - **Clang (build, test):** Builds and runs unit and integration tests.
 - **Clang RelWithDebInfo (optimized build, test):** The same suite with Clang at `-O2 -g`. Clang at -O2 lays the instrumented code out differently from GCC at -O2 and from Clang at -O0 (tail-called exit hooks, its own inlining and landing pads, and no exit hook on the exception-unwind path), so the frame reconciliation and the exception paths meet that combination only here.
 - **Instrumentation disabled (build, unit tests):** Configures with `-DDISABLE_INSTRUMENTATION=ON` and every `LOG_*` option on, builds, and runs the unit tests (the integration tests are skipped at configure time by design). Keeps the `#ifdef` seams between the options and the kill switch building; nothing else exercises that configuration.
@@ -1351,7 +1352,7 @@ GitHub Actions runs on every push and pull request to `master`:
 - **Sanitize (GCC, ASan + UBSan + LSan):** Builds with `SANITIZE=address+undefined` and every `LOG_*` option on (`LOG_EXCEPTIONS`, `LOG_ELAPSED`, `LOG_ADDR`), and runs the full test suite under AddressSanitizer, UndefinedBehaviorSanitizer, and LeakSanitizer, so the exception interposers, the in-place patching and the address column run sanitized in the shipped library too, not only in the per-flag test variants. Fails on any memory error, UB, or leak.
 - **Sanitize (GCC, TSan):** Builds with `SANITIZE=thread` and the same options, and runs the full test suite under ThreadSanitizer.
 
-Clang sanitizer runs are intentionally NOT part of CI — GCC covers the core sweep, and Clang's LSan behaviour drifts across toolchain versions which would add maintenance noise. They remain available locally via `docker compose run sanitize-asan-clang` / `sanitize-tsan-clang`.
+Clang sanitizer runs are intentionally NOT part of CI - GCC covers the core sweep, and Clang's LSan behaviour drifts across toolchain versions which would add maintenance noise. They remain available locally via `docker compose run sanitize-asan-clang` / `sanitize-tsan-clang`.
 
 ## :balance_scale: Copyright and License ##
 
