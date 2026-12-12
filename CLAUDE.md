@@ -1050,8 +1050,11 @@ in `tests/unit/test_frame_reconcile.cpp`):
   pointer (the calling frame keeps a frame pointer), and it stays exact for
   frames whose size varies between activations — `alloca()`, variable-length
   arrays — where the distance from the hook's frame to the CFA changes with
-  every call; such frames always keep a frame pointer. Later hooks pay one hash
-  lookup. A site the unwinder cannot describe gets the minimum distance (24
+  every call; such frames always keep a frame pointer. Later hooks pay one lookup
+  in the front cache, inline in the two hooks (`frame_level()` is always_inline);
+  the hash map, the measurement and the insertion are `frame_level_slow()`, out of
+  line, where the walk that measures a site starts, in the place `frame_level()`
+  had in the stack. A site the unwinder cannot describe gets the minimum distance (24
   bytes), which keeps its level at or below the true value and the ordering
   sound. The distance holds only while the hook's frame address keeps one
   distance from the hook's own CFA, which is why each hook is split in two:
@@ -1094,7 +1097,15 @@ in `tests/unit/test_frame_reconcile.cpp`):
   Cost of the split, counted with callgrind as the difference between 40,000
   and 20,000 traced calls of a leaf: 12 to 23 more instructions per traced call
   with the library at RelWithDebInfo (0.3 to 0.5 %), 36 to 53 more at -O0 (0.5
-  to 0.8 %), where the hand-over is a real call.
+  to 0.8 %), where the hand-over is a real call. Inlining the front cache's part
+  of `frame_level()` into the hooks, a later change, takes back more than that at
+  RelWithDebInfo and part of it at -O0: 33 to 70 fewer instructions per traced
+  call at RelWithDebInfo and 9 to 16 fewer at -O0, GCC and Clang, the default
+  library and the one with LOG_EXCEPTIONS and LOG_ELAPSED (the hooks' own lines in
+  `src/trace.cpp` alone: 55 to 59 and 8 to 16 fewer). The walks that measure a
+  site are as many as before; with GCC each costs 0.7 % to 1 % more, with Clang
+  within 0.7 % either way, and whole runs of seven test programs stay within
+  0.06 % of before.
   NOT covered, as before the split: an INSTRUMENTED function that GCC realigns
   through a register (an over-aligned local such as `alignas(32)` or AVX spills,
   plus a call with arguments on the stack). Its frame pointer is set after the
@@ -1900,11 +1911,12 @@ the bridge between the two files is the internal `include/exceptionEvents.h`).
   deliberately (the callee's function, with its base name, is looked up once into the name cache,
   `CachedName`, and handed to the hook as `ResolvedFrameView::callee_function` —
   parsing a base name per call with `std::string_view` at -O0 cost about a microsecond —
-  and `frame_level()` consults a 256-slot direct-mapped front cache before the
-  per-site hash map). Measured through an external CMake consumer on the
-  reference host (hpet VM, trace to /dev/null): a throw+catch pair costs about
-  6 µs more with the option than without, mostly the two event lines (README's
-  cost table has the numbers).
+  and `frame_level()`, inline in the hooks, consults a 256-slot direct-mapped
+  front cache before the per-site hash map, which `frame_level_slow()` asks out of
+  line). Measured through an external CMake consumer on the reference host (hpet
+  VM, trace to /dev/null): a throw+catch pair costs about 6 µs more with the
+  option than without, mostly the two event lines (README's cost table has the
+  numbers).
 
 ### Output Format
 
@@ -3865,3 +3877,8 @@ The project evolved through these milestones (earliest first):
     hook's frame address then moved by 16 bytes with the stack's alignment: the levels
     of the reconciliation came out wrong, and CI's RelWithDebInfo job failed. v1.0 had
     the same defect when GCC 15 built it at -O3 for processors with AVX2.
+20. The cached frame level is looked up inside the hooks (December 2026):
+    `frame_level()` answers from its front cache inline, and `frame_level_slow()` does
+    the rest out of line. Per traced call 33 to 70 fewer instructions with the library
+    at RelWithDebInfo and 9 to 16 fewer at -O0, more than the split of item 19 had
+    added at RelWithDebInfo.

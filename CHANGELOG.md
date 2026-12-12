@@ -341,6 +341,14 @@
   realign the hook this way, and neither did Clang. Ubuntu 26.04's GCC 15 for
   x86-64-v3, which GitHub's runners use, builds for that level by default.
 
+### Speed
+
+- The hooks look up the cached stack level of a traced frame themselves
+  instead of calling a function for it: a traced call takes about 1 to 2 %
+  fewer instructions with the library built at `RelWithDebInfo`, and about
+  0.2 % fewer at `-O0`. At `RelWithDebInfo` that is more than the split of the
+  hooks (under Fixes) added to every traced call.
+
 ### Tests, benchmark, CI
 
 - The test suite passes when every target is optimized at link time

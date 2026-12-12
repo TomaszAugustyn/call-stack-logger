@@ -614,25 +614,12 @@ LevelRule measure_level_rule(const void* site, const void* frame, const void* sa
     return rule;
 }
 
-// The level of the frame that called a hook: its canonical frame address (CFA,
-// the stack pointer just before the call that created the frame), derived from
-// the hook's return address (`site`), the hook's own frame address (`frame`)
-// and the frame pointer saved there (`saved_fp`) through the site's LevelRule.
-// The rule is a constant of the hook site, so it is measured ONCE per site
-// (measure_level_rule) and every later call is a hash lookup and an addition. The CFA rather than the hook's frame address is
-// what the reconciliation rules need: two different functions called from the
-// same place have the same CFA but frame addresses that differ by their frame
-// sizes. Never throws: a failed cache insertion just repeats the measurement
-// on the next call.
-NO_INSTRUMENT
-const void* frame_level(const void* site, const void* frame, const void* saved_fp) {
-    // Sites are instruction addresses following a call, so the low bits vary:
-    // drop the two lowest and take the next eight as the slot.
-    PerThreadState::LevelCacheSlot& slot =
-            t_state.level_cache[(reinterpret_cast<std::uintptr_t>(site) >> 2) % PerThreadState::LEVEL_CACHE_SLOTS];
-    if (slot.site == site) {
-        return apply_level_rule(slot.rule, frame, saved_fp);
-    }
+// Everything frame_level() does beyond its front cache, out of line so that
+// the hooks' common case stays short: the hash map's lookup, the site's first
+// measurement and the insertion. `slot` is the site's front cache slot.
+NO_INSTRUMENT __attribute__((noinline))
+const void* frame_level_slow(const void* site, const void* frame, const void* saved_fp,
+                             PerThreadState::LevelCacheSlot& slot) {
     const HookSite key{ site };
     auto it = t_state.level_rules.find(key);
     if (it != t_state.level_rules.end()) {
@@ -649,6 +636,32 @@ const void* frame_level(const void* site, const void* frame, const void* saved_f
     slot.site = site;
     slot.rule = rule;
     return apply_level_rule(rule, frame, saved_fp);
+}
+
+// The level of the frame that called a hook: its canonical frame address (CFA,
+// the stack pointer just before the call that created the frame), derived from
+// the hook's return address (`site`), the hook's own frame address (`frame`)
+// and the frame pointer saved there (`saved_fp`) through the site's LevelRule.
+// The rule is a constant of the hook site, so it is measured ONCE per site
+// (measure_level_rule) and every later call is a lookup in the front cache
+// and an addition. The CFA rather than the hook's frame address is what the
+// reconciliation rules need: two different functions called from the same
+// place have the same CFA but frame addresses that differ by their frame
+// sizes. Inline in the two hooks, which saves the call on every traced call;
+// the walk that measures a site starts in frame_level_slow(), which takes the
+// place frame_level() had in the stack, so the walk is as deep as it was.
+// Never throws: a failed cache insertion just repeats the measurement on the
+// next call.
+NO_INSTRUMENT __attribute__((always_inline))
+inline const void* frame_level(const void* site, const void* frame, const void* saved_fp) {
+    // Sites are instruction addresses following a call, so the low bits vary:
+    // drop the two lowest and take the next eight as the slot.
+    PerThreadState::LevelCacheSlot& slot =
+            t_state.level_cache[(reinterpret_cast<std::uintptr_t>(site) >> 2) % PerThreadState::LEVEL_CACHE_SLOTS];
+    if (slot.site == site) {
+        return apply_level_rule(slot.rule, frame, saved_fp);
+    }
+    return frame_level_slow(site, frame, saved_fp, slot);
 }
 
 #ifdef LOG_EXCEPTIONS
