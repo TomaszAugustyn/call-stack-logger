@@ -258,6 +258,31 @@ struct HookSiteHash {
 // arrays), where the distance to the hook's frame changes with every call;
 // such frames always keep a frame pointer. Measured once per site by
 // measure_level_rule().
+//
+// The first form needs a hook whose frame address keeps one distance from the
+// hook's own CFA, which is why each hook is split in two (see
+// __cyg_profile_func_enter). A hook that realigns its stack for over-aligned
+// locals breaks that when GCC realigns through a dynamic realign argument
+// pointer (DRAP, which it uses when the function also passes arguments on the
+// stack): the frame pointer is set AFTER the realignment, so its distance from
+// the CFA changes by 16 bytes with the alignment of the stack at the call. GCC
+// 15 did that to the enter hook when it built for processors with AVX2
+// (x86-64-v3, its default in Ubuntu 26.04's packages for that level, which
+// GitHub's runners install): at -O2 in the LOG_ELAPSED libraries, at -O3 in
+// all of them. A level came out 16 bytes off whenever the stack's alignment at
+// the call differed from the one at the first call from the same place, and
+// the reconciliation reclaimed frames that were running and kept frames that
+// were gone. __builtin_dwarf_cfa() is no way out: GCC computes it from the same
+// frame pointer there.
+//
+// The same realignment in an INSTRUMENTED function is a limit that remains:
+// GCC sets that function's frame pointer after realigning as well, so neither
+// form is exact for it, and its level can be 16 bytes or more off (its true CFA
+// is the word stored just below its frame pointer, as GCC's unwind information
+// says). The error is smaller than such a frame, so it does no harm while
+// frames enter and leave normally; after a longjmp out of such a function, the
+// records next to it can be misjudged. Clang does not realign that way.
+
 // Smallest possible distance from a hook's frame address to the CFA of the
 // frame that called the hook: the call into the frame leaves its return address
 // 8 bytes below the CFA, and the hook's prologue puts a return address and a
@@ -519,33 +544,43 @@ _Unwind_Reason_Code level_search_step(_Unwind_Context* context, void* argument) 
 
 // The frame pointer the calling frame saved in the hook's frame: the first
 // word the hook pushed. On x86 and AArch64 that word is the previous frame
-// pointer whenever the calling frame keeps one. always_inline, as is
-// apply_level_rule below: the library is built without optimization by
-// default, where a call costs about as much as the rest of a cached level
-// lookup — measured as 50 ns per traced call.
+// pointer whenever the calling frame keeps one. Read while the hook's frame
+// exists: by the hooks before they hand the work on (the frame of the outer
+// hook may be gone by then, see __cyg_profile_func_enter), by the catch path
+// from the interposer's live frame. Only x86 uses it (see measure_level_rule),
+// and only there is it read. always_inline, as is apply_level_rule below: the
+// library is built without optimization by default, where a call costs about
+// as much as the rest of a cached level lookup — measured as 50 ns per traced
+// call.
 NO_INSTRUMENT __attribute__((always_inline))
 inline const void* saved_frame_pointer(const void* frame) {
+#if defined(__x86_64__) || defined(__i386__)
     return *static_cast<const void* const*>(frame);
+#else
+    (void)frame;
+    return nullptr;
+#endif
 }
 
 NO_INSTRUMENT __attribute__((always_inline))
-inline const void* apply_level_rule(const LevelRule& rule, const void* frame) {
-    const void* base = rule.from_saved_frame_pointer ? saved_frame_pointer(frame) : frame;
+inline const void* apply_level_rule(const LevelRule& rule, const void* frame, const void* saved_fp) {
+    const void* base = rule.from_saved_frame_pointer ? saved_fp : frame;
     return static_cast<const char*>(base) + rule.distance;
 }
 
 // Measures the level rule for a hook site (`site`: the hook's return address,
-// `frame`: the hook's own frame address) with one unwinder walk that stops at
-// the frame resuming at `site` — matched by address rather than by frame count,
-// so inlining of this helper can never shift it — and reads that frame's CFA
-// from the next context (see level_search_step).
+// `frame`: the hook's own frame address, `saved_fp`: the word saved there, see
+// saved_frame_pointer) with one unwinder walk that stops at the frame resuming
+// at `site` — matched by address rather than by frame count, so inlining of
+// this helper can never shift it — and reads that frame's CFA from the next
+// context (see level_search_step).
 //
 // A site whose frame the unwinder cannot describe (an object without unwind
 // tables) gets the smallest distance any frame can have, which keeps its level
 // at or below its true value and the ordering rules sound. Runs with no lock
 // held (the walk consults the loader's tables) and never throws.
 NO_INSTRUMENT
-LevelRule measure_level_rule(const void* site, const void* frame) {
+LevelRule measure_level_rule(const void* site, const void* frame, const void* saved_fp) {
     LevelRule rule{ MIN_LEVEL_DISTANCE, false };
     LevelSearch search{ site, 0, false, false };
     _Unwind_Backtrace(level_search_step, &search);
@@ -565,7 +600,7 @@ LevelRule measure_level_rule(const void* site, const void* frame) {
     // the frame's size varies. A general-purpose register that happens to hold
     // precisely that address is the only way this can misfire.
     const std::uintptr_t two_words = 2 * sizeof(void*);
-    if (search.cfa == reinterpret_cast<std::uintptr_t>(saved_frame_pointer(frame)) + two_words) {
+    if (search.cfa == reinterpret_cast<std::uintptr_t>(saved_fp) + two_words) {
         rule.distance = static_cast<std::int32_t>(two_words);
         rule.from_saved_frame_pointer = true;
         return rule;
@@ -581,31 +616,31 @@ LevelRule measure_level_rule(const void* site, const void* frame) {
 
 // The level of the frame that called a hook: its canonical frame address (CFA,
 // the stack pointer just before the call that created the frame), derived from
-// the hook's return address (`site`) and the hook's own frame address (`frame`)
-// through the site's LevelRule. The rule is a constant of the hook site, so it
-// is measured ONCE per site (measure_level_rule) and every later call is a
-// hash lookup and an addition. The CFA rather than the hook's frame address is
+// the hook's return address (`site`), the hook's own frame address (`frame`)
+// and the frame pointer saved there (`saved_fp`) through the site's LevelRule.
+// The rule is a constant of the hook site, so it is measured ONCE per site
+// (measure_level_rule) and every later call is a hash lookup and an addition. The CFA rather than the hook's frame address is
 // what the reconciliation rules need: two different functions called from the
 // same place have the same CFA but frame addresses that differ by their frame
 // sizes. Never throws: a failed cache insertion just repeats the measurement
 // on the next call.
 NO_INSTRUMENT
-const void* frame_level(const void* site, const void* frame) {
+const void* frame_level(const void* site, const void* frame, const void* saved_fp) {
     // Sites are instruction addresses following a call, so the low bits vary:
     // drop the two lowest and take the next eight as the slot.
     PerThreadState::LevelCacheSlot& slot =
             t_state.level_cache[(reinterpret_cast<std::uintptr_t>(site) >> 2) % PerThreadState::LEVEL_CACHE_SLOTS];
     if (slot.site == site) {
-        return apply_level_rule(slot.rule, frame);
+        return apply_level_rule(slot.rule, frame, saved_fp);
     }
     const HookSite key{ site };
     auto it = t_state.level_rules.find(key);
     if (it != t_state.level_rules.end()) {
         slot.site = site;
         slot.rule = it->second;
-        return apply_level_rule(it->second, frame);
+        return apply_level_rule(it->second, frame, saved_fp);
     }
-    const LevelRule rule = measure_level_rule(site, frame);
+    const LevelRule rule = measure_level_rule(site, frame, saved_fp);
     try {
         t_state.level_rules.emplace(key, rule);
     } catch (...) {
@@ -613,7 +648,7 @@ const void* frame_level(const void* site, const void* frame) {
     }
     slot.site = site;
     slot.rule = rule;
-    return apply_level_rule(rule, frame);
+    return apply_level_rule(rule, frame, saved_fp);
 }
 
 #ifdef LOG_EXCEPTIONS
@@ -622,11 +657,14 @@ const void* frame_level(const void* site, const void* frame) {
 // a variable-size frame on an architecture where LevelRule cannot use the
 // frame pointer, a frame whose stack pointer was realigned for over-aligned
 // locals (the CFA then sits at a distance from the hook's frame that changes
-// with every call, on which a cached rule would be wrong). For sites reached
-// rarely, where the walk's cost does not matter but a wrong level would.
+// with every call, on which a cached rule would be wrong), and an interposer
+// whose own frame is realigned. For sites reached rarely, where the walk's
+// cost does not matter but a wrong level would. `frame` is the interposer's
+// live frame.
 NO_INSTRUMENT
 const void* measured_frame_level(const void* site, const void* frame) {
-    return apply_level_rule(measure_level_rule(site, frame), frame);
+    const void* saved_fp = saved_frame_pointer(frame);
+    return apply_level_rule(measure_level_rule(site, frame, saved_fp), frame, saved_fp);
 }
 #endif // LOG_EXCEPTIONS: the catch-time level
 
@@ -1551,12 +1589,19 @@ bool on_catch(EventType type, const char* what, bool dependent, const void* wrap
 // to eliminate the dead code and the theoretical UAF. Line-buffered output plus
 // the kernel's close-on-exit guarantees cover the cases that trace_end did not.
 
-// `caller` is the instrumented function's own return address (both compilers
-// pass __builtin_return_address(0)), i.e. it already points into the real
-// caller — instrumentation::resolve() only steps it back into the call
-// instruction. No stack walk happens anywhere in the hook.
-extern "C" NO_INSTRUMENT
-void __cyg_profile_func_enter(void *callee, void *caller) {
+namespace {
+
+// The enter hook proper (see __cyg_profile_func_enter, which hands it the hook's
+// return address, frame address and the frame pointer saved there). `caller` is
+// the instrumented function's own return address (both compilers pass
+// __builtin_return_address(0)), i.e. it already points into the real caller —
+// instrumentation::resolve() only steps it back into the call instruction. No
+// stack walk happens anywhere in the hook. noinline: this function may realign
+// its stack for over-aligned locals, the hook that calls it must not (see
+// LevelRule).
+NO_INSTRUMENT __attribute__((noinline))
+void enter_hook(void* callee, void* caller, const void* hook_site, const void* hook_frame,
+                const void* hook_saved_fp) {
     if (t_in_instrumentation) { return; }
     // Block cancellation for the whole hook — see ScopedCancelDisable for why this
     // is required. The same fact (no unwind entry at the hook's call site) is why
@@ -1584,11 +1629,9 @@ void __cyg_profile_func_enter(void *callee, void *caller) {
         int glyph_offset = -1;
 #endif
         // This frame's identity for the reconciliation rules (frameReconcile.h). The
-        // hook's return address and frame address must be read here, in the hook
-        // itself; the level is derived from them inside the barrier below, since a
-        // first sight of this hook site caches its distance (frame_level()).
-        const void* const hook_site = __builtin_return_address(0);
-        const void* const hook_frame = __builtin_frame_address(0);
+        // hook's return address and frame address were read in the hook itself;
+        // the level is derived from them inside the barrier below, since a first
+        // sight of this hook site caches its distance (frame_level()).
         // The hook call's bit in the records' summaries (FrameRecord::level_sites).
         const std::uint64_t site_bit = hook_site_bit(hook_site);
         instrumentation::FrameKey key{ callee, caller, nullptr };
@@ -1627,7 +1670,7 @@ void __cyg_profile_func_enter(void *callee, void *caller) {
             // Reclaim them BEFORE this frame is formatted, so its line lands at the
             // depth of the frames that are really alive. Rules: frameReconcile.h.
             resolve_thread_stack_bounds();
-            key.level = frame_level(hook_site, hook_frame);
+            key.level = frame_level(hook_site, hook_frame, hook_saved_fp);
             reclaim_dead_records(instrumentation::dead_records_on_enter(
                                          t_state.frames.data(), t_state.frames.size(), key,
                                          t_state.stack_bounds),
@@ -1784,8 +1827,10 @@ void __cyg_profile_func_enter(void *callee, void *caller) {
     t_in_instrumentation = false;
 }
 
-extern "C" NO_INSTRUMENT
-void __cyg_profile_func_exit(void *callee, void *caller) {
+// The exit hook proper (see __cyg_profile_func_exit and enter_hook).
+NO_INSTRUMENT __attribute__((noinline))
+void exit_hook(void* callee, void* caller, const void* hook_site, const void* hook_frame,
+               const void* hook_saved_fp) {
     if (t_in_instrumentation) { return; }
     // The re-entrancy guard: the work below (the level lookup, whose first sight
     // of a hook site runs the unwinder and fills a hash map; with the options the
@@ -1799,7 +1844,7 @@ void __cyg_profile_func_exit(void *callee, void *caller) {
     ScopedCancelDisable no_cancel;
 #endif
     // Pop a frame record for EVERY call — the exact mirror of the unconditional push
-    // in __cyg_profile_func_enter (see the comment there). Deliberately NO fp check:
+    // in enter_hook() (see the comment there). Deliberately NO fp check:
     // everything touched here is thread_local, and gating pops on fp availability is
     // precisely what desynchronized the pairing across the shutdown boundary (enters
     // stopped pushing once shutdown_complete was set, while exits kept popping
@@ -1817,9 +1862,8 @@ void __cyg_profile_func_exit(void *callee, void *caller) {
         // (both do at -O2 for void functions): the frame is already gone then and the
         // level resolves to the caller's, which the rule accounts for. frame_level()
         // never throws, so no barrier is needed here.
-        const void* const hook_site = __builtin_return_address(0);
         const instrumentation::FrameKey key{ callee, caller,
-                                             frame_level(hook_site, __builtin_frame_address(0)) };
+                                             frame_level(hook_site, hook_frame, hook_saved_fp) };
         const bool tail_called = hook_site == caller;
         const std::size_t index = instrumentation::exiting_record_index(
                 t_state.frames.data(), t_state.frames.size(), key, tail_called, t_state.stack_bounds);
@@ -1873,6 +1917,38 @@ void __cyg_profile_func_exit(void *callee, void *caller) {
         }
     }
     t_in_instrumentation = false;
+}
+
+} // namespace
+
+// The two hooks read their return address, their frame address and the frame
+// pointer saved there, and hand the work to enter_hook() and exit_hook(). The
+// level of the instrumented frame derives from the hook's frame address by a
+// distance measured once per hook site (frame_level()), which holds only for a
+// frame address that keeps one distance from the hook's own CFA. These two have
+// no locals, and on x86-64 and AArch64 all five arguments of their call go in
+// registers, so the compiler has no reason to realign their stack through a
+// register; where it is told to realign every frame (-mstackrealign,
+// -mincoming-stack-boundary), it sets the frame pointer first, which keeps the
+// distance. (On i386 some of the arguments go on the stack, and GCC told
+// -mincoming-stack-boundary=2 realigns these two through a register as well.)
+// The hook proper, with its buffers and records, may realign its stack (GCC 15
+// did, for x86-64-v3) without disturbing the level. The values are read before
+// the call, so they stay right when the compiler turns the call into a jump.
+// noinline: small as they are, link-time optimization of the library together
+// with the program would otherwise inline them into every instrumented
+// function (GCC and Clang both did in a probe), where the frame and return
+// address they read would be that function's own.
+extern "C" NO_INSTRUMENT __attribute__((noinline))
+void __cyg_profile_func_enter(void *callee, void *caller) {
+    const void* const frame = __builtin_frame_address(0);
+    enter_hook(callee, caller, __builtin_return_address(0), frame, saved_frame_pointer(frame));
+}
+
+extern "C" NO_INSTRUMENT __attribute__((noinline))
+void __cyg_profile_func_exit(void *callee, void *caller) {
+    const void* const frame = __builtin_frame_address(0);
+    exit_hook(callee, caller, __builtin_return_address(0), frame, saved_frame_pointer(frame));
 }
 
 #else

@@ -1264,6 +1264,18 @@ TEST(LongjmpTest, CallsAfterAJumpSitAtTheirTrueDepth) {
     expect_calls_after_a_jump_at_their_depth(LONGJMP_TRACED_PROGRAM_PATH);
 }
 
+#ifdef LONGJMP_PROGRAM_LTO_PATH
+// The same driver and a library of its own, both optimized at link time (GCC
+// only). The optimizer then sees the two public hooks and the instrumented
+// functions together. Without noinline it inlined the hooks into every
+// instrumented function, where the frame and return address they read are that
+// function's own, and the call after the jump and the tries of the retry loop
+// sat at wrong depths.
+TEST(LtoLibraryTest, CallsAfterAJumpSitAtTheirTrueDepth) {
+    expect_calls_after_a_jump_at_their_depth(LONGJMP_PROGRAM_LTO_PATH);
+}
+#endif // LONGJMP_PROGRAM_LTO_PATH
+
 // ============================================================================
 // An exit hook for a frame that has no record (stray_exit_traced_program.cpp):
 // it pops nothing. Every enter pushes a record, so a frame without one lost it
@@ -4269,6 +4281,27 @@ TEST(DeepUnwindMarksTest, EventLinesSitAtTheirDepth) {
     EXPECT_EQ(throws, 1);
     EXPECT_EQ(catches, 1);
 }
+
+#ifdef DEEP_UNWIND_PROGRAM_X86_64_V3_PATH
+// The same driver against the LOG_EXCEPTIONS + LOG_ELAPSED library built at -O2
+// for x86-64-v3, the processor level with AVX2, which GCC 15 targets by default
+// in Ubuntu 26.04's packages for that level (GitHub's runners install those).
+// GCC 15 realigned the stack of the enter hook there through a register (see
+// LevelRule in trace.cpp), and the hook's frame address, from which the level
+// of the traced frame is computed, then moved by 16 bytes with the alignment of
+// the stack at the call. Which way the levels went wrong depended on where the
+// stack began, which address randomization decides: a running frame was
+// reclaimed, or a dead one kept. After the jump, deep_marker() sat at depth 1
+// or 3 instead of 2, each in about half of the runs. GCC 16.2 and Clang do not
+// realign the hook in this build, and the test passes with the code before the
+// hooks were split as well.
+TEST(Avx2LibraryTest, EveryFrameHasItsLineAndTheCallsAfterwardsTheirDepth) {
+    if (!__builtin_cpu_supports("x86-64-v3")) {
+        GTEST_SKIP() << "this processor cannot run code built for x86-64-v3";
+    }
+    expect_deep_unwind_tree(run_deep_unwind_driver(DEEP_UNWIND_PROGRAM_X86_64_V3_PATH));
+}
+#endif // DEEP_UNWIND_PROGRAM_X86_64_V3_PATH
 
 // ============================================================================
 // A catch whose handler is the first code of its compilation unit

@@ -324,6 +324,22 @@
   as a name: a C++ name (it starts with `_Z`) or the old name of global
   constructors (`_GLOBAL__I_...`). Every other name is printed as it is. The
   names of exception types in event lines are demangled as before.
+- **A wrong call tree when GCC 15 builds the library for processors with
+  AVX2.** The tracer finds the frames that left without their exit hook (a
+  `longjmp`, an exception under Clang) by each frame's stack level, which it
+  computes from the hook's frame address plus a distance that it measures once
+  per call site. For x86-64-v3 or x86-64-v4, or with `-march=native` on a
+  processor with AVX2, GCC 15 realigns the enter hook's stack, and where the
+  hook also passes arguments on the stack it sets the frame pointer only after
+  the realignment. The hook's frame address then moved by 16 bytes with the
+  alignment of the stack at the call, the levels came out wrong, and frames
+  that were still running were removed: v1.0 built that way at `-O3` (CMake's
+  `Release`) lost the record of `main` in two of its own tests, and the calls
+  after that sat at depth 0 instead of 1. The hooks are now two small
+  functions without locals that read the addresses and hand them to the hook
+  proper, which may realign its stack without harm. GCC 13.3 and 16.2 did not
+  realign the hook this way, and neither did Clang. Ubuntu 26.04's GCC 15 for
+  x86-64-v3, which GitHub's runners use, builds for that level by default.
 
 ## v1.0
 

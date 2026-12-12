@@ -727,6 +727,16 @@ the hook's frame changes with every call. A catch measures the catcher's level
 afresh instead of trusting the cache: a stale distance there could reclaim the
 catcher's own record.
 
+One kind of frame stays inexact: a function that GCC realigns for an
+over-aligned local (`alignas(32)`, AVX vectors) while it also passes arguments
+on the stack. GCC then sets the function's frame pointer only after the
+realignment, so neither that pointer nor the hook's frame address keeps one
+distance from the frame's level, and the level can be 16 bytes or more off.
+That does no harm while frames enter and leave normally; after a `longjmp` out
+of such a function, the records next to it can be misjudged. Clang does not
+realign that way. On x86-64 the tracer's own hooks are written so that the
+compiler never realigns them that way.
+
 **Inlined frames.** A function the optimizer inlined still fires its hooks, but
 it runs inside its host's physical frame: same level, same caller. The level
 rules alone cannot tell a dead inlined frame (unwound by an exception under

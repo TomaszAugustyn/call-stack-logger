@@ -1053,7 +1053,65 @@ in `tests/unit/test_frame_reconcile.cpp`):
   every call; such frames always keep a frame pointer. Later hooks pay one hash
   lookup. A site the unwinder cannot describe gets the minimum distance (24
   bytes), which keeps its level at or below the true value and the ordering
-  sound. `on_catch` does not use the cache at all: `measured_frame_level()`
+  sound. The distance holds only while the hook's frame address keeps one
+  distance from the hook's own CFA, which is why each hook is split in two:
+  `__cyg_profile_func_enter` and `__cyg_profile_func_exit` have no locals, read
+  their return address, their frame address and the frame pointer saved there,
+  and hand them to `enter_hook()` and `exit_hook()` (noinline; at -O2 the call
+  is a jump), which do the work. The two public hooks are noinline as well:
+  link-time optimization of the library together with the program inlined
+  them into the instrumented functions in a probe (GCC `-flto`, Clang `-flto`
+  and `-flto=thin`), where the addresses they read are the instrumented
+  function's own (pinned by `LtoLibraryTest`). A function that realigns its stack for
+  over-aligned locals breaks the distance when GCC realigns through a dynamic
+  realign argument pointer (DRAP, which it uses when the function also passes
+  arguments on the stack): the frame pointer is then set after the
+  realignment, 16 bytes lower or higher with the stack's alignment at the call.
+  GCC 15 built the enter hook of the LOG_ELAPSED libraries that way for
+  x86-64-v3 (AVX2), its default in Ubuntu 26.04's packages for that level,
+  which GitHub's runners install. At -O2 it had realigned that hook since
+  v1.0, with the frame pointer set first, which kept the distance; it switched
+  to the DRAP when `format_into()` became always_inline (history item 16) and
+  brought its `snprintf()` calls, which pass arguments on the stack, into the
+  hook. CI's RelWithDebInfo job then failed four tests: the line of a running
+  recursion frame left `[  pending ]`, the call after a jump one level too
+  shallow, calls after a non-local exit two levels too deep. At -O3 (CMake's
+  Release), for x86-64-v3, x86-64-v4 or with `-march=native` (znver3 on the
+  reference host), GCC 15.2 used the DRAP in v1.0's hook already, in every
+  variant of the library: v1.0's own suite, built so, failed two tests (calls
+  under `main` at depth 0). GCC 13.3 and 16.2 never realigned the hook through
+  a register (16.2 realigns it at -O3 with the frame pointer set first), and
+  Clang 21.1 and 22.1 did not realign it in any build tried. `__builtin_dwarf_cfa()` is no way
+  out: GCC computes it from the same frame pointer there. Pinned by
+  `Avx2LibraryTest`. What keeps the two public hooks safe is that they have no
+  locals and that on x86-64 and AArch64 all five arguments of their call go in
+  registers: a realignment the compiler is told to make anyway (GCC's
+  `-mincoming-stack-boundary=3`, Clang's `-mstackrealign`) sets the frame
+  pointer first, which the review checked. On i386 some of the arguments go on
+  the stack, and GCC with `-mincoming-stack-boundary=2` realigns the hooks
+  through a register again (shown on a copy of the hooks; there are no 32-bit
+  headers on the reference host, and the project is not built for i386).
+  Cost of the split, counted with callgrind as the difference between 40,000
+  and 20,000 traced calls of a leaf: 12 to 23 more instructions per traced call
+  with the library at RelWithDebInfo (0.3 to 0.5 %), 36 to 53 more at -O0 (0.5
+  to 0.8 %), where the hand-over is a real call.
+  NOT covered, as before the split: an INSTRUMENTED function that GCC realigns
+  through a register (an over-aligned local such as `alignas(32)` or AVX spills,
+  plus a call with arguments on the stack). Its frame pointer is set after the
+  realignment too, so neither form of the rule is exact for it, and its level is
+  off by 16 bytes or more for the alignments other than the one first measured.
+  The error is smaller than such a frame, so it does no harm while frames enter
+  and leave normally; after a `longjmp` out of such a function the records next
+  to it are misjudged. An independent review's probe (two such functions left by
+  `longjmp`, built by GCC 15, whose layout GCC 16 shares; old and new hooks
+  alike) drew a marker one level too deep at -O0 and reclaimed a running caller
+  at -O2, in all 20 runs of each.
+  GCC's own unwind rule for such a frame is "the CFA is the word stored at the
+  frame pointer minus 8" (`DW_CFA_def_cfa_expression`): a third form of the rule
+  could read it, chosen when that word equals the measured CFA, at the price of
+  a misfire where an ordinary frame happens to hold that value there (an -O0
+  function may keep its first argument at that place). README lists the limit.
+  `on_catch` does not use the cache at all: `measured_frame_level()`
   walks the unwinder for every catch, because a catcher whose frame size varies
   (or whose stack pointer is realigned for over-aligned locals) puts its landing
   pad — and the interposer called from it — at a different distance from its
@@ -2312,8 +2370,14 @@ The instrumentation entry points:
 - `trace_shutdown()` - atexit handler: flushes every registered thread's file, clears
   the registry, sets `shutdown_complete` (no `trace_end` destructor exists — it was
   removed as dead code; see the comment in trace.cpp)
-- `__cyg_profile_func_enter()` - Resolves, logs function entry, pushes to resolution stack
-- `__cyg_profile_func_exit()` - Pops resolution stack, decrements depth if frame was logged
+- `__cyg_profile_func_enter()` / `__cyg_profile_func_exit()` - The hooks: read their return
+  address, their frame address and the frame pointer saved there, and hand them to the two
+  functions below. They have no locals and, on x86-64, pass all five arguments in
+  registers, so the compiler has no reason to realign their stack through a register, and
+  they are noinline, so that link-time optimization cannot move them into the
+  instrumented functions (see "Level = canonical frame address" for why both matter)
+- `enter_hook()` - Resolves, logs function entry, pushes to resolution stack
+- `exit_hook()` - Pops resolution stack, decrements depth if frame was logged
 - Guarded by `#ifndef DISABLE_INSTRUMENTATION`
 
 ### `src/main.cpp`
@@ -2705,7 +2769,9 @@ Test pure/deterministic functions from the include headers:
   inlined function behind the empty address range of an inlined constructor, against
   the default library and that variant library),
   `cslg_lto_origin_traced_program` (instrumented, compiled and linked with `-O2 -flto`;
-  built only by GCC and where CMake finds link-time optimization supported),
+  built only by GCC and where CMake finds link-time optimization supported; the
+  `cslg_traced_test_program_lto` variant of `LtoLibraryTest` is built under the same
+  condition),
   `cslg_split_dwarf_catch_traced_program_log_exceptions_elapsed` (instrumented, built
   with `-gsplit-dwarf`; a function that catches and is inlined into its caller,
   against the `callstacklogger_log_exceptions_elapsed` variant library),
@@ -2785,6 +2851,21 @@ Test pure/deterministic functions from the include headers:
   `[  pending ]`; and that the throw line sits at depth 1002 with its depth number
   and the catch line at depth 2. With the old layout and marks placed by formula all
   five tests of the three suites fail (658 damaged lines in the marks trace).
+- `Avx2LibraryTest.EveryFrameHasItsLineAndTheCallsAfterwardsTheirDepth` — the
+  deep-unwind driver built as `cslg_traced_test_program_log_exceptions_elapsed_x86_64_v3`
+  against the LOG_EXCEPTIONS + LOG_ELAPSED library built at -O2 with
+  `-march=x86-64-v3` (`callstacklogger_log_exceptions_elapsed_x86_64_v3`), with the
+  depth assertions of `DeepUnwindTest`. Built only where a configure check compiles
+  `__builtin_cpu_supports("x86-64-v3")` with that flag (`CSLG_HAVE_X86_64_V3`), and
+  skipped on a processor without that level. With the enter hook before it was
+  split, GCC 15.2 realigned the hook's stack through a register there (see "Level =
+  canonical frame address" under "Frame Reconciliation After Non-Local Exits"), and
+  the test failed in 10 of 10 runs: `deep_marker()` after the jump sat at depth 1
+  instead of 2 in five of them, CI's failure on Ubuntu 26.04 (whose GCC builds for
+  that level by default), and at depth 3 in the other five. Which way the levels go
+  wrong depends on where the stack begins, which address randomization decides: a
+  running frame reclaimed, or a dead one kept (an independent review counted 15 and
+  15 in 30 runs). With GCC 16.2 and Clang the test passes with either hook.
 - `FilteredOverflowTest.UnloggedFramesBeyondInitialCapacityKeepDepthExact` — runs
   `cslg_filtered_overflow_program` (same recursion, plus a call at every level into
   `cslg_filtered_overflow_lib`, an instrumented shared library stripped after the build whose
@@ -3234,6 +3315,15 @@ Test pure/deterministic functions from the include headers:
   requests them from the linker (see "Library Targets"). With GNU ld 2.42 on Ubuntu
   24.04 the test fails at that assertion without the request (GNU ld 2.46 on Fedora
   44 takes the hooks from the library without help).
+- `LtoLibraryTest.CallsAfterAJumpSitAtTheirTrueDepth` — the longjmp driver built as
+  `cslg_traced_test_program_lto` against `callstacklogger_lto`, a library of its own
+  without options, both with CMake's `INTERPROCEDURAL_OPTIMIZATION` at -O2, so that the
+  optimizer at link time sees the hooks and the instrumented functions together (the
+  library asks the linker for the hooks through `cslg_require_hooks()`). Built where the
+  LTO-origin fixture is. Asserts what `LongjmpTest` asserts. Without `noinline` on the
+  two public hooks the optimizer inlined them into the instrumented functions
+  (`jump_outer()` had no call of a hook left), and the retry loop's three tries sat at
+  depths 2, 3 and 4 in 5 of 5 runs (GCC 16.2, default build type and RelWithDebInfo).
 - `InlinedWithoutDebugInfoTest.CallsFromInlinedFunctionsSitUnderThem` — the inlined
   driver after `objcopy --strip-debug` (a post-build copy,
   `cslg_traced_test_program_log_exceptions_inlined_without_debug_info`; the test first
@@ -3398,7 +3488,14 @@ sanitized too.
 
 ## CI/CD
 
-GitHub Actions (`.github/workflows/ci.yml`) runs on push/PR to `master` with eight jobs:
+GitHub Actions (`.github/workflows/ci.yml`) runs on push/PR to `master` with eight jobs,
+all on `ubuntu-latest`, which has been Ubuntu 26.04 since October 2026. Those runners
+install Ubuntu's packages for x86-64-v3 (`amd64v3` in the apt log), whose GCC 15.2 is
+configured `--with-arch-64=x86-64-v3` and so builds AVX2 code by default, unlike the
+plain amd64 packages of the same release (checked in an `ubuntu:26.04` container with
+`APT::Architecture-Variants "amd64v3"`). A failure seen only in CI's GCC jobs can come
+from that; adding `-march=x86-64-v3` to the C and C++ flags reproduces their builds.
+The jobs:
 - **gcc**: builds with `BUILD_TESTS=ON` and `COVERAGE=ON`, runs tests via `ctest`, generates and uploads the lcov HTML coverage report.
 - **gcc-optimized**: builds with `-DCMAKE_BUILD_TYPE=RelWithDebInfo` (the build type README
   recommends to integrators), runs tests — pins caller resolution and the documented
@@ -3733,3 +3830,10 @@ The project evolved through these milestones (earliest first):
 18. A finding of an attempt to tell two functions of one bare name apart, which was
     given up (December 2026): a function's name is demangled only when it is a mangled
     name. A C function named `f` had been printed "float".
+19. The hooks read their frame address in a function of their own that has no locals
+    and is never inlined (December 2026). GCC 15, building for x86-64-v3 as it does by
+    default on GitHub's Ubuntu 26.04 runners, realigned the stack of the LOG_ELAPSED
+    enter hook through a register once `format_into()` was inlined into it, and the
+    hook's frame address then moved by 16 bytes with the stack's alignment: the levels
+    of the reconciliation came out wrong, and CI's RelWithDebInfo job failed. v1.0 had
+    the same defect when GCC 15 built it at -O3 for processors with AVX2.

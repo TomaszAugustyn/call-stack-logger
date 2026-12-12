@@ -446,6 +446,22 @@ target_link_libraries(cslg_deep_unwind_traced_program_log_exceptions_elapsed PRI
     callstacklogger_log_exceptions_elapsed)
 cslg_apply_sanitizers(cslg_deep_unwind_traced_program_log_exceptions_elapsed)
 
+# The deep-unwind driver against the LOG_EXCEPTIONS + LOG_ELAPSED library built
+# at -O2 for x86-64-v3, the processor level with AVX2. GCC 15 realigned the
+# stack of the enter hook there, and the levels of the frames came out wrong
+# (see Avx2LibraryTest). Built only where the compiler can build for that level
+# and the test can ask the processor whether it runs such code.
+include(CheckCXXSourceCompiles)
+set(CMAKE_REQUIRED_FLAGS -march=x86-64-v3)
+check_cxx_source_compiles("int main() { return __builtin_cpu_supports(\"x86-64-v3\") ? 0 : 1; }"
+    CSLG_HAVE_X86_64_V3)
+unset(CMAKE_REQUIRED_FLAGS)
+if(CSLG_HAVE_X86_64_V3)
+    cslg_add_flag_variant(log_exceptions_elapsed_x86_64_v3 deep_unwind_traced_program.cpp
+        LOG_EXCEPTIONS LOG_ELAPSED)
+    target_compile_options(callstacklogger_log_exceptions_elapsed_x86_64_v3 PRIVATE -O2 -march=x86-64-v3)
+endif()
+
 # First-cold-catch driver: a catch whose handler is the first code of its
 # compilation unit, where GCC 13 at -O2 leaves the site of the catch without
 # any line row (see FirstColdCatchTest). The function that throws is a source
@@ -613,6 +629,20 @@ if(CSLG_HAVE_LTO_FIXTURE)
     target_link_options(cslg_lto_origin_traced_program PRIVATE -O2 -flto)
     target_link_libraries(cslg_lto_origin_traced_program PRIVATE callstacklogger_instrumented)
     cslg_apply_sanitizers(cslg_lto_origin_traced_program)
+
+    # The longjmp driver and a library of its own, both optimized at link time,
+    # so that the optimizer sees the hooks and the instrumented functions
+    # together. Small as the two public hooks are, it inlined them into every
+    # instrumented function unless they are noinline, and the frame and return
+    # address they read were then that function's own (see LtoLibraryTest).
+    cslg_add_flag_variant(lto longjmp_traced_program.cpp)
+    set_target_properties(callstacklogger_lto cslg_traced_test_program_lto PROPERTIES
+        INTERPROCEDURAL_OPTIMIZATION ON)
+    target_compile_options(callstacklogger_lto PRIVATE -O2)
+    target_compile_options(cslg_traced_test_program_lto PRIVATE -O2)
+    # A program optimized at link time does not announce its calls of the hooks
+    # (see cslg_require_hooks in the root CMakeLists.txt).
+    cslg_require_hooks(callstacklogger_lto)
 endif()
 
 # Two instrumented plugins for the reload case: the larger reload_lib_a is
@@ -874,7 +904,12 @@ if(CSLG_HAVE_ZSTD_DEBUG_SECTIONS)
 endif()
 if(CSLG_HAVE_LTO_FIXTURE)
     target_compile_definitions(cslg_integration_tests PRIVATE
-        LTO_ORIGIN_PROGRAM_PATH="$<TARGET_FILE:cslg_lto_origin_traced_program>")
+        LTO_ORIGIN_PROGRAM_PATH="$<TARGET_FILE:cslg_lto_origin_traced_program>"
+        LONGJMP_PROGRAM_LTO_PATH="$<TARGET_FILE:cslg_traced_test_program_lto>")
+endif()
+if(CSLG_HAVE_X86_64_V3)
+    target_compile_definitions(cslg_integration_tests PRIVATE
+        DEEP_UNWIND_PROGRAM_X86_64_V3_PATH="$<TARGET_FILE:cslg_traced_test_program_log_exceptions_elapsed_x86_64_v3>")
 endif()
 if(CSLG_EXPORT_ALL_SYMBOLS OR NOT CSLG_LINKER_HAS_EXPORT_DYNAMIC_SYMBOL)
     # Programs are linked with -rdynamic: a stripped executable keeps its
