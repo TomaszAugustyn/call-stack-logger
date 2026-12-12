@@ -341,6 +341,17 @@
   realign the hook this way, and neither did Clang. Ubuntu 26.04's GCC 15 for
   x86-64-v3, which GitHub's runners use, builds for that level by default.
 
+### Tests, benchmark, CI
+
+- The test suite passes when every target is optimized at link time
+  (`CMAKE_INTERPROCEDURAL_OPTIMIZATION=ON`), where 20 tests failed with GCC
+  and one with Clang. The library variants the tests build now ask the linker
+  for the hooks, as `callstacklogger::instrumented` does; without that, their
+  programs bound the hook calls to the C library's empty hooks and ran
+  untraced. Three fixtures whose layout exists only when each source file is
+  compiled on its own are compiled without link-time optimization in such a
+  build. Builds without the option are not changed.
+
 ## v1.0
 
 The first numbered release. The library's behavior is the one documented in

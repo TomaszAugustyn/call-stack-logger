@@ -2490,9 +2490,12 @@ The build produces three CMake targets:
   Fedora 44, no trace line and `U __cyg_profile_func_enter@GLIBC_2.2.5`, 10 lines with
   the request; the suite's LTO fixture on Ubuntu 24.04 (GCC 13.3, ld 2.42), 21 lines
   with the request and none when linked again without it. GNU ld 2.46 takes the hooks
-  from the archive by itself, and Clang's objects list them (`-flto` and
-  `-flto=thin`, with ld and with lld), so nothing changes there. The request is on
-  this target ONLY, not on the plain library: README tells users to link
+  from an archive of ordinary objects by itself (not from one whose objects were
+  compiled for link-time optimization too: the test suite's variant libraries in a
+  build with `CMAKE_INTERPROCEDURAL_OPTIMIZATION=ON`, see "Running Tests"), and
+  Clang's objects list them (`-flto` and `-flto=thin`, with ld and with lld), so
+  nothing changes there. Of the shipped targets the request is on this one ONLY,
+  not on the plain library: README tells users to link
   `callstacklogger::callstacklogger` on targets that are not to be traced, and a
   program that links it without calling the API has nothing of the library in it
   today (17 KB against 2.1 MB in a probe, no startup constructor, with
@@ -3319,7 +3322,8 @@ Test pure/deterministic functions from the include headers:
   `cslg_traced_test_program_lto` against `callstacklogger_lto`, a library of its own
   without options, both with CMake's `INTERPROCEDURAL_OPTIMIZATION` at -O2, so that the
   optimizer at link time sees the hooks and the instrumented functions together (the
-  library asks the linker for the hooks through `cslg_require_hooks()`). Built where the
+  library asks the linker for the hooks through `cslg_require_hooks()`, as every
+  variant does). Built where the
   LTO-origin fixture is. Asserts what `LongjmpTest` asserts. Without `noinline` on the
   two public hooks the optimizer inlined them into the instrumented functions
   (`jump_outer()` had no call of a hook left), and the retry loop's three tries sat at
@@ -3401,6 +3405,30 @@ ctest --output-on-failure
 With `-DDISABLE_INSTRUMENTATION=ON` the integration suite is skipped at configure
 time (it asserts on trace output the disabled hooks can never produce); unit tests
 still build and run.
+
+The suite also passes with `-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON`, which optimizes
+every target at link time (no CI job builds it). Two things make that work. The
+library variants the tests build (`cslg_add_flag_variant()`) ask the linker for the
+two hooks, as `callstacklogger::instrumented` does (`cslg_require_hooks()`): a
+program optimized at link time does not list them among the symbols it needs, and
+without the request the 17 tests whose programs link a variant and nothing else that
+pulls the hooks in had empty traces, the hooks bound to glibc's empty ones (`U
+__cyg_profile_func_enter@GLIBC_2.2.5`, GNU ld 2.46). And three fixtures compile their
+own files without link-time optimization (`cslg_compile_without_lto()`, which adds
+`-fno-lto` only where the target would get it), because the layout their tests need
+exists only when every source file is compiled on its own; their link stays
+optimized, since the libraries' archives then hold the compiler's intermediate code,
+which with Clang only an optimizing link can read (a first attempt that switched the
+whole target off failed to link with Clang: `file format not recognized`). The three:
+`cslg_shared_inline_traced_program` (one copy of each shared function per file;
+optimized at the link, GCC and Clang kept one copy and inlined the other files'
+functions into `main`), `cslg_discarded_section_traced_program` (GCC generates the
+code of all four files at the link, where the file compiled with `-g0` got debug
+information and, without optimization, the functions that nothing calls stayed in the
+program) and `cslg_split_dwarf_catch_traced_program_log_exceptions_elapsed` (GCC
+writes no split DWARF for code it generates at the link). Before, 20 tests failed
+with GCC 16.2, at RelWithDebInfo and without a build type alike, and one with Clang
+22.1.
 
 The one test program that crashes by design (`cslg_crash_traced_program_log_elapsed`)
 disables core dumps itself. When experimenting with builds whose programs might crash

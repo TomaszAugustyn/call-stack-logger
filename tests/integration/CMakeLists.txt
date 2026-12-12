@@ -266,6 +266,17 @@ target_compile_features(cslg_chdir_traced_program PRIVATE cxx_std_17)
 target_link_libraries(cslg_chdir_traced_program PRIVATE callstacklogger_instrumented Threads::Threads)
 cslg_apply_sanitizers(cslg_chdir_traced_program)
 
+# cslg_compile_without_lto(<target>): compiles the target's own source files
+# without link-time optimization when the target would get it (a build with
+# CMAKE_INTERPROCEDURAL_OPTIMIZATION=ON), for a fixture whose test needs the
+# layout of files compiled one at a time. Nothing changes in other builds. The
+# link stays optimized: the libraries' archives then hold the compiler's
+# intermediate code, which with Clang only an optimizing link can read.
+function(cslg_compile_without_lto target)
+    target_compile_options(${target} PRIVATE
+        $<$<BOOL:$<TARGET_PROPERTY:INTERPROCEDURAL_OPTIMIZATION>>:-fno-lto>)
+endfunction()
+
 # Library variants for testing build-time flags. Each rebuilds the library sources
 # with one or more of the gated #defines so we can exercise the corresponding code
 # path without polluting the main build (the main library is built without these
@@ -296,6 +307,13 @@ function(cslg_add_flag_variant variant driver)
         set(LOG_EXCEPTIONS ON)
     endif()
     cslg_set_consumer_link_options(callstacklogger_${variant})
+    # Every program that links a variant is instrumented, so the variant asks
+    # the linker for the two hooks as callstacklogger_instrumented does
+    # (cslg_require_hooks in the root CMakeLists.txt). A program optimized at
+    # link time does not list them among the symbols it needs; without the
+    # request, a build with CMAKE_INTERPROCEDURAL_OPTIMIZATION=ON bound them to
+    # the C library's empty hooks, and the programs below ran untraced.
+    cslg_require_hooks(callstacklogger_${variant})
     target_link_libraries(callstacklogger_${variant}
         PRIVATE cslg_libbacktrace
         PUBLIC ${CMAKE_DL_LIBS} Threads::Threads)
@@ -489,6 +507,10 @@ add_executable(cslg_split_dwarf_catch_traced_program_log_exceptions_elapsed
 target_compile_features(cslg_split_dwarf_catch_traced_program_log_exceptions_elapsed PRIVATE cxx_std_17)
 target_compile_options(cslg_split_dwarf_catch_traced_program_log_exceptions_elapsed PRIVATE
     ${INSTRUMENT_FLAGS} -gsplit-dwarf)
+# Compiled without link-time optimization in a build that would optimize it so:
+# GCC writes no split DWARF for code it generates at the link, and the program
+# had all of its debug information.
+cslg_compile_without_lto(cslg_split_dwarf_catch_traced_program_log_exceptions_elapsed)
 target_link_libraries(cslg_split_dwarf_catch_traced_program_log_exceptions_elapsed PRIVATE
     callstacklogger_log_exceptions_elapsed)
 cslg_apply_sanitizers(cslg_split_dwarf_catch_traced_program_log_exceptions_elapsed)
@@ -640,9 +662,6 @@ if(CSLG_HAVE_LTO_FIXTURE)
         INTERPROCEDURAL_OPTIMIZATION ON)
     target_compile_options(callstacklogger_lto PRIVATE -O2)
     target_compile_options(cslg_traced_test_program_lto PRIVATE -O2)
-    # A program optimized at link time does not announce its calls of the hooks
-    # (see cslg_require_hooks in the root CMakeLists.txt).
-    cslg_require_hooks(callstacklogger_lto)
 endif()
 
 # Two instrumented plugins for the reload case: the larger reload_lib_a is
@@ -752,6 +771,11 @@ add_executable(cslg_shared_inline_traced_program
     shared_inline_note.cpp)
 target_compile_features(cslg_shared_inline_traced_program PRIVATE cxx_std_17)
 target_link_libraries(cslg_shared_inline_traced_program PRIVATE callstacklogger_instrumented)
+# Compiled without link-time optimization in a build that would optimize it so:
+# the copy of each shared function per source file exists only when every file
+# is compiled on its own. Optimized at the link, GCC and Clang kept one copy and
+# inlined the functions of the other files into main().
+cslg_compile_without_lto(cslg_shared_inline_traced_program)
 cslg_apply_sanitizers(cslg_shared_inline_traced_program)
 
 # Discarded-section driver: a position-independent executable linked with
@@ -774,6 +798,11 @@ target_link_options(cslg_discarded_section_traced_program PRIVATE -pie -Wl,--gc-
 target_link_libraries(cslg_discarded_section_traced_program PRIVATE callstacklogger_instrumented)
 # After the target's own -g on the command line, so that it wins.
 set_source_files_properties(discarded_section_plain_caller.cpp PROPERTIES COMPILE_OPTIONS "-g0")
+# Compiled without link-time optimization in a build that would optimize it so:
+# GCC then generated the code of all four files at the link, where the file
+# compiled with -g0 got debug information and, without optimization, the
+# functions that nothing calls stayed in the program.
+cslg_compile_without_lto(cslg_discarded_section_traced_program)
 cslg_apply_sanitizers(cslg_discarded_section_traced_program)
 
 # The traced program stripped of its symbol table and debug information after
