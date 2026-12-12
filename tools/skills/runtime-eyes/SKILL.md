@@ -240,6 +240,10 @@ says how the run ended.
   `[  pending ]`.
 - `!_`: an exception left this frame. `~_`: `longjmp` left it. `|_` with a
   duration: it returned normally.
+- `(depth N)` in front of a line's glyph: the line lies N levels deep. The
+  library draws the tree for 256 levels; a deeper line keeps the indentation
+  of level 256 and carries its depth as this number, and the outputs of the
+  scripts keep that form.
 - `[!199.642ms]`, `[! unwound ]`, `[~ unwound ]`: the mark inside the
   brackets repeats the frame's mark. `[!199.642ms]` is the time of a frame an
   exception left. `unwound` stands where no time could be measured, because

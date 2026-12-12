@@ -111,6 +111,10 @@ types. A traced call takes a few instructions less.
 - The scripts are published on PyPI as the package `runtime-eyes` (MIT
   license), with one command, `runtime-eyes`, whose subcommands are
   `crash-tail`, `digest`, `perfetto` and `mcp`.
+- The readers know the form the library gives a line deeper than the 256
+  levels it draws: `|  ` 255 times, then `(depth N)`, then the glyph. They
+  take the line's depth from the number, and the digest draws such lines the
+  same way.
 
 ### AI coding agents
 
@@ -151,7 +155,8 @@ types. A traced call takes a few instructions less.
   pointer dereference deep in a call chain, an uncaught exception, a caught
   one, two worker threads, a loop of 10,000 calls, `exit(1)` from a nested
   function, a file holding two runs, a billing run with standard-library
-  types in every signature) and a test suite run by
+  types in every signature, a recursion 300 levels deep that an exception
+  leaves) and a test suite run by
   `python3 -m unittest`, with a CI job of its own.
 
 ### README

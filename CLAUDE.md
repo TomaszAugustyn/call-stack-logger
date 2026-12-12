@@ -2026,8 +2026,8 @@ call-stack-logger/
 |   |   |-- perfetto_model.py   # How Perfetto orders and nests JSON events (from its source); the exporter's tests use it
 |   |   |-- test_cslg_trace.py, test_names.py, test_crash_tail.py, test_digest.py, test_perfetto.py, test_mcp_server.py, test_cli.py
 |   |   |-- test_skill.py       # The skill's text against the tools: pre-approved commands, options, section names
-|   |   |-- samples/            # Seven instrumented sample programs (CMake project against the checkout) + make_traces.sh
-|   |       |-- traces/         # Their committed traces (*.trace, worker files, hot_loop.trace.gz)
+|   |   |-- samples/            # Eight instrumented sample programs (CMake project against the checkout) + make_traces.sh
+|   |       |-- traces/         # Their committed traces (*.trace, worker files, hot_loop.trace.gz, deep_recursion.trace.gz)
 |   |-- CMakeLists.txt          # FetchContent for Google Test, add subdirs, the DISABLE_INSTRUMENTATION inertness test
 |   |-- disabled/
 |   |   |-- CMakeLists.txt      # Consumer project: one program with callstacklogger::instrumented, one without
@@ -3805,7 +3805,11 @@ as `from . import cslg_trace` with a fallback to `import cslg_trace` (`cslg_name
 which is what lets one file serve both as a package module and as a plain script.
 
 - **Reader (`cslg_trace.py`).** One regex per line; the first traced function of a run is at
-  depth 0 (no glyph), `|  ` per level plus a glyph (`|_`, `!_`, `~_`, `!!`) below. The
+  depth 0 (no glyph), `|  ` per level plus a glyph (`|_`, `!_`, `~_`, `!!`) below. A line
+  deeper than the 256 levels the library draws (`MAX_DRAWN_DEPTH`) has `|  ` 255 times, then
+  `(depth N) `, then its glyph, and its depth is N; `tree_prefix()` writes that prefix, and
+  the digest draws its lines and its summary lines with it, so its layout stays the trace's.
+  A line of an older library (`|  ` for every level) still reads by the count. The
   12-character field is parsed into status (`done`, `pending`, `unwound`, `saturated`,
   `event`), flag byte and nanoseconds; a `what()` text may contain unescaped quotes, so the
   message is what lies between the first ` "` and the last `"`. A header starts a run; a file
@@ -4438,18 +4442,24 @@ which is what lets one file serve both as a package module and as a plain script
   that were made for 200 made-up orders (`unfold_order`), the calls a row names among
   many, and the tables that a budget leaves out; and `--brief` on every sample (the full
   output without its notes, line for line) and on each form; the crash tail's sentence
-  for a run without an exception event whose trace has a marked frame. The
+  for a run without an exception event whose trace has a marked frame; lines deeper than
+  the 256 levels the library draws (the `deep_recursion` sample, hand-written chains of 300
+  and 3,000 levels) in the reader, the digest's lines and summary lines, the crash tail
+  and the exporter. The
   speed bound is loose on purpose. The calls take 0.4 to
   1.1 s on the reference host and up to 1.6 s on Python 3.10, the CI job's version; a busy
   machine doubles their CPU time, and a slow CI machine must pass. A reader with a quadratic
   step (a scan of all earlier lines for every line it parses) takes 22 s and more and still
   fails. The bound was 2 s of wall time at first: a busy machine failed it, and Python 3.10
-  left it little room. Thread ids and timestamps are read from the sample files, so
-  `tests/tools/samples/make_traces.sh` can regenerate the traces. The samples are compiled
+  left it little room. Thread ids and timestamps are read from the sample files, and no test
+  depends on a duration of a sample any more (one expected `caught_exception`'s `22.488us`),
+  so `tests/tools/samples/make_traces.sh` can regenerate the traces. The samples are compiled
   with `-ffile-prefix-map=<checkout>=/call-stack-logger`, so their call sites read the same
   on every machine. The `billing` sample (signatures full of standard-library types, an
   uncaught `std::out_of_range` thrown inside libstdc++, call sites in standard headers) was
-  added later and its trace generated alone, so the other traces kept their bytes. CI job
+  added later and its trace generated alone, so the other traces kept their bytes; so was
+  `deep_recursion` (300 levels, an exception thrown at the bottom and caught in `main`, lines
+  257 to 301 with their depth as a number; stored compressed like the hot loop's). CI job
   `trace-tools` installs the package on Python 3.10 and runs the suite.
 - **Packaging.** `claude plugin validate --strict ./tools` and `claude plugin validate .`
   pass; `.claude-plugin/icon.png` satisfies the directory profile. The wheel
@@ -4606,4 +4616,5 @@ The project evolved through these milestones (earliest first):
     of the tracing, and a line on what reading a large trace costs; then a focus that
     takes several names, a table of what a call called itself by source line with the
     order of its calls (`--by-line`), and a switch that leaves the explanations out of
-    the output (`--brief`)
+    the output (`--brief`); then the readers took the depth of a line deeper than 256
+    levels from the number the library writes in front of its glyph

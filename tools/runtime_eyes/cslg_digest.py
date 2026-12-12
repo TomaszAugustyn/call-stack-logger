@@ -462,7 +462,7 @@ class _Render:
         which call from its line it was (see visible_items)."""
         line = node.line
         depth = line.depth  # the trace's own depth: the layout stays as in the file
-        indent = "|  " * (depth - 1) if depth > 0 else ""
+        indent = trace.tree_prefix(depth)  # deeper than 256 levels: `(depth N) ` as in the file
         if line.is_event:
             glyph = "!! "
         else:
@@ -483,7 +483,7 @@ class _Render:
         return text
 
     def summary_text(self, depth, run, kind, calls, extra, matching=0):
-        indent = "|  " * (depth - 1) if depth > 0 else ""
+        indent = trace.tree_prefix(depth)
         field = FIELD_BLANK if run.has_duration_field else ""
         plural = "" if calls == 1 else "s"
         if kind in ("depth", "inside"):

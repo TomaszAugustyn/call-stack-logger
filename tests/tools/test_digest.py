@@ -700,7 +700,7 @@ class DigestFocusListTest(unittest.TestCase):
         self.assertRegex(text, r"\n  4\. \[  pending \] label_length\(Record const\*\)  \(called from: ")
         # a frame an exception left keeps its mark, in the field and in front of the name
         text = digest(support.sample("caught_exception.trace"), focus="convert_item", flat=True)
-        self.assertRegex(text, r"\n  2\. \[! 22\.488us\] !_ convert_item\(std::string const&\)  \(called from: caught_exception\.cpp:\d+\)"
+        self.assertRegex(text, r"\n  2\. \[! *[0-9.]+(?:ns|us|ms|s )\] !_ convert_item\(std::string const&\)  \(called from: caught_exception\.cpp:\d+\)"
                                r"  in process_item \(call 2 from caught_exception\.cpp:\d+\)\n")
 
     def test_flat_needs_a_focus(self):
@@ -1445,6 +1445,35 @@ class DigestBriefTest(unittest.TestCase):
         # a run with very few calls keeps its question
         few = support.write(self.dir, "few.trace", support.header("01-01-2026 10:00:00.000", 7) + tree_line(0, "main", "start.c:1"))
         self.assertIn("\nThis run has only 1 call. ", digest(few, brief=True))
+
+
+class DeepLinesTest(unittest.TestCase):
+    """A line deeper than the 256 levels the library draws keeps the trace's layout:
+    `|  ` 255 times, the depth as a number, the glyph."""
+
+    def setUp(self):
+        self.dir = support.make_tempdir(self)
+
+    def test_the_deepest_lines_of_the_sample_read_as_in_the_trace(self):
+        text = digest(support.unpack("deep_recursion.trace.gz", self.dir))
+        self.assertRegex(text, r"\n\[! *[0-9.]+(?:ns|us|ms|s )\] " + re.escape(
+            "|  " * 255 + "(depth 300) !_ descend(int, int)  (called from: deep_recursion.cpp:17)") + "\n")
+        self.assertIn("\n[  throw   ] " + "|  " * 255 + '(depth 301) !! throw std::runtime_error "bottom reached"', text)
+        self.assertRegex(text, r"\n\[! *[0-9.]+(?:ns|us|ms|s )\] " + re.escape("|  " * 255 + "!_ descend(int, int)"))
+        self.assertLessEqual(max(line.count("|  ") for line in text.splitlines()), 255)
+        # every frame the exception left is a protected line: all 300 are there
+        self.assertEqual(text.count("!_ descend(int, int)"), 300)
+
+    def test_a_summary_line_below_the_drawn_levels_has_the_number_too(self):
+        # 300 nested calls that returned; the deepest one calls `target` once and `other` three times
+        lines = [trace.tree_prefix(d) + ("|_ " if d else "") + "level%d()  (called from: chain.cpp:%d)" % (d, d)
+                 for d in range(300)]
+        lines.append(trace.tree_prefix(300) + "|_ target()  (called from: chain.cpp:400)")
+        lines += [trace.tree_prefix(300) + "|_ other()  (called from: chain.cpp:401)"] * 3
+        body = "".join("[01-01-2026 10:00:00.000] %s\n" % line for line in lines)
+        text = digest(support.write(self.dir, "chain.trace", body), budget=400000, focus="target")
+        self.assertIn("\n" + "|  " * 255 + "(depth 300) |_ target()  (called from: chain.cpp:400)\n", text)
+        self.assertIn("\n" + "|  " * 255 + "(depth 300) … (+3 other calls)", text)
 
 
 if __name__ == "__main__":

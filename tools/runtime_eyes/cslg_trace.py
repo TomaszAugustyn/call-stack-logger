@@ -18,6 +18,15 @@ threads write to `<main file>_tid_<thread id>`. The 12-character field exists
 with LOG_ELAPSED, the `addr: [...]` column with LOG_ADDR, the `!!` event lines
 and the `!_` / `~_` glyphs with LOG_EXCEPTIONS. A file without any header (a
 hand-written example, say) is read as one run.
+
+The library draws the tree for MAX_DRAWN_DEPTH (256) levels. A deeper line has
+`|  ` 255 times, then its depth as a number, then its glyph:
+
+    [17-04-2026 15:18:12.257] [   2.000us] |  |  ...  |  (depth 300) |_ descend(int)  (called from: main.cpp:9)
+
+Its depth is the number, not the count of `|  `. Traces of library versions
+before that rule have no such lines; there a line deeper than about 660 levels
+ended inside its indentation, without a glyph or a name, and is not read.
 """
 
 import datetime
@@ -42,9 +51,11 @@ __all__ = [
     "few_calls_hint",
     "bytes_to_read",
     "large_trace_warning",
+    "tree_prefix",
     "NO_CALL_LINES",
     "FEW_CALLS",
     "LARGE_TRACE_BYTES",
+    "MAX_DRAWN_DEPTH",
 ]
 
 # What the readers print for a run that has a header and nothing after it.
@@ -56,6 +67,11 @@ NO_CALL_LINES = (
     "or keep its .debug file next to it."
 )
 
+
+# The library draws the tree for this many levels (MAX_DRAWN_DEPTH in its
+# include/format.h); a deeper line carries its depth as a number in front of
+# its glyph. tree_prefix() writes a line's prefix the same way.
+MAX_DRAWN_DEPTH = 256
 
 # A run with fewer calls than this gets a question from the readers: a program
 # whose code lies in a library target that was not linked with the tracing
@@ -88,7 +104,8 @@ _LINE_RE = re.compile(
     r"^\[(\d\d)-(\d\d)-(\d{4}) (\d\d):(\d\d):(\d\d)\.(\d{3})\] "  # timestamp
     r"(?:\[(.{10})\] )?"  # the 12-character duration field (LOG_ELAPSED)
     r"(?:addr: \[(0x[0-9a-fA-F]+)\] )?"  # the address column (LOG_ADDR)
-    r"((?:\|  )*)"  # one `|  ` per nesting level above the line's own
+    r"((?:\|  )*)"  # one `|  ` per nesting level above the line's own, at most 255
+    r"(?:\(depth (\d+)\) (?=(?:\|_|!_|~_|!!) ))?"  # a line deeper than 256 levels: its depth
     r"(?:(\|_|!_|~_|!!) )?"  # the glyph; a line at depth 0 has none
     r"(.*)$"
 )
@@ -246,11 +263,11 @@ def parse_line(text, number=0):
     match = _LINE_RE.match(text)
     if match is None:
         return None
-    (d, m, y, H, M, S, ms, field, address, indent, glyph, rest) = match.groups()
+    (d, m, y, H, M, S, ms, field, address, indent, depth_number, glyph, rest) = match.groups()
     line = Line()
     line.number = number
     line.text = text
-    line.body_at = match.start(12)  # where the name (or the event's text) begins
+    line.body_at = match.start(13)  # where the name (or the event's text) begins
     try:
         line.ts_ms = _timestamp_ms(d, m, y, H, M, S, ms)
     except ValueError:
@@ -261,7 +278,10 @@ def parse_line(text, number=0):
     else:
         line.status, line.flag, line.duration_ns = _parse_field(field)
     line.address = address
-    line.depth = len(indent) // 3 + (1 if glyph else 0)
+    if depth_number is not None:
+        line.depth = int(depth_number)
+    else:
+        line.depth = len(indent) // 3 + (1 if glyph else 0)
     line.glyph = glyph
     line.is_event = glyph == "!!"
     if line.is_event:
@@ -277,6 +297,17 @@ def parse_line(text, number=0):
     if not line.name:
         return None
     return line
+
+
+def tree_prefix(depth):
+    """What the library writes in front of the glyph of a line at `depth`:
+    `|  ` for each level above the line, and for a line deeper than
+    MAX_DRAWN_DEPTH the first 255 of them and `(depth N) `."""
+    if depth <= 1:
+        return ""
+    if depth <= MAX_DRAWN_DEPTH:
+        return "|  " * (depth - 1)
+    return "|  " * (MAX_DRAWN_DEPTH - 1) + "(depth %d) " % depth
 
 
 def call_ordinal(line, counted):

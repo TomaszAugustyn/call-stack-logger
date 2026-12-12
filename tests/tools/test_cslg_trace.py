@@ -324,5 +324,55 @@ class LargeTraceTest(unittest.TestCase):
         self.assertEqual(said.getvalue(), "")
 
 
+class DeepLinesTest(unittest.TestCase):
+    """The library draws the tree for 256 levels; a deeper line has `|  ` 255 times,
+    then its depth as a number, then its glyph."""
+
+    TS = "[12-12-2026 10:00:00.000] "
+    DRAWN = "|  " * 255
+
+    def test_a_call_line_deeper_than_the_drawn_tree(self):
+        text = self.TS + "[   2.000us] " + self.DRAWN + "(depth 300) |_ descend(int, int)  (called from: deep.cpp:17)"
+        line = trace.parse_line(text)
+        self.assertEqual((line.depth, line.glyph, line.name, line.site), (300, "|_", "descend(int, int)", "deep.cpp:17"))
+        self.assertEqual(text[line.body_at:], "descend(int, int)  (called from: deep.cpp:17)")
+
+    def test_a_marked_line_with_both_columns_and_an_event_line(self):
+        line = trace.parse_line(self.TS + "[!  2.000us] addr: [0x0000000000401136] " + self.DRAWN
+                                + "(depth 257) !_ descend(int, int)  (called from: deep.cpp:17)")
+        self.assertEqual((line.depth, line.left_by, line.address, line.name),
+                         (257, "exception", "0x0000000000401136", "descend(int, int)"))
+        event = trace.parse_line(self.TS + "[  throw   ] " + self.DRAWN
+                                 + '(depth 301) !! throw std::runtime_error "bottom reached"  (thrown at: deep.cpp:15)')
+        self.assertEqual((event.depth, event.is_event, event.event, event.type_name, event.message, event.site),
+                         (301, True, "throw", "std::runtime_error", "bottom reached", "deep.cpp:15"))
+
+    def test_only_lines_below_the_drawn_levels_have_a_number(self):
+        self.assertEqual(trace.MAX_DRAWN_DEPTH, 256)
+        self.assertEqual(trace.tree_prefix(0), "")
+        self.assertEqual(trace.tree_prefix(1), "")
+        self.assertEqual(trace.tree_prefix(256), "|  " * 255)
+        self.assertEqual(trace.tree_prefix(257), "|  " * 255 + "(depth 257) ")
+        for depth in (0, 1, 2, 255, 256, 257, 300, 1002, 100000):
+            glyph = "|_ " if depth else ""
+            line = trace.parse_line(self.TS + trace.tree_prefix(depth) + glyph + "f()  (called from: a.cpp:1)")
+            self.assertEqual((line.depth, line.name), (depth, "f()"), depth)
+        # a line of an older library, `|  ` for every level, still reads by the count
+        line = trace.parse_line(self.TS + "|  " * 299 + "|_ f()  (called from: a.cpp:1)")
+        self.assertEqual(line.depth, 300)
+
+    def test_the_sample_gives_every_line_its_depth(self):
+        directory = support.make_tempdir(self)
+        run = trace.read_trace_file(support.unpack("deep_recursion.trace.gz", directory)).last_run
+        self.assertEqual(run.malformed, 0)
+        descents = [line for line in run.lines if line.name == "descend(int, int)"]
+        self.assertEqual([line.depth for line in descents], list(range(1, 301)))
+        self.assertTrue(all(line.parent is above for line, above in zip(descents[1:], descents)))
+        self.assertTrue(all(line.left_by == "exception" for line in descents))
+        throws = [line for line in run.lines if line.is_event and line.event == "throw"]
+        self.assertEqual([(line.depth, line.parent) for line in throws], [(301, descents[-1])])
+        self.assertEqual([line.depth for line in run.lines if line.name == "report(char const*)"], [1])
+
+
 if __name__ == "__main__":
     unittest.main()

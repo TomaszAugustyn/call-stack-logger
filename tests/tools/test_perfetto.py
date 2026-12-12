@@ -193,6 +193,20 @@ class ViewerOrderTest(Converted):
         events, run, _ = self.convert_text(support.synthetic_loop(4000), "loop.trace")
         self.assert_viewer_tree_equals_trace(events, run, 4242)
 
+    def test_deep_recursion_as_the_library_draws_it(self):
+        # the library draws 256 levels; deeper lines carry their depth as a number
+        lines = ["[01-01-2026 10:00:00.000] [  pending ] %s%sf()  (called from: r.cpp:%d)\n" % (
+            trace.tree_prefix(d), "|_ " if d else "", d) for d in range(3000)]
+        events, run, _ = self.convert_text("".join(lines), "deep.trace")
+        tid = [e["tid"] for e in events if e["ph"] != "M"][0]
+        track = perfetto_model.import_thread(events, tid)
+        self.assertEqual(track.problems, (0, 0, 0, 3000))
+        self.assertEqual([row["depth"] for row in track.rows], list(range(3000)))
+        path = support.unpack("deep_recursion.trace.gz", self.dir)
+        document, _, _ = self.convert(path)
+        run = trace.select_latest_run(path).runs[0]
+        self.assert_viewer_tree_equals_trace(document["traceEvents"], run, run.thread_id, "deep_recursion")
+
     def test_random_traces(self):
         # 150 made-up runs with every mix of durations, pending and unwound frames and
         # events, most lines sharing a millisecond: whatever the times, the tree stays.

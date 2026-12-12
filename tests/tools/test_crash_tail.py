@@ -339,5 +339,31 @@ class CrashTailHandWrittenTest(unittest.TestCase):
         self.assertLess(time.process_time() - started, support.SPEED_LIMIT_SECONDS)
 
 
+class DeepLinesTest(unittest.TestCase):
+    """Lines deeper than the 256 levels the library draws carry their depth as a number."""
+
+    def setUp(self):
+        self.dir = support.make_tempdir(self)
+
+    def test_the_events_of_the_deep_sample_are_found(self):
+        text = crash_tail(support.unpack("deep_recursion.trace.gz", self.dir))
+        self.assertIn("the program returned normally; no frames were active at the end", text)
+        self.assertIn("The run recorded exception events: 1 throw, 1 catch.", text)
+        self.assertIn('!! throw std::runtime_error "bottom reached"  (thrown at: deep_recursion.cpp:15)', text)
+
+    def test_frames_pending_below_the_drawn_levels(self):
+        lines = ["[01-01-2026 10:00:00.000] [  pending ] %s%sf%d()  (called from: chain.cpp:%d)\n" % (
+            trace.tree_prefix(d), "|_ " if d else "", d, d) for d in range(300)]
+        text = crash_tail(support.write(self.dir, "chain.trace", "".join(lines)))
+        self.assertIn("300 frames were active", text)
+        # the innermost frame heads the chain of active frames, named without the tree, and the
+        # block of the last lines keeps the trace's own line
+        innermost = [line for line in text.splitlines() if "f299()" in line]
+        self.assertEqual(len(innermost), 2)
+        self.assertEqual(innermost[0].strip(), "f299()  (called from: chain.cpp:299)")
+        self.assertTrue(innermost[1].endswith("|  " * 255 + "(depth 299) |_ f299()  (called from: chain.cpp:299)"),
+                        innermost[1][-80:])
+
+
 if __name__ == "__main__":
     unittest.main()

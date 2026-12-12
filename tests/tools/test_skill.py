@@ -114,6 +114,9 @@ class SkillTextTest(unittest.TestCase):
         self.assertIn("exit status", cslg_crash_tail.ENDED_WITHOUT_TERMINATE[1])
         self.assertIn("`N of them matching`", body)
         self.assertIn("--full-names", body)
+        # a line deeper than the 256 levels the library draws (cslg_trace.MAX_DRAWN_DEPTH)
+        self.assertIn("`(depth N)`", body)
+        self.assertIn("256 levels", " ".join(body.split()))
 
 
 if __name__ == "__main__":

@@ -7,8 +7,9 @@
 #   CSLG_SAMPLES_BUILD=/tmp/b tests/tools/samples/make_traces.sh
 #
 # Several programs end on purpose with a crash, an uncaught exception or
-# exit(1); their traces are what cslg_crash_tail.py is for. The hot loop's
-# trace is stored compressed (about 2 MB plain); the tests unpack it.
+# exit(1); their traces are what cslg_crash_tail.py is for. The traces of the
+# hot loop (about 2 MB plain) and of the deep recursion (lines deeper than the
+# 256 levels the library draws) are stored compressed; the tests unpack them.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 build=${CSLG_SAMPLES_BUILD:-$here/build}
@@ -43,7 +44,9 @@ run worker_threads "$build/worker_threads"
 run hot_loop "$build/hot_loop"
 run exit_from_nested "$build/exit_from_nested"
 run billing $wrap "$build/billing"
+run deep_recursion "$build/deep_recursion"
 run two_runs $wrap "$build/null_deref" 7
 run two_runs "$build/null_deref" 3
 gzip -9 -n "$out/hot_loop.trace"
+gzip -9 -n "$out/deep_recursion.trace"
 ls -l "$out"
