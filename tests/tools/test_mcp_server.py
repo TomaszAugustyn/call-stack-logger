@@ -47,6 +47,19 @@ class McpServerTest(unittest.TestCase):
                 self.assertEqual(schemas["tracing_setup"].get("properties", {}), {})
         run(check())
 
+    def test_every_tool_declares_whether_it_writes(self):
+        async def check():
+            async with Client(mcp_server.server) as client:
+                declared = dict((t.name, t.annotations) for t in (await client.list_tools()).tools)
+                self.assertNotIn(None, declared.values())
+                writers = [name for name, hints in declared.items() if hints.read_only_hint is not True]
+                self.assertEqual(writers, ["trace_to_perfetto"])
+                self.assertIs(declared["trace_to_perfetto"].read_only_hint, False)
+                self.assertIs(declared["trace_to_perfetto"].destructive_hint, True)  # it replaces an existing file
+                for name, hints in declared.items():
+                    self.assertIs(hints.open_world_hint, False, name)  # no tool uses the network
+        run(check())
+
     def test_tools_return_the_scripts_text(self):
         sample = support.sample("worker_threads.trace")
         out = os.path.join(self.dir, "w.json")

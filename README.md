@@ -6,7 +6,7 @@
 Call Stack Logger traces every function call of a C++ program on Linux. The compiler's
 `-finstrument-functions` hooks (GCC and Clang) write the calls to a text file as a call tree,
 with the file and line each call was made from, so the calls that led up to a crash are on disk
-when the program is gone. It is meant for debug and diagnostic builds especially for environments
+when the program is gone. It is meant for debug and diagnostic builds, especially for environments
 where using debuggers is difficult.
 
 - The actual flow of execution of a run, call by call, with the file and line each call was made from.

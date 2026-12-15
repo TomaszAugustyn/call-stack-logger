@@ -4167,8 +4167,11 @@ which is what lets one file serve both as a package module and as a plain script
 - **MCP server.** `MCPServer` of the pinned SDK (`mcp==2.3.0`, `requires-python >= 3.10`
   as that version declares), stdio only; tool docstrings are the descriptions; a `TraceError`
   becomes a `ToolError` (an error result with the message, e.g. "no such file" or "not a
-  call-stack-logger trace"). `tracing_setup` returns `runtime_eyes/setup.md`, the one source
-  the skill points to as well. `trace_crash_tail` and `trace_digest` take `full_names`,
+  call-stack-logger trace"). Each tool declares its effects (`ToolAnnotations`: `ONLY_READS`,
+  and `WRITES_A_FILE` for the exporter, destructive because it replaces an existing file;
+  none uses the network); by the protocol's defaults an undeclared tool may delete things and
+  use the network. `tracing_setup` returns `runtime_eyes/setup.md`, the one source the skill
+  points to as well. `trace_crash_tail` and `trace_digest` take `full_names`,
   and `trace_digest` takes `called_from`, `flat`, `count`, `compare`, `only`, `by_line`,
   `frequent` and `brief`; its `focus` and `called_from` are a text or a list of texts.
 - **Skill and setup text.** `setup.md` opens with the whole job as numbered steps

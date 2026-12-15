@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### AI coding agents
+
+- Each tool of the MCP server declares what it does to the machine:
+  `trace_crash_tail`, `trace_digest` and `tracing_setup` only read,
+  `trace_to_perfetto` writes a file and replaces one that exists, and none of
+  them uses the network. The server declared nothing before. The protocol's
+  default for such a tool is that it may delete things and use the network, and
+  a directory of MCP servers had guessed that `tracing_setup` is the tool that
+  writes.
+
 ## v1.1
 
 Tools that read the trace, a Claude Code skill and an MCP server; a new

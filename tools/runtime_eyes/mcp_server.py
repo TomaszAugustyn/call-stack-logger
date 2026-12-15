@@ -15,6 +15,7 @@ from importlib import resources
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import ToolAnnotations
 
 from . import __version__, cslg_crash_tail, cslg_digest, cslg_to_perfetto
 from .cslg_trace import TraceError
@@ -37,6 +38,12 @@ server = MCPServer(
     version=__version__,
 )
 
+# What each tool declares about its effects. Without a declaration the protocol's defaults
+# apply: a tool that may change or delete things and may reach the network.
+ONLY_READS = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+# destructive: an output file that exists already is replaced
+WRITES_A_FILE = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False)
+
 
 def _run(function, *args, **kwargs):
     try:
@@ -45,7 +52,7 @@ def _run(function, *args, **kwargs):
         raise ToolError(str(error)) from None
 
 
-@server.tool()
+@server.tool(annotations=ONLY_READS)
 def trace_crash_tail(path: str, full_names: bool = False) -> str:
     """What was running when a program traced with call-stack-logger ended, and what ended it.
 
@@ -68,7 +75,7 @@ def trace_crash_tail(path: str, full_names: bool = False) -> str:
     return _run(cslg_crash_tail.crash_tail, path, full_names)
 
 
-@server.tool()
+@server.tool(annotations=ONLY_READS)
 def trace_digest(
     path: str,
     budget: int = 8000,
@@ -140,7 +147,7 @@ def trace_digest(
                 called_from, compare, frequent, by_line, brief)
 
 
-@server.tool()
+@server.tool(annotations=WRITES_A_FILE)
 def trace_to_perfetto(path: str, output: str | None = None) -> str:
     """Convert the most recent run of a call-stack-logger trace into a timeline file for https://ui.perfetto.dev.
 
@@ -155,7 +162,7 @@ def trace_to_perfetto(path: str, output: str | None = None) -> str:
     return _run(cslg_to_perfetto.to_perfetto, path, output)
 
 
-@server.tool()
+@server.tool(annotations=ONLY_READS)
 def tracing_setup() -> str:
     """How to trace a C++ program with call-stack-logger: the steps an agent follows before changing any build file.
 
